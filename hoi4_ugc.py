@@ -448,7 +448,17 @@ def print_report(results: List[ModStatus]) -> None:
 # CLI
 # --------------------------------------------------------------------------
 
+def _safe_console_output() -> None:
+    """Never crash on mod names the console can't display (e.g. old Windows code pages)."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")  # type: ignore[attr-defined]
+        except (AttributeError, ValueError):
+            pass
+
+
 def main(argv: Optional[List[str]] = None) -> int:
+    _safe_console_output()
     parser = argparse.ArgumentParser(
         description="Create ugc_<id>.mod files for Hearts of Iron IV workshop mods you have downloaded."
     )
