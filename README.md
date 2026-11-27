@@ -17,14 +17,14 @@ python hoi4_ugc.py --check
 # Create or update ugc files for every downloaded mod
 python hoi4_ugc.py
 
-# Also delete ugc files for mods you've unsubscribed from
+# Also delete ugc files whose mod folder no longer exists (e.g. unsubscribed mods)
 python hoi4_ugc.py --prune
 
 # Preview changes without writing
 python hoi4_ugc.py --prune --dry-run
 ```
 
-The script finds your Steam libraries on its own, including extra library folders listed in `libraryfolders.vdf`. If that fails, pass the paths yourself:
+The script finds your Steam libraries on its own: it reads the Steam install location from the Windows registry, checks the usual install folders, and follows extra library folders listed in `libraryfolders.vdf` (old and new formats). If that fails, pass the paths yourself:
 
 ```bash
 python hoi4_ugc.py \
@@ -37,23 +37,31 @@ python hoi4_ugc.py \
 | `--workshop-dir PATH` | Workshop content folder for app 394360. You can repeat it. |
 | `--steam-dir PATH` | Steam install to search during auto-detection. You can repeat it. |
 | `--mod-dir PATH` | HOI4 user `mod` folder. |
-| `--check` | Report only. Exits with code 1 if any ugc file is missing or outdated. |
-| `--prune` | Remove `ugc_*.mod` files whose mod is no longer downloaded. |
+| `--check` | Report only. Exits with code 1 if any ugc file is missing or outdated, or anything could not be read. |
+| `--prune` | Remove `ugc_*.mod` files whose `path=`/`archive=` points at a folder or file that no longer exists. |
 | `--dry-run` | Show what would change without writing anything. |
 
 ### Statuses
 
 - **OK**: the ugc file matches the workshop descriptor.
 - **MISSING**: the mod is downloaded but has no ugc file.
-- **OUTDATED**: the ugc file differs from the descriptor, for example a wrong `path` or an older mod version.
-- **ORPHAN**: a ugc file exists, but the mod is no longer downloaded. `--prune` removes these.
+- **OUTDATED**: the ugc file's name, version, supported version, workshop ID or location differs from the workshop mod. Formatting differences (key order, line endings, a trailing slash) are ignored.
+- **ORPHAN**: the ugc file points at a mod folder that no longer exists, usually because you unsubscribed. `--prune` removes these.
+- **KEPT**: the ugc file is for a mod that wasn't in the scanned workshop folders, but its folder still exists (for example a Steam library you didn't scan, or a local mod), or it has no location to check. It is never deleted.
 - **BROKEN**: the workshop folder has no `descriptor.mod` and no `.zip`. Usually Steam hasn't finished downloading it.
+- **ERROR**: a file or folder couldn't be read or written (for example a permissions problem). The rest of the mods are still processed.
+
+## How the ugc files are built
+
+- The mod's own `descriptor.mod` is copied, with its `path`, `archive` and `remote_file_id` replaced by the real folder location and the workshop ID from the folder name.
+- Descriptors saved in older Windows encodings (cp1252) are read correctly and written back as UTF-8.
+- For mods that ship only as a `.zip`, the `descriptor.mod` inside the zip is used when there is one.
 
 ## Default locations
 
 | OS | Mod folder |
 | --- | --- |
-| Windows | `Documents\Paradox Interactive\Hearts of Iron IV\mod` (OneDrive Documents is also detected) |
+| Windows | `Documents\Paradox Interactive\Hearts of Iron IV\mod`, using your real Documents folder, even if it's moved or in OneDrive |
 | Linux | `~/.local/share/Paradox Interactive/Hearts of Iron IV/mod` |
 | macOS | `~/Documents/Paradox Interactive/Hearts of Iron IV/mod` |
 
