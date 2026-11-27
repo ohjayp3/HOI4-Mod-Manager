@@ -8,7 +8,22 @@ Steam downloads workshop mods to `steamapps/workshop/content/394360/<id>/`. The 
 
 Python 3.8 or newer. No third-party packages.
 
-## Usage
+## Windows: double-click to run
+
+1. Download this repository (green **Code** button, then **Download ZIP**) and extract it.
+2. Double-click **`Run HOI4 Workshop Checker.bat`**.
+3. It checks your mods first and changes nothing. Then it asks:
+   - **Y**: create or update the ugc files
+   - **P**: same as Y, and also remove ugc files for mods whose folder no longer exists
+   - **N**: close without changing anything
+
+Keep the `.bat` file in the same folder as `hoi4_ugc.py`. If Python isn't installed, the window tells you where to get it.
+
+Windows may show a blue "Windows protected your PC" box the first time, because the file was downloaded. Click **More info**, then **Run anyway**.
+
+To use custom folders with the `.bat`, make a shortcut to it and add the options to the end of the shortcut's **Target**, for example `--workshop-dir "D:\SteamLibrary\steamapps\workshop\content\394360"`.
+
+## Usage from the command line
 
 ```bash
 # See what's missing, outdated or orphaned (writes nothing)
