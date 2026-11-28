@@ -905,6 +905,18 @@ class HistoryTests(Base):
         self.assertEqual(quiet(hoi4_ugc.restore, self.mod_dir, run.id)[1], ["ugc_5.mod"])
         self.assertEqual((self.mod_dir / "ugc_5.mod").read_text(), "before")
 
+    def test_lost_first_backup_does_not_fall_back_to_a_later_version(self):
+        folder = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME / "20261127-101010"
+        folder.mkdir(parents=True)
+        (folder / "ugc_5.mod.2.bak").write_text("later")  # ugc_5.mod.bak (the "before") was deleted
+        (folder / "ugc_6.mod.bak").write_text("six before")
+        (folder / hoi4_ugc.MANIFEST_NAME).write_text(json.dumps({"changes": [
+            {"file": "ugc_5.mod", "name": "Five", "action": "update", "backup": "ugc_5.mod.bak"},
+            {"file": "ugc_6.mod", "name": "Six", "action": "update", "backup": "ugc_6.mod.bak"},
+            {"file": "ugc_5.mod", "name": "Five", "action": "update", "backup": "ugc_5.mod.2.bak"}]}))
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        self.assertEqual([(c.file, c.backup) for c in run.changes], [("ugc_6.mod", "ugc_6.mod.bak")])
+
     def test_failed_write_leaves_no_phantom_history_entry(self):
         self.setup_mods()
         self.fix()
@@ -941,6 +953,24 @@ class HistoryTests(Base):
         (folder / "ugc_7.mod.bak").symlink_to(secret)
         self.assertEqual(hoi4_ugc.list_history(self.mod_dir), [])
         self.assertEqual(quiet(hoi4_ugc.restore, self.mod_dir, "20261127-101010")[:2], (0, []))
+        self.assertFalse((self.mod_dir / "ugc_7.mod").exists())
+
+    @unittest.skipIf(sys.platform.startswith("win"), "symlinks need extra rights on Windows")
+    def test_linked_backup_folders_are_refused(self):
+        elsewhere = Path(self.tmp.name) / "elsewhere"
+        (elsewhere / "20261127-101010").mkdir(parents=True)
+        (elsewhere / "20261127-101010" / "ugc_7.mod.bak").write_text("from elsewhere")
+        self.mod_dir.mkdir(parents=True, exist_ok=True)
+        (self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME).symlink_to(elsewhere, target_is_directory=True)
+        self.assertEqual(hoi4_ugc.list_history(self.mod_dir), [])
+        with self.assertRaises(ValueError):
+            quiet(hoi4_ugc.restore, self.mod_dir, "20261127-101010")
+        # A run folder reached through a link inside a real ugc_backups folder is refused too.
+        (self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME).unlink()
+        (self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME).mkdir()
+        (self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME / "20261127-101010").symlink_to(
+            elsewhere / "20261127-101010", target_is_directory=True)
+        self.assertEqual(hoi4_ugc.list_history(self.mod_dir), [])
         self.assertFalse((self.mod_dir / "ugc_7.mod").exists())
 
     def test_undo_with_nothing_to_do_changes_nothing(self):

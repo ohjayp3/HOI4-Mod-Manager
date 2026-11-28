@@ -865,7 +865,7 @@ function renderDock() {
   const orphanN = c.orphan || 0;
   dock.classList.toggle("show", !!state.check);
   if (!$("scrim").classList.contains("show")) dock.inert = !state.check;
-  for (const b of document.querySelectorAll("#history-list .btn")) b.disabled = state.busy || state.closed;
+  for (const b of document.querySelectorAll("#history-list .btn")) b.disabled = state.busy || state.closed || !state.historyFolder;
   const locked = state.busy || state.browsing || state.closed;
   for (const id of ["workshop", "moddir", "gamedir"]) $(id).readOnly = locked;
   for (const b of document.querySelectorAll("[data-browse]")) b.disabled = locked;
@@ -1017,18 +1017,30 @@ function fmtTime(iso) {
   const d = new Date(iso);
   return isNaN(d) ? iso : d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
 }
+let historyLoads = 0, historyTimer = 0;
+function loadHistorySoon() {  // typing a path: one load once the typing pauses, not one per key
+  clearTimeout(historyTimer);
+  if (!$("history").open || state.closed) return;
+  state.historyFolder = null;
+  for (const b of document.querySelectorAll("#history-list .btn")) b.disabled = true;
+  historyTimer = setTimeout(loadHistory, 300);
+}
 async function loadHistory() {
+  clearTimeout(historyTimer);
   if (!$("history").open || state.closed) return;
   const box = $("history-list");
   const folder = modDir();
+  const load = ++historyLoads;  // only the newest load may draw the list
   state.historyFolder = null;
+  for (const b of box.querySelectorAll(".btn")) b.disabled = true;  // the old list can't be used meanwhile
   if (!folder) { box.replaceChildren(el("p", { class: "history-empty", text: "Choose your HOI4 mod folder to see its history." })); return; }
   try {
     const h = await api("/api/history", { modDir: folder });
-    if (folder !== modDir()) return;  // the folder changed meanwhile; a newer load follows
+    if (load !== historyLoads || folder !== modDir()) return;  // a newer load follows
     state.historyFolder = folder;  // undo always acts on the folder this list belongs to
     renderHistory(h);
   } catch (err) {
+    if (load !== historyLoads || folder !== modDir()) return;
     box.replaceChildren(el("p", { class: "history-empty", text: err.message }));
   }
 }
@@ -1066,7 +1078,7 @@ async function undo(run, changes) {
   if (state.closed) return;
   if (state.busy) { toast("Please wait for the current check or fix to finish.", "fix"); return; }
   const folder = state.historyFolder;
-  if (!folder) return;
+  if (!folder) { toast("The history is still loading. Try again in a moment.", "fix"); return; }
   const all = changes.length === run.changes.length;
   const ok = await sheet({
     title: all ? `Undo the changes from ${fmtTime(run.time)}?` : `Undo this change to ${changes[0].name}?`,
@@ -1101,7 +1113,7 @@ async function openFolder() {
 }
 function invalidate() {
   state.gen++;
-  loadHistory();
+  loadHistorySoon();
   if (!state.check && !state.busy) return;
   state.check = null; state.filter = "all";
   toast("Folders changed. Press Check mods again.", "fix");

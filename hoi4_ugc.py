@@ -1049,10 +1049,19 @@ def _run_sort_key(run_id: str) -> Tuple[str, int]:
     return (m.group(1) + m.group(2), int(m.group(3) or 1)) if m else ("", 0)
 
 
+def _really_in(path: Path, parent: str) -> bool:
+    """``path`` is directly inside the real folder ``parent``, not reached through a link or junction."""
+    try:
+        return not path.is_symlink() and os.path.dirname(os.path.realpath(path)) == parent
+    except (OSError, ValueError):
+        return False
+
+
 def _read_run(folder: Path) -> Optional[HistoryRun]:
     m = _RUN_ID.fullmatch(folder.name)
-    if not m or not folder.is_dir() or folder.is_symlink():
+    if not m or not folder.is_dir() or not _really_in(folder, os.path.realpath(folder.parent)):
         return None
+    real = os.path.realpath(folder)
     d, t = m.group(1), m.group(2)
     when = f"{d[:4]}-{d[4:6]}-{d[6:]}T{t[:2]}:{t[2:4]}:{t[4:]}"
     manifest = folder / MANIFEST_NAME
@@ -1062,19 +1071,21 @@ def _read_run(folder: Path) -> Optional[HistoryRun]:
     except (OSError, ValueError):
         data = None
     if isinstance(data, dict) and isinstance(data.get("changes"), list):
+        seen: Set[str] = set()
         for c in data["changes"]:
             if not isinstance(c, dict):
                 continue
             file, action, bak = c.get("file"), c.get("action"), c.get("backup")
             if not (isinstance(file, str) and _UGC_NAME.fullmatch(file)) or action not in ("create", "update", "remove"):
                 continue
+            if file in seen:
+                continue  # the first entry for a file holds what was there before the run
+            seen.add(file)
             if bak is not None and not (isinstance(bak, str) and Path(bak).name == bak and (folder / bak).is_file()
-                                        and not (folder / bak).is_symlink()):
+                                        and _really_in(folder / bak, real)):
                 bak = None
             if action != "create" and bak is None:
-                continue  # its backup is gone, so it can't be restored
-            if any(x.file == file for x in changes):
-                continue  # the first entry for a file holds what was there before the run
+                continue  # its "before" backup is gone; a later one would be the wrong version
             name = c.get("name") if isinstance(c.get("name"), str) else file
             changes.append(HistoryChange(file, name, action, bak))
         restore_of = data.get("restoreOf") if isinstance(data.get("restoreOf"), str) else None
@@ -1082,7 +1093,7 @@ def _read_run(folder: Path) -> Optional[HistoryRun]:
     # Older run (v1.0/v1.1): only backups, no record of what happened.
     # name.bak is the first backup of a file in a run (what was there before); name.2.bak etc. came later.
     try:
-        baks = [p.name for p in folder.iterdir() if p.is_file() and not p.is_symlink() and p.name.endswith(".bak")]
+        baks = [p.name for p in folder.iterdir() if p.name.endswith(".bak") and p.is_file() and _really_in(p, real)]
     except OSError:
         baks = []
     first: Dict[str, Tuple[int, str]] = {}
@@ -1100,6 +1111,8 @@ def _read_run(folder: Path) -> Optional[HistoryRun]:
 def list_history(mod_dir: Path) -> List[HistoryRun]:
     """Every run that changed files in ``mod_dir``, newest first."""
     root = absolute(mod_dir) / BACKUP_DIR_NAME
+    if root.is_symlink():
+        return []
     try:
         folders = [p for p in root.iterdir() if _RUN_ID.fullmatch(p.name)]
     except OSError:
@@ -1124,7 +1137,7 @@ def restore(mod_dir: Path, run_id: str, files: Optional[Iterable[str]] = None,
     if not _RUN_ID.fullmatch(run_id or ""):
         raise ValueError("unknown history entry")
     folder = mod_dir / BACKUP_DIR_NAME / run_id
-    run = _read_run(folder)
+    run = None if folder.parent.is_symlink() else _read_run(folder)
     if run is None:
         raise ValueError("unknown history entry")
     wanted = None if files is None else set(files)
