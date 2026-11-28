@@ -30,6 +30,16 @@ ws = p.Path(${JSON.stringify(ws)}); md = p.Path(${JSON.stringify(md)})
   return { base, ws, md };
 }
 
+// A packaged .exe runs as a launcher plus the real app, so stop the whole process tree.
+function stopApp(proc) {
+  if (proc.exitCode !== null) return;
+  if (process.platform === "win32") {
+    try { execFileSync("taskkill", ["/F", "/T", "/PID", String(proc.pid)], { stdio: "ignore" }); } catch (e) { /* already gone */ }
+  } else {
+    proc.kill();
+  }
+}
+
 function startServer(ws, md, base) {
   const urlFile = path.join(base, "url.txt");
   const cmd = process.env.APP ? [process.env.APP] : [PYTHON, path.join(ROOT, "hoi4_ugc_app.pyw")];
@@ -144,13 +154,13 @@ function startServer(ws, md, base) {
     ok(again.status() === 403, "the start-up link only works once");
     await other.close();
 
-    proc.kill();
+    stopApp(proc);
     await page.waitForSelector("#scrim.show", { timeout: 5000 }).catch(() => {});
     ok((await page.innerText("#sheet-title")).includes("stopped"), "window says so when the checker has stopped");
     ok(errors.length === 0, "no errors in the page" + (errors.length ? ": " + errors.join(" | ") : ""));
   } finally {
     await browser.close();
-    proc.kill();
+    stopApp(proc);
     fs.rmSync(base, { recursive: true, force: true });
   }
   console.log(failures ? `\n${failures} check(s) failed` : "\nAll UI checks passed");
