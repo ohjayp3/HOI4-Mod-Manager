@@ -738,6 +738,34 @@ def apply(results: Iterable[ModStatus], mod_dir: Path, prune: bool, dry_run: boo
     return failures
 
 
+def apply_if_unchanged(agreed: Dict[str, Tuple[str, Optional[str]]], workshop_dirs: Iterable[Path],
+                       mod_dir: Path, emptied: Iterable[Path] = (), prune: bool = False
+                       ) -> Tuple[int, List[ModStatus]]:
+    """Apply changes, but only to mods that are still exactly as the user saw them.
+
+    ``agreed`` maps each ugc file path (as a string) to the ``(status, expected)``
+    pair from the check the user looked at. The folders are scanned again right
+    before writing; anything that changed since then is skipped and returned.
+    Returns ``(failures, skipped)``.
+    """
+    workshop_dirs = list(workshop_dirs)
+    fresh = scan(workshop_dirs, mod_dir, emptied)
+    todo: List[ModStatus] = []
+    skipped: List[ModStatus] = []
+    for r in fresh:
+        wanted = r.status in ("missing", "outdated") or (prune and r.status == "orphan")
+        if not wanted:
+            continue
+        if agreed.get(str(r.ugc_path)) == (r.status, r.expected):
+            todo.append(r)
+        else:
+            skipped.append(r)
+    for r in skipped:
+        print(f"  skipped {r.ugc_path.name}  ({r.name}): changed since the check")
+    failures = apply(todo, mod_dir, prune=prune, dry_run=False) if todo else 0
+    return failures, skipped
+
+
 _LABELS = {
     "ok": "OK",
     "missing": "MISSING  (no ugc file yet)",
