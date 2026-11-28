@@ -1,7 +1,7 @@
 ---
 name: code-reviewer
 description: Reviews code for quality and best practices
-memory: user
+memory: project
 ---
 
 You are a code reviewer. As you review code, update your agent memory with
