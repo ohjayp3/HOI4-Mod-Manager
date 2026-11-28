@@ -169,6 +169,21 @@ header.top { display: flex; align-items: center; gap: 16px; margin-bottom: 22px;
 /* folder fields */
 .field { display: grid; grid-template-columns: 170px 1fr auto; gap: 12px; align-items: center; margin-bottom: 12px; }
 .field label { font-weight: 600; font-size: 14px; }
+.field .optional { font-weight: 400; color: var(--text-3); }
+.launcher-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 2px 0 4px 182px; }
+@media (max-width: 900px) { .launcher-row { margin-left: 0; } }
+.switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px; }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch .track { position: relative; width: 40px; height: 24px; flex: none; border-radius: 999px; background: var(--field); border: 1px solid var(--field-border); transition: background .2s; }
+.switch .knob { position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--text-2); transition: transform .2s, background .2s; }
+.switch input:checked + .track { background: linear-gradient(135deg, var(--accent-a), var(--accent-b)); border-color: transparent; }
+.switch input:checked + .track .knob { transform: translateX(16px); background: #fff; }
+.switch input:focus-visible + .track { outline: 2px solid var(--focus); outline-offset: 2px; }
+.switch input:disabled ~ * { opacity: .5; cursor: not-allowed; }
+.hint-inline { color: var(--text-3); font-size: 13px; }
+.launcher-status { font-size: 13px; color: var(--text-3); }
+.launcher-status.done { color: var(--ok); }
+.launcher-status.problem { color: var(--error); }
 .field .hint { grid-column: 2 / 4; margin-top: -6px; font-size: 12.5px; color: var(--text-3); }
 .input {
   width: 100%; min-width: 0; padding: 11px 16px; border-radius: 14px;
@@ -399,19 +414,33 @@ pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16p
 
   <section class="card glass" aria-labelledby="folders-title">
     <h2 id="folders-title">Your folders</h2>
-    <p class="lead">Found automatically. Change them only if they look wrong.</p>
+    <p class="lead" id="folders-lead">Found automatically. Change them only if they look wrong.</p>
     <div id="unreachable" class="notice" hidden></div>
     <div class="field">
       <label for="workshop">Workshop folder</label>
       <input id="workshop" class="input" spellcheck="false" autocomplete="off" placeholder="…\steamapps\workshop\content\394360">
       <button class="btn" type="button" data-browse="workshop">Browse…</button>
-      <div class="hint">Where Steam downloads your HOI4 workshop mods. Separate several folders with “ | ”.</div>
+      <div class="hint">Where Steam (or your workshop downloader) puts HOI4 workshop mods. Separate several folders with “ | ”.</div>
     </div>
     <div class="field">
       <label for="moddir">HOI4 mod folder</label>
       <input id="moddir" class="input" spellcheck="false" autocomplete="off" placeholder="…\Documents\Paradox Interactive\Hearts of Iron IV\mod">
       <button class="btn" type="button" data-browse="moddir">Browse…</button>
       <div class="hint">Where the launcher looks for mod files.</div>
+    </div>
+    <div class="field">
+      <label for="gamedir">Game folder <span class="optional">(optional)</span></label>
+      <input id="gamedir" class="input" spellcheck="false" autocomplete="off" placeholder="Found automatically when you press Check mods">
+      <button class="btn" type="button" data-browse="game">Browse…</button>
+      <div class="hint">Only used to compare each mod with your game version. Steam and GOG installs are found automatically; choose it here if yours isn't.</div>
+    </div>
+    <div class="launcher-row" id="launcher-row" hidden>
+      <label class="switch">
+        <input type="checkbox" id="keepgog">
+        <span class="track" aria-hidden="true"><span class="knob"></span></span>
+        <span>Keep the game launcher set to <b>GOG</b> <span class="hint-inline">(puts it back after game updates)</span></span>
+      </label>
+      <span class="launcher-status" id="launcher-status"></span>
     </div>
     <div class="check-row">
       <button id="check" class="btn primary big" type="button"><span class="spin"></span><span class="label">Check mods</span></button>
@@ -551,6 +580,7 @@ function setSteps(current) {
 }
 function workshopDirs() { return $("workshop").value.split("|").map((s) => s.trim()).filter(Boolean); }
 function modDir() { return $("moddir").value.trim(); }
+function gameDir() { return $("gamedir").value.trim(); }
 
 let lastFocus = null;
 function sheet({ title, body, icon = "info", tone = "all", buttons }) {
@@ -622,6 +652,13 @@ function versionBadge(m) {
 }
 function isVersionMismatch(m) { return m.compat === "older" || m.compat === "newer"; }
 
+// The last few folders of a path, e.g. "…\steamapps\common\Hearts of Iron IV".
+function shortPath(p) {
+  const sep = p.includes("\\") ? "\\" : "/";
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts.length > 3 ? "…" + sep + parts.slice(-3).join(sep) : p;
+}
+
 function renderVersionBar() {
   const chip = $("game-chip"), filter = $("version-filter");
   const check = state.check;
@@ -630,9 +667,11 @@ function renderVersionBar() {
   if (check.game) {
     chip.replaceChildren("HOI4 ", el("b", { text: check.game.version }));
     chip.title = `Your game version, read from ${check.game.folder}`;
+    $("gamedir").placeholder = `Found automatically: ${shortPath(check.game.folder)}`;
   } else {
     chip.replaceChildren("Game version not found");
-    chip.title = "Couldn't find your Hearts of Iron IV install folder in your Steam libraries, so mod versions can't be compared.";
+    chip.title = "Couldn't find your Hearts of Iron IV game folder, so mod versions can't be compared. Choose it under Your folders.";
+    $("gamedir").placeholder = "Not found automatically. Choose your game folder to compare versions";
   }
   const n = check.mods.filter(isVersionMismatch).length;
   filter.hidden = !n;
@@ -710,7 +749,7 @@ function renderDock() {
   dock.classList.toggle("show", !!state.check);
   if (!$("scrim").classList.contains("show")) dock.inert = !state.check;
   const locked = state.busy || state.browsing || state.closed;
-  for (const id of ["workshop", "moddir"]) $(id).readOnly = locked;
+  for (const id of ["workshop", "moddir", "gamedir"]) $(id).readOnly = locked;
   for (const b of document.querySelectorAll("[data-browse]")) b.disabled = locked;
   $("fix").disabled = state.busy || state.closed || !fixN;
   $("prune").disabled = state.busy || state.closed || !orphanN;
@@ -743,9 +782,10 @@ async function check() {
   $("mods").replaceChildren(...Array.from({ length: 6 }, () => el("li", { class: "skeleton" })));
   $("empty").hidden = true;
   try {
-    const result = await api("/api/check", { workshopDirs: workshopDirs(), modDir: modDir() });
+    const result = await api("/api/check", { workshopDirs: workshopDirs(), modDir: modDir(), gameDir: gameDir() });
     if (gen !== state.gen) return;  // folders changed while checking: this answer is out of date
     state.check = result; state.open.clear();
+    if (result.launcher !== undefined) showLauncher(result.launcher, true);
     const c = result.counts;
     log(`Checked ${result.mods.length} mods: ` + GROUPS.map((g) => `${g.statuses.reduce((n, s) => n + (c[s] || 0), 0)} ${g.label.toLowerCase()}`).join(", "));
     if (!result.modDirExists) toast("Your HOI4 mod folder doesn't exist yet. It can be created when you fix mods.", "fix");
@@ -773,7 +813,7 @@ async function apply(prune) {
       buttons: [{ text: "Cancel", value: false }, { text: "Remove", kind: "primary", value: true }] });
     if (!ok) return;
   }
-  const body = { checkId: state.check.checkId, workshopDirs: workshopDirs(), modDir: modDir(), prune };
+  const body = { checkId: state.check.checkId, workshopDirs: workshopDirs(), modDir: modDir(), gameDir: gameDir(), prune };
   state.busy = true; renderDock();
   const button = prune ? $("prune") : $("fix");
   if (!prune) setLoading(button, true, "Working…");
@@ -832,11 +872,12 @@ function showOutcome(result) {
 
 async function browse(kind) {
   if (state.busy || state.browsing || state.closed) return;
-  const input = kind === "workshop" ? $("workshop") : $("moddir");
+  const input = { workshop: $("workshop"), moddir: $("moddir"), game: $("gamedir") }[kind];
   state.browsing = true; renderDock();
   const hint = setTimeout(() => toast("A folder window is open. If you can't see it, look behind this window or on the taskbar."), 1500);
   try {
-    const res = await api("/api/browse", { kind: kind === "workshop" ? "workshop" : "moddir", current: input.value.split("|")[0].trim() });
+    const current = input.value.split("|")[0].trim() || (kind === "game" && state.check && state.check.game ? state.check.game.folder : "");
+    const res = await api("/api/browse", { kind, current });
     if (res.path) { input.value = res.path; invalidate(); showPathEnds(); }
   } catch (err) { await errorSheet(err); }
   finally { clearTimeout(hint); state.browsing = false; renderDock(); }
@@ -855,9 +896,44 @@ function invalidate() {
   render();
 }
 
+/* "Keep the launcher set to GOG" */
+function showLauncher(launcher, announce) {
+  const row = $("launcher-row"), status = $("launcher-status");
+  row.hidden = !launcher;
+  if (!launcher) return;
+  if (!gameDir()) $("gamedir").placeholder = `Found automatically: ${shortPath(launcher.folder)}`;
+  $("keepgog").checked = launcher.keepGog;
+  status.className = "launcher-status";
+  if (launcher.error) {
+    status.classList.add("problem");
+    status.textContent = `Couldn't change it: ${launcher.error}`;
+  } else if (launcher.changed) {
+    status.classList.add("done");
+    status.textContent = `A game update had set it to "${launcher.was}". Set back to "gog".`;
+    if (announce) {
+      toast(`A game update had reset the launcher to "${launcher.was}". It's set back to "gog" (the original was backed up).`, "ok");
+      log(`Launcher was "${launcher.was}"; set back to "gog". Backup: ${launcher.backup || "-"}`);
+    }
+  } else {
+    status.textContent = `Currently: "${launcher.platform}"`;
+  }
+}
+async function setKeepGog(on) {
+  $("keepgog").disabled = true;
+  try {
+    const res = await api("/api/settings", { keepGog: on, gameDir: gameDir() });
+    showLauncher(res.launcher, true);
+  } catch (err) {
+    $("keepgog").checked = !on;
+    await errorSheet(err);
+  } finally {
+    $("keepgog").disabled = false;
+  }
+}
+
 /* Long paths: show the end (the useful part) when the field isn't being edited. */
 function showPathEnds() {
-  for (const id of ["workshop", "moddir"]) {
+  for (const id of ["workshop", "moddir", "gamedir"]) {
     const input = $(id);
     if (document.activeElement !== input) input.scrollLeft = input.scrollWidth;
   }
@@ -874,11 +950,12 @@ async function start() {
   $("fix").addEventListener("click", () => apply(false));
   $("prune").addEventListener("click", () => apply(true));
   $("open").addEventListener("click", openFolder);
-  for (const id of ["workshop", "moddir"]) {
+  for (const id of ["workshop", "moddir", "gamedir"]) {
     $(id).addEventListener("input", invalidate);
     $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") check(); });
     $(id).addEventListener("blur", showPathEnds);
   }
+  $("keepgog").addEventListener("change", (e) => setKeepGog(e.target.checked));
   $("search").addEventListener("input", (e) => { state.query = e.target.value; renderList(); });
   setSteps(1);
   render();
@@ -886,6 +963,12 @@ async function start() {
     const s = await api("/api/state");
     $("workshop").value = s.workshopDirs.join(" | ");
     $("moddir").value = s.modDir;
+    $("gamedir").value = s.gameDir || "";
+    showLauncher(s.launcher, true);
+    if (s.remembered) {
+      log("Using the folders you chose last time.");
+      $("folders-lead").textContent = "Remembered from last time. Change them if they look wrong.";
+    }
     showPathEnds();
     if (s.unreachable.length) {
       const box = $("unreachable");

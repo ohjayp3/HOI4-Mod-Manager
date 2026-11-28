@@ -202,6 +202,87 @@ class ApiTests(ServerTestCase):
         compat = {m["name"]: (m["supportedVersion"], m["compat"]) for m in result["mods"]}
         self.assertEqual(compat, {"New": ("1.14.*", "match"), "Old": ("1.13.*", "older"), "None": (None, "unknown")})
 
+    def test_chosen_game_folder(self):
+        self.add_mod("1", 'name="A"\nsupported_version="1.20.*"\n')
+        gog = Path(self.tmp.name) / "GOG Games" / "Hearts of Iron IV"
+        gog.mkdir(parents=True)
+        (gog / "launcher-settings.json").write_text('{"rawVersion": "1.20.1.0", "distPlatform": "gog"}',
+                                                    encoding="utf-8")
+        status, result = self.post("/api/check", self.folders(gameDir=str(gog)))
+        self.assertEqual(status, 200)
+        self.assertEqual(result["game"], {"version": "1.20.1.0", "folder": str(gog)})
+        self.assertEqual(result["mods"][0]["compat"], "match")
+        status, payload = self.post("/api/check", self.folders(gameDir=str(self.mod_dir)))
+        self.assertEqual((status, payload["error"]), (400, "game"))
+        status, payload = self.post("/api/check", self.folders(gameDir="relative"))
+        self.assertEqual((status, payload["error"]), (400, "game"))
+
+    def test_folders_are_remembered(self):
+        settings = Path(self.tmp.name) / "config" / "settings.json"
+        self.session.settings_file = settings
+        gog = Path(self.tmp.name) / "GOG" / "Hearts of Iron IV"
+        gog.mkdir(parents=True)
+        (gog / "launcher-settings.json").write_text('{"rawVersion": "1.20.1.0"}', encoding="utf-8")
+        self.post("/api/check", self.folders(gameDir=str(gog)))
+        saved = json.loads(settings.read_text(encoding="utf-8"))
+        self.assertEqual(saved, {"workshopDirs": [str(self.workshop)], "modDir": str(self.mod_dir), "gameDir": str(gog)})
+        self.session.explicit_folders = False  # as when started by double-clicking
+        self.session.auto_dirs = []
+        state = self.post("/api/state")[1]
+        self.assertEqual((state["workshopDirs"], state["modDir"], state["gameDir"], state["remembered"]),
+                         ([str(self.workshop)], str(self.mod_dir), str(gog), True))
+        # A remembered folder that no longer exists is ignored.
+        settings.write_text(json.dumps({"workshopDirs": [str(self.workshop / "gone")], "gameDir": "/nope"}))
+        state = self.post("/api/state")[1]
+        self.assertEqual((state["workshopDirs"], state["gameDir"], state["remembered"]), ([], "", False))
+
+    def steam_game(self, platform):
+        game = core.library_of(self.workshop) / "steamapps" / "common" / "Hearts of Iron IV"
+        game.mkdir(parents=True, exist_ok=True)
+        (game / "launcher-settings.json").write_text(
+            '{\n\t"gameId": "hoi4",\n\t"rawVersion": "1.20.1.0",\n\t"distPlatform": "%s"\n}\n' % platform,
+            encoding="utf-8")
+        return game
+
+    def test_keep_gog_is_switched_on_when_user_set_it_and_survives_updates(self):
+        self.session.settings_file = Path(self.tmp.name) / "config" / "settings.json"
+        game = self.steam_game("gog")  # the user changed it by hand
+        launcher = self.post("/api/state")[1]["launcher"]
+        self.assertEqual((launcher["platform"], launcher["keepGog"], launcher["changed"]), ("gog", True, False))
+        self.steam_game("steam")  # a game update put "steam" back
+        launcher = self.post("/api/state")[1]["launcher"]
+        self.assertEqual((launcher["platform"], launcher["changed"], launcher["was"]), ("gog", True, "steam"))
+        self.assertIn('"distPlatform": "gog"', (game / "launcher-settings.json").read_text(encoding="utf-8"))
+        self.assertIn('"steam"', Path(launcher["backup"]).read_text(encoding="utf-8"))
+        self.assertEqual(Path(launcher["backup"]).parent, self.session.settings_file.parent / "backups")
+        self.steam_game("steam")  # pressing Check mods also fixes it
+        self.add_mod("1", 'name="A"\n')
+        self.assertTrue(self.check()["launcher"]["changed"])
+
+    def test_keep_gog_off_leaves_the_file_alone(self):
+        game = self.steam_game("steam")
+        launcher = self.post("/api/state")[1]["launcher"]
+        self.assertEqual((launcher["platform"], launcher["keepGog"]), ("steam", False))  # off by default
+        status, result = self.post("/api/settings", {"keepGog": True})
+        self.assertEqual((result["launcher"]["platform"], result["launcher"]["changed"]), ("gog", True))
+        status, result = self.post("/api/settings", {"keepGog": False})
+        self.steam_game("steam")
+        launcher = self.post("/api/state")[1]["launcher"]
+        self.assertEqual((launcher["platform"], launcher["changed"]), ("steam", False))
+        self.assertIn('"steam"', (game / "launcher-settings.json").read_text(encoding="utf-8"))
+
+    def test_real_gog_install_is_not_switched_on_automatically(self):
+        gog = Path(self.tmp.name) / "GOG Games" / "Hearts of Iron IV"
+        gog.mkdir(parents=True)
+        (gog / "launcher-settings.json").write_text('{"rawVersion": "1.20.1.0", "distPlatform": "gog"}')
+        status, result = self.post("/api/settings", {"gameDir": str(gog)})
+        self.assertEqual((result["launcher"]["platform"], result["launcher"]["keepGog"]), ("gog", False))
+
+    def test_settings_location(self):
+        with mock.patch.object(app.sys, "platform", "win32"), mock.patch.dict(app.os.environ, {"APPDATA": "C:/AppData"}):
+            self.assertEqual(app.default_settings_path(), Path("C:/AppData") / "HOI4 Workshop Checker" / "settings.json")
+        self.assertEqual(app.load_settings(None), {})  # remembering switched off
+
     def test_non_ascii_names(self):
         self.add_mod("1", 'name="Kaiserreich – Österreich 🎖"\n')
         self.assertEqual(self.check()["mods"][0]["name"], "Kaiserreich – Österreich 🎖")

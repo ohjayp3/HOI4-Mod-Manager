@@ -815,10 +815,96 @@ class VersionTests(unittest.TestCase):
         self.install_game({"rawVersion": "v1.14.8"}, folder="HOI4 Custom Folder")
         (self.lib / "steamapps" / "appmanifest_394360.acf").write_text(
             '"AppState"\n{\n\t"appid"\t\t"394360"\n\t"installdir"\t\t"HOI4 Custom Folder"\n}\n', encoding="utf-8")
-        found = hoi4_ugc.detect_game_version([Path(self.tmp.name) / "missing", self.lib])
+        found = hoi4_ugc.detect_game_version([Path(self.tmp.name) / "missing", self.lib], extra_dirs=[])
         self.assertEqual(found[0], "1.14.8")
         self.assertEqual(found[1].name, "HOI4 Custom Folder")
-        self.assertIsNone(hoi4_ugc.detect_game_version([Path(self.tmp.name) / "missing"]))
+        self.assertIsNone(hoi4_ugc.detect_game_version([Path(self.tmp.name) / "missing"], extra_dirs=[]))
+
+    def test_real_gog_launcher_settings(self):
+        # Shape of a real GOG install's launcher-settings.json (Operation Postern, 1.20.1).
+        gog = Path(self.tmp.name) / "GOG Games" / "Hearts of Iron IV"
+        gog.mkdir(parents=True)
+        (gog / "launcher-settings.json").write_text("""{
+	"gameId": "hoi4",
+	"displayName": "Hearts of Iron IV",
+	"version": "Operation Postern v1.20.1.0.0fd1 (724a)",
+	"rawVersion": "1.20.1.0",
+	"distPlatform": "gog",
+	"exeArgs": [ "-gdpr-compliant" ]
+}""", encoding="utf-8")
+        found = hoi4_ugc.detect_game_version([self.lib], extra_dirs=[gog])
+        self.assertEqual(found, ("1.20.1.0", gog))
+        self.assertEqual(hoi4_ugc.version_compat("1.20.*", "1.20.1.0"), "match")
+        self.assertEqual(hoi4_ugc.version_compat("1.20.1", "1.20.1.0"), "match")
+        self.assertEqual(hoi4_ugc.version_compat("1.19.*", "1.20.1.0"), "older")
+
+    def test_set_launcher_platform_changes_only_that_value(self):
+        game = self.lib / "steamapps" / "common" / "Hearts of Iron IV"
+        game.mkdir(parents=True)
+        original = (b'{\r\n\t"gameId": "hoi4",\r\n\t"rawVersion": "1.20.1.0",\r\n'
+                    b'\t"distPlatform": "steam",\r\n\t"exeArgs": [ "-gdpr-compliant" ]\r\n}\r\n')
+        (game / "launcher-settings.json").write_bytes(original)
+        self.assertEqual(hoi4_ugc.read_launcher_platform(game), "steam")
+        self.assertTrue(hoi4_ugc.in_steam_library(game))
+        backups = Path(self.tmp.name) / "backups"
+        backup = hoi4_ugc.set_launcher_platform(game, "gog", backups)
+        self.assertEqual((game / "launcher-settings.json").read_bytes(), original.replace(b'"steam"', b'"gog"'))
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertIsNone(hoi4_ugc.set_launcher_platform(game, "gog", backups))  # already "gog": nothing to do
+        self.assertEqual(len(list(backups.iterdir())), 1)
+        (game / "launcher-settings.json").write_bytes(original)
+        second = hoi4_ugc.set_launcher_platform(game, "gog", backups)
+        self.assertNotEqual(second, backup)  # backups never overwrite each other
+        (game / "launcher-settings.json").write_text('{"gameId": "hoi4"}', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            hoi4_ugc.set_launcher_platform(game, "gog", backups)
+        self.assertFalse(hoi4_ugc.in_steam_library(Path(self.tmp.name) / "GOG Games" / "Hearts of Iron IV"))
+
+    def test_gog_registry_install(self):
+        gog = Path(self.tmp.name) / "D_drive" / "Games" / "HOI4"
+        gog.mkdir(parents=True)
+        entries = {"1234": {"gameName": "Hearts of Iron IV", "path": str(gog)},
+                   "5678": {"gameName": "Some Other Game", "path": "/elsewhere"}}
+
+        class Key:
+            def __init__(self, name):
+                self.name = name
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def open_key(parent, sub):
+            if isinstance(parent, Key):
+                if sub not in entries:
+                    raise OSError
+                return Key(sub)
+            if sub != r"SOFTWARE\WOW6432Node\GOG.com\Games":
+                raise OSError
+            return Key("games")
+
+        def enum_key(key, index):
+            names = list(entries)
+            if index >= len(names):
+                raise OSError
+            return names[index]
+
+        reg = types.ModuleType("winreg")
+        reg.HKEY_LOCAL_MACHINE = 2
+        reg.OpenKey = open_key
+        reg.EnumKey = enum_key
+        reg.QueryValueEx = lambda key, name: (entries[key.name][name], 1)
+        with mock.patch.dict(sys.modules, {"winreg": reg}):
+            self.assertEqual(hoi4_ugc._windows_gog_game_dirs(), [gog])
+        with mock.patch.dict(sys.modules, {"winreg": reg}), \
+                mock.patch.object(hoi4_ugc.sys, "platform", "win32"), \
+                mock.patch.dict(os.environ, {"SystemDrive": "C:", "PROGRAMFILES(X86)": "C:/PF86"}):
+            dirs = hoi4_ugc.default_game_dirs()
+        self.assertEqual(dirs[0], gog)
+        self.assertIn(Path("C:\\") / "GOG Games" / "Hearts of Iron IV", dirs)
+        self.assertIn(Path("C:/PF86") / "GOG Galaxy" / "Games" / "Hearts of Iron IV", dirs)
 
     def test_library_of_workshop_dir(self):
         ws = self.lib / "steamapps" / "workshop" / "content" / "394360"

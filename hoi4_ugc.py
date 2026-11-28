@@ -457,8 +457,65 @@ def library_of(workshop_dir: Path) -> Path:
     return absolute(workshop_dir).parents[3]
 
 
-def find_game_dirs(libraries: Iterable[Path]) -> List[Path]:
-    """Hearts of Iron IV install folders in the given Steam libraries."""
+GAME_FOLDER_NAME = "Hearts of Iron IV"
+
+
+def is_game_dir(path: Path) -> bool:
+    """True if ``path`` looks like a Hearts of Iron IV install (it has the launcher's settings file)."""
+    return bool(_exists(path / "launcher-settings.json"))
+
+
+def _windows_gog_game_dirs() -> List[Path]:
+    """HOI4 installs recorded by GOG (GOG Galaxy or the GOG offline installer) in the registry."""
+    try:
+        import winreg  # type: ignore
+    except ImportError:
+        return []
+    found: List[Path] = []
+    for subkey in (r"SOFTWARE\WOW6432Node\GOG.com\Games", r"SOFTWARE\GOG.com\Games"):
+        try:
+            games = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey)
+        except OSError:
+            continue
+        with games:
+            index = 0
+            while True:
+                try:
+                    game_id = winreg.EnumKey(games, index)
+                except OSError:
+                    break
+                index += 1
+                try:
+                    with winreg.OpenKey(games, game_id) as game:
+                        title = str(winreg.QueryValueEx(game, "gameName")[0])
+                        path = str(winreg.QueryValueEx(game, "path")[0])
+                except OSError:
+                    continue
+                if GAME_FOLDER_NAME.lower() in title.lower() and path and Path(path) not in found:
+                    found.append(Path(path))
+    return found
+
+
+def default_game_dirs() -> List[Path]:
+    """Likely install folders outside Steam (GOG and other launchers)."""
+    home = Path.home()
+    if sys.platform.startswith("win"):
+        dirs = _windows_gog_game_dirs()
+        drive = os.environ.get("SystemDrive", "C:") + "\\"
+        dirs.append(Path(drive) / "GOG Games" / GAME_FOLDER_NAME)
+        for var in ("PROGRAMFILES(X86)", "PROGRAMFILES"):
+            base = os.environ.get(var)
+            if base:
+                dirs.append(Path(base) / "GOG Galaxy" / "Games" / GAME_FOLDER_NAME)
+        return dirs
+    if sys.platform == "darwin":
+        return [home / "Applications" / GAME_FOLDER_NAME, Path("/Applications") / GAME_FOLDER_NAME]
+    return [home / "GOG Games" / GAME_FOLDER_NAME, home / "Games" / "Heroic" / GAME_FOLDER_NAME,
+            home / "Games" / GAME_FOLDER_NAME]
+
+
+def find_game_dirs(libraries: Iterable[Path], extra_dirs: Iterable[Path] = ()) -> List[Path]:
+    """Hearts of Iron IV install folders in the given Steam libraries, then in ``extra_dirs``."""
     found: List[Path] = []
     for lib in libraries:
         steamapps = lib / "steamapps"
@@ -473,9 +530,12 @@ def find_game_dirs(libraries: Iterable[Path]) -> List[Path]:
             pass
         for name in names:
             game = steamapps / "common" / name
-            if _exists(game / "launcher-settings.json") and game not in found:
+            if is_game_dir(game) and game not in found:
                 found.append(game)
                 break
+    for game in extra_dirs:
+        if is_game_dir(game) and game not in found:
+            found.append(game)
     return found
 
 
@@ -496,9 +556,68 @@ def read_game_version(game_dir: Path) -> Optional[str]:
     return None
 
 
-def detect_game_version(libraries: Iterable[Path]) -> Optional[Tuple[str, Path]]:
-    """``(version, game folder)`` for the first HOI4 install found, or None."""
-    for game in find_game_dirs(libraries):
+_PLATFORM_VALUE = re.compile(rb'("distPlatform"\s*:\s*")([^"\\]*)(")')
+
+
+def read_launcher_platform(game_dir: Path) -> Optional[str]:
+    """The launcher's ``distPlatform`` setting (e.g. ``"steam"`` or ``"gog"``), or None."""
+    try:
+        data = json.loads(read_text(game_dir / "launcher-settings.json"))
+    except (OSError, ValueError):
+        return None
+    value = data.get("distPlatform") if isinstance(data, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def set_launcher_platform(game_dir: Path, platform: str, backup_dir: Path) -> Optional[Path]:
+    """Set the launcher's ``distPlatform`` to ``platform``, changing nothing else in the file.
+
+    A copy of the original is saved in ``backup_dir`` first. Returns the backup's
+    path, or None when the setting already had that value. Raises ``OSError``
+    if the file can't be read or written and ``ValueError`` if it has no
+    ``distPlatform`` setting.
+    """
+    path = game_dir / "launcher-settings.json"
+    data = path.read_bytes()
+    m = _PLATFORM_VALUE.search(data)
+    if not m:
+        raise ValueError("launcher-settings.json has no distPlatform setting")
+    if m.group(2).decode("utf-8", "replace") == platform:
+        return None
+    updated = data[:m.start(2)] + platform.encode("utf-8") + data[m.end(2):]
+    json.loads(decode(updated))  # never write a file the launcher couldn't read
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup = backup_dir / f"launcher-settings.{stamp}.json.bak"
+    n = 2
+    while backup.exists():
+        backup = backup_dir / f"launcher-settings.{stamp}-{n}.json.bak"
+        n += 1
+    backup.write_bytes(data)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_bytes(updated)
+        os.replace(str(tmp), str(path))
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    return backup
+
+
+def in_steam_library(game_dir: Path) -> bool:
+    """True for a game folder inside a Steam library (…/steamapps/common/…)."""
+    parts = [p.lower() for p in absolute(game_dir).parts]
+    return any(a == "steamapps" and b == "common" for a, b in zip(parts, parts[1:]))
+
+
+def detect_game_version(libraries: Iterable[Path],
+                        extra_dirs: Optional[Iterable[Path]] = None) -> Optional[Tuple[str, Path]]:
+    """``(version, game folder)`` for the first HOI4 install found (Steam, then GOG and others), or None."""
+    extra = default_game_dirs() if extra_dirs is None else extra_dirs
+    for game in find_game_dirs(libraries, extra):
         version = read_game_version(game)
         if version:
             return version, game

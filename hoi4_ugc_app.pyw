@@ -131,6 +131,39 @@ def mod_json(r: core.ModStatus, game_version: Optional[str] = None) -> Dict[str,
     }
 
 
+def default_settings_path() -> Path:
+    """Where the folders you used last time are remembered."""
+    if sys.platform.startswith("win"):
+        base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
+        return base / "HOI4 Workshop Checker" / "settings.json"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "HOI4 Workshop Checker" / "settings.json"
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return base / "hoi4-workshop-checker" / "settings.json"
+
+
+def load_settings(path: Optional[Path]) -> Dict[str, Any]:
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(path: Optional[Path], data: Dict[str, Any]) -> None:
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        os.replace(str(tmp), str(path))
+    except OSError as exc:
+        log(f"could not save settings: {exc}")
+
+
 class ApiError(Exception):
     def __init__(self, status: int, code: str, message: str):
         super().__init__(message)
@@ -140,7 +173,8 @@ class ApiError(Exception):
 class Session:
     """Everything one window needs. Checks and changes run one at a time."""
 
-    def __init__(self, workshop_dirs: Optional[List[Path]] = None, mod_dir: Optional[Path] = None):
+    def __init__(self, workshop_dirs: Optional[List[Path]] = None, mod_dir: Optional[Path] = None,
+                 settings_file: Optional[Path] = None):
         self.launch_code = secrets.token_urlsafe(32)   # one-time, travels in the start-up URL
         self.cookie_value = secrets.token_urlsafe(32)  # the real key, kept in an HttpOnly cookie
         self.cookie_name = "hoi4checker"
@@ -155,6 +189,9 @@ class Session:
         self.ever_present = False
         self.last_absent = time.monotonic()
         self.pickers: Set[subprocess.Popen] = set()
+        self.settings_file = settings_file
+        self.explicit_folders = workshop_dirs is not None or mod_dir is not None
+        self.prefs: Dict[str, Any] = load_settings(settings_file)  # also used when nothing is saved to disk
 
         if workshop_dirs is None:
             found = core.discover(core.default_steam_roots())
@@ -201,12 +238,107 @@ class Session:
     # -- API ------------------------------------------------------------------
 
     def state(self) -> Dict[str, Any]:
+        dirs = [str(d) for d in self.auto_dirs]
+        mod_dir = self.default_mod_dir
+        game_dir = ""
+        remembered = False
+        saved = {} if self.explicit_folders else load_settings(self.settings_file)
+        saved_dirs = [full_path(d) for d in saved.get("workshopDirs") or []] if isinstance(
+            saved.get("workshopDirs"), list) else []
+        if saved_dirs and all(d is not None and d.is_dir() for d in saved_dirs):
+            dirs = [str(d) for d in saved_dirs]
+            remembered = True
+        saved_mod = full_path(saved.get("modDir"))
+        if saved_mod is not None and (saved_mod.is_dir() or saved_mod.parent.is_dir()):
+            mod_dir = saved_mod
+            remembered = True
+        saved_game = full_path(saved.get("gameDir"))
+        if saved_game is not None and core.is_game_dir(saved_game):
+            game_dir = str(saved_game)
+        with self.work_lock:
+            launcher = self._launcher(Path(game_dir) if game_dir else self._known_game_dir())
         return {
-            "workshopDirs": [str(d) for d in self.auto_dirs],
-            "modDir": str(self.default_mod_dir),
-            "modDirExists": self.default_mod_dir.is_dir(),
+            "workshopDirs": dirs,
+            "modDir": str(mod_dir),
+            "modDirExists": mod_dir.is_dir(),
+            "gameDir": game_dir,
+            "remembered": remembered,
+            "launcher": launcher,
             "unreachable": [str(d) for d in self.unreachable],
         }
+
+    # -- remembered settings --------------------------------------------------
+
+    def _settings(self) -> Dict[str, Any]:
+        return dict(load_settings(self.settings_file) if self.settings_file else self.prefs)
+
+    def _save(self, **updates: Any) -> None:
+        merged = self._settings()
+        merged.update(updates)
+        self.prefs = merged
+        save_settings(self.settings_file, merged)
+
+    # -- "keep the launcher set to GOG" -----------------------------------------
+
+    def _backup_dir(self) -> Path:
+        if self.settings_file is not None:
+            return self.settings_file.parent / "backups"
+        return self.default_mod_dir / core.BACKUP_DIR_NAME
+
+    def _launcher(self, game_dir: Optional[Path]) -> Optional[Dict[str, Any]]:
+        """Check the launcher's distPlatform and, if wanted, put "gog" back after a game update."""
+        if game_dir is None:
+            return None
+        platform = core.read_launcher_platform(game_dir)
+        if platform is None:
+            return None
+        keep = self._settings().get("keepGog")
+        if keep is None and platform == "gog" and core.in_steam_library(game_dir):
+            # A Steam install set to "gog": the user did that on purpose, so keep it that way.
+            keep = True
+            self._save(keepGog=True)
+        status: Dict[str, Any] = {"folder": str(game_dir), "platform": platform, "keepGog": bool(keep),
+                                  "changed": False, "was": None, "backup": None, "error": None}
+        if keep and platform != "gog":
+            try:
+                backup = core.set_launcher_platform(game_dir, "gog", self._backup_dir())
+                status.update(platform="gog", changed=True, was=platform, backup=str(backup) if backup else None)
+                log(f"launcher distPlatform was {platform!r}; set back to 'gog' (backup: {backup})")
+            except (OSError, ValueError) as exc:
+                status["error"] = (core.describe_os_error(exc) if isinstance(exc, OSError) else str(exc))
+                log(f"could not set the launcher back to gog: {status['error']}")
+        return status
+
+    def _known_game_dir(self) -> Optional[Path]:
+        saved = full_path(self._settings().get("gameDir"))
+        if saved is not None and core.is_game_dir(saved):
+            return saved
+        libraries = list(self.libraries)
+        for d in self.auto_dirs:
+            try:
+                libraries.append(core.library_of(d))
+            except IndexError:
+                pass
+        found = core.detect_game_version(libraries)
+        return found[1] if found else None
+
+    def settings(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        if "keepGog" in body:
+            self._save(keepGog=bool(body.get("keepGog")))
+        game_dir = self._game_dir(body) or self._known_game_dir()
+        with self.work_lock:
+            return {"launcher": self._launcher(game_dir)}
+
+    def _game_dir(self, body: Dict[str, Any]) -> Optional[Path]:
+        """The game folder the user chose, if any (only used for the version check)."""
+        raw = body.get("gameDir")
+        if raw in (None, ""):
+            return None
+        game = full_path(raw)
+        if game is None or not core.is_game_dir(game):
+            raise ApiError(400, "game", "That isn't a Hearts of Iron IV game folder. Choose the folder that "
+                           "contains hoi4.exe and launcher-settings.json, or leave it empty.")
+        return game
 
     def _folders(self, body: Dict[str, Any]) -> Tuple[List[Path], Path]:
         raw_dirs = body.get("workshopDirs")
@@ -227,8 +359,12 @@ class Session:
             raise ApiError(400, "moddir", f"This is a file, not a folder: {mod_dir}")
         return [d for d in dirs if d is not None], mod_dir
 
-    def _game(self, dirs: List[Path]) -> Optional[Tuple[str, Path]]:
-        """The installed game's version: look in the libraries of the checked folders first."""
+    def _game(self, dirs: List[Path], chosen: Optional[Path] = None) -> Optional[Tuple[str, Path]]:
+        """The installed game's version: the chosen folder, else the checked folders' Steam
+        libraries, then all Steam libraries, then GOG and other usual places."""
+        if chosen is not None:
+            version = core.read_game_version(chosen)
+            return (version, chosen) if version else None
         libraries: List[Path] = []
         for d in dirs:
             try:
@@ -239,19 +375,20 @@ class Session:
         return core.detect_game_version(libraries)
 
     def _result(self, results: List[core.ModStatus], mod_dir: Path, dirs: List[Path],
-                emptied: List[Path]) -> Dict[str, Any]:
+                emptied: List[Path], game_dir: Optional[Path] = None) -> Dict[str, Any]:
         self.check_id += 1
         self.checked = {
             "id": self.check_id,
             "dirs": dirs,
             "modDir": mod_dir,
             "emptied": emptied,
+            "gameDir": game_dir,
             "agreed": {str(r.ugc_path): (r.status, r.expected) for r in results},
         }
         counts: Dict[str, int] = {}
         for r in results:
             counts[r.status] = counts.get(r.status, 0) + 1
-        game = self._game(dirs)
+        game = self._game(dirs, game_dir)
         return {
             "checkId": self.check_id,
             "mods": [mod_json(r, game[0] if game else None) for r in results],
@@ -263,11 +400,18 @@ class Session:
 
     def check(self, body: Dict[str, Any]) -> Dict[str, Any]:
         dirs, mod_dir = self._folders(body)
+        game_dir = self._game_dir(body)
         auto = [str(d) for d in self.auto_dirs]
         emptied = self.emptied if [str(d) for d in dirs] == auto else []
         with self.work_lock:
             results = core.scan(dirs, mod_dir, emptied)
-            return self._result(results, mod_dir, dirs, emptied)
+            result = self._result(results, mod_dir, dirs, emptied, game_dir)
+            found = Path(result["game"]["folder"]) if result["game"] else game_dir
+            result["launcher"] = self._launcher(found)
+        # Remember these folders for next time.
+        self._save(workshopDirs=[str(d) for d in dirs], modDir=str(mod_dir),
+                   gameDir=str(game_dir) if game_dir else "")
+        return result
 
     def apply(self, body: Dict[str, Any]) -> Dict[str, Any]:
         dirs, mod_dir = self._folders(body)
@@ -284,13 +428,15 @@ class Session:
             failures, skipped = core.apply_if_unchanged(
                 checked["agreed"], dirs, mod_dir, checked["emptied"], prune=prune, out=out)
             results = core.scan(dirs, mod_dir, checked["emptied"])
-            result = self._result(results, mod_dir, dirs, checked["emptied"])
+            result = self._result(results, mod_dir, dirs, checked["emptied"], checked["gameDir"])
         result.update({"failures": failures, "skipped": [r.name for r in skipped], "log": out.getvalue()})
         return result
 
     def browse(self, body: Dict[str, Any]) -> Dict[str, Any]:
-        title = ("Choose steamapps/workshop/content/394360" if body.get("kind") == "workshop"
-                 else "Choose the Hearts of Iron IV 'mod' folder")
+        title = {
+            "workshop": "Choose the workshop folder (…/workshop/content/394360)",
+            "game": "Choose your Hearts of Iron IV game folder (the one with hoi4.exe)",
+        }.get(body.get("kind"), "Choose the Hearts of Iron IV 'mod' folder")
         start = full_path(body.get("current"))
         initial = str(start) if start is not None and start.is_dir() else ""
         return {"path": pick_folder(title, initial, self)}
@@ -606,6 +752,7 @@ def make_handler(session: Session):
                 "/api/apply": session.apply,
                 "/api/browse": session.browse,
                 "/api/open-folder": session.open_folder,
+                "/api/settings": session.settings,
             }
             handler = routes.get(url.path)
             if handler is None:
@@ -645,6 +792,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--no-window", action="store_true",
                         help="Don't open a window; print the address instead (for testing).")
     parser.add_argument("--url-file", type=Path, help="Also write the start-up address to this file.")
+    parser.add_argument("--no-remember", action="store_true",
+                        help="Don't remember the chosen folders between runs.")
     parser.add_argument("--log-file", type=Path,
                         help="Write a diagnostic log (start, window open/close, stop) to this file.")
     parser.add_argument("--pick-folder", nargs=3, metavar=("TITLE", "INITIAL", "RESULT_FILE"),
@@ -659,7 +808,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         log(f"starting (frozen={FROZEN}, python={sys.version.split()[0]}, platform={sys.platform})")
     clean_old_profiles()
     session = Session([core.absolute(d) for d in args.workshop_dir] if args.workshop_dir else None,
-                      core.absolute(args.mod_dir) if args.mod_dir else None)
+                      core.absolute(args.mod_dir) if args.mod_dir else None,
+                      # Folders given on the command line are a one-off: don't remember anything.
+                      settings_file=None if (args.no_remember or args.workshop_dir or args.mod_dir)
+                      else default_settings_path())
     server = start_server(session, args.port)
     url = f"http://127.0.0.1:{server.server_address[1]}/?t={session.launch_code}"
     if args.url_file:
