@@ -332,8 +332,10 @@ class Session:
         with self.settings_lock:
             merged = self._settings()
             merged.update(updates)
-            self.prefs = merged
-            return save_settings(self.settings_file, merged)
+            problem = save_settings(self.settings_file, merged)
+            if problem is None:
+                self.prefs = merged  # only what was really saved
+            return problem
 
     # -- "keep the launcher set to GOG" -----------------------------------------
 

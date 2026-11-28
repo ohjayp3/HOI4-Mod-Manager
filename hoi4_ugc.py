@@ -1602,7 +1602,7 @@ def is_newer_version(candidate: str, current: str) -> bool:
         return False
 
     def final(text: str) -> int:
-        return 0 if re.search(r"\d[-+ ]", (text or "").strip()) else 1
+        return 0 if re.search(r"\d-", (text or "").strip()) else 1  # "-rc1" marks a pre-release; "+build" doesn't
 
     return (a, final(candidate)) > (b, final(current))
 
