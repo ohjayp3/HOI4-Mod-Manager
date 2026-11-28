@@ -155,6 +155,25 @@ function startServer(ws, md, base) {
     await page.waitForTimeout(50);
     ok(await page.evaluate(() => document.activeElement && !document.activeElement.disabled && document.activeElement !== document.body), "focus lands on a usable control after the sheet closes");
 
+    // History & undo: the fix just made is listed and can be undone file by file or as a whole.
+    await page.click("#history summary");
+    await page.waitForSelector(".run");
+    ok((await page.innerText(".run .what")).includes("2 created"), "history lists the run that created 2 files");
+    await page.click('.run li:has-text("Gamma") .btn, .run li:has-text("Alpha Mod") .btn');
+    await page.waitForSelector("#scrim.show");
+    ok((await page.innerText("#sheet-body")).includes("will be removed"), "undo explains what will happen");
+    await page.click("#sheet-buttons .primary");
+    await page.waitForFunction(() => document.querySelectorAll(".run").length === 2);
+    ok(!fs.existsSync(path.join(md, "ugc_100.mod")) && fs.existsSync(path.join(md, "ugc_200.mod")), "undoing one file removed only that file");
+    await page.waitForSelector(".mod");
+    ok(await page.locator('.mod:has-text("Alpha Mod")[data-s="missing"]').count() === 1, "list re-checked after undo");
+    await page.click('.run:nth-child(1) .run-head .btn');
+    await page.click("#sheet-buttons .primary");
+    await page.waitForFunction(() => document.querySelectorAll(".run").length === 3);
+    ok(fs.existsSync(path.join(md, "ugc_100.mod")), "undoing the undo brings the file back");
+    await page.click("#history summary");
+    await page.waitForSelector(".mod");
+
     await page.click("#prune");
     await page.click("#sheet-buttons .primary");
     await page.waitForFunction(() => document.getElementById("sheet-title").textContent === "All done");

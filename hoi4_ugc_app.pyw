@@ -57,6 +57,7 @@ STARTUP_TIMEOUT = 300    # give up if no window ever connects
 PRESENCE_GRACE = 10      # seconds with no open window (e.g. during a reload) before quitting
 PRESENCE_ROUND = 50      # each presence request is answered after this long, then renewed
 MAX_BODY = 1_000_000
+MAX_HISTORY = 200        # history entries shown
 CUSTOM_HEADER = "X-HOI4-Checker"   # forces a CORS preflight for any cross-site request
 
 DETAILS = {
@@ -441,6 +442,50 @@ class Session:
         initial = str(start) if start is not None and start.is_dir() else ""
         return {"path": pick_folder(title, initial, self)}
 
+    # -- history and undo -------------------------------------------------------------
+
+    def _history_mod_dir(self, body: Dict[str, Any]) -> Path:
+        mod_dir = full_path(body.get("modDir"))
+        if mod_dir is None:
+            raise ApiError(400, "moddir", "Enter the full path of your HOI4 mod folder first.")
+        return mod_dir
+
+    def history(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        mod_dir = self._history_mod_dir(body)
+        runs = core.list_history(mod_dir)[:MAX_HISTORY]
+        launcher = []
+        for path in sorted(self._backup_dir().glob("launcher-settings.*.json.bak"), reverse=True)[:MAX_HISTORY]:
+            m = re.fullmatch(r"launcher-settings\.(\d{8})-(\d{6})(?:-\d+)?\.json\.bak", path.name)
+            if m:
+                d, t = m.groups()
+                launcher.append({"time": f"{d[:4]}-{d[4:6]}-{d[6:]}T{t[:2]}:{t[2:4]}:{t[4:]}", "backup": str(path)})
+        return {
+            "runs": [{"id": r.id, "time": r.time, "restoreOf": r.restore_of, "legacy": r.legacy,
+                      "changes": [{"file": c.file, "name": c.name, "action": c.action} for c in r.changes]}
+                     for r in runs],
+            "launcher": launcher,
+            "backupDir": str(mod_dir / core.BACKUP_DIR_NAME),
+        }
+
+    def restore(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        mod_dir = self._history_mod_dir(body)
+        run_id = body.get("runId")
+        files = body.get("files")
+        if files is not None and not (isinstance(files, list) and all(isinstance(f, str) for f in files)):
+            raise ApiError(400, "files", "Bad request")
+        if not isinstance(run_id, str):
+            raise ApiError(400, "history", "Bad request")
+        with self.work_lock:
+            out = io.StringIO()
+            try:
+                failures, restored, folder = core.restore(mod_dir, run_id, files, out=out)
+            except ValueError:
+                raise ApiError(404, "history", "That history entry no longer exists. Open History again.")
+            self.checked = None  # any earlier check is out of date now
+        log(f"restored {len(restored)} file(s) from {run_id} ({failures} failed)")
+        return {"failures": failures, "restored": restored, "log": out.getvalue(),
+                "backupDir": str(folder) if folder else None}
+
     def open_folder(self, body: Dict[str, Any]) -> Dict[str, Any]:
         folder = full_path(body.get("path"))
         if folder is None or not folder.is_dir():
@@ -753,6 +798,8 @@ def make_handler(session: Session):
                 "/api/browse": session.browse,
                 "/api/open-folder": session.open_folder,
                 "/api/settings": session.settings,
+                "/api/history": session.history,
+                "/api/restore": session.restore,
             }
             handler = routes.get(url.path)
             if handler is None:

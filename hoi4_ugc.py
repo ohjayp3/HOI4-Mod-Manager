@@ -24,7 +24,7 @@ import time
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, TextIO, Tuple
+from typing import Any, Dict, Iterable, List, Optional, TextIO, Tuple
 
 HOI4_APP_ID = "394360"
 UGC_PREFIX = "ugc_"
@@ -860,15 +860,23 @@ def scan(workshop_dirs: Iterable[Path], mod_dir: Path,
     return results
 
 
-class Backup:
-    """Keeps a copy of every ugc file before it is overwritten or removed."""
+MANIFEST_NAME = "changes.json"
+_RUN_ID = re.compile(r"(\d{8})-(\d{6})(?:-(\d+))?")
+_UGC_NAME = re.compile(r"ugc_[0-9]+\.mod")
 
-    def __init__(self, mod_dir: Path, dry_run: bool):
+
+class Backup:
+    """Keeps a copy of every ugc file before it is overwritten or removed, and a
+    record (``changes.json``) of what the run did, so it can be undone later."""
+
+    def __init__(self, mod_dir: Path, dry_run: bool, restore_of: Optional[str] = None):
         self.root = mod_dir / BACKUP_DIR_NAME
         self.stamp = time.strftime("%Y%m%d-%H%M%S")
         self.dir: Optional[Path] = None
         self.dry_run = dry_run
         self.used = False
+        self.restore_of = restore_of
+        self.records: List[Dict[str, Any]] = []
 
     def _folder(self) -> Path:
         """This run's own backup folder; never shared with another run."""
@@ -896,13 +904,35 @@ class Backup:
             n += 1
         return target
 
-    def copy(self, path: Path) -> None:
-        if not self.dry_run:
-            shutil.copy2(str(path), str(self._target(path)))
+    def copy(self, path: Path) -> Optional[Path]:
+        if self.dry_run:
+            return None
+        target = self._target(path)
+        shutil.copy2(str(path), str(target))
+        return target
 
-    def move(self, path: Path) -> None:
+    def move(self, path: Path) -> Optional[Path]:
+        if self.dry_run:
+            return None
+        target = self._target(path)
+        shutil.move(str(path), str(target))
+        return target
+
+    def record(self, action: str, path: Path, name: str, backup: Optional[Path]) -> None:
+        """Note one change that has been made (``create``, ``update`` or ``remove``)."""
         if not self.dry_run:
-            shutil.move(str(path), str(self._target(path)))
+            self.records.append({"file": path.name, "name": name, "action": action,
+                                 "backup": backup.name if backup is not None else None})
+
+    def finish(self) -> None:
+        """Write this run's record next to its backups (only when something changed)."""
+        if self.dry_run or not self.records:
+            return
+        folder = self._folder()
+        data = {"version": 1, "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "changes": self.records}
+        if self.restore_of:
+            data["restoreOf"] = self.restore_of
+        _write_atomic(folder / MANIFEST_NAME, json.dumps(data, indent=2, ensure_ascii=False))
 
 
 def _write_atomic(path: Path, text: str) -> None:
@@ -913,6 +943,19 @@ def _write_atomic(path: Path, text: str) -> None:
             fh.write(text)
         os.replace(str(tmp), str(path))
     except BaseException:  # also Ctrl+C: never leave a .tmp file behind
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _write_bytes_atomic(path: Path, data: bytes) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(str(tmp), str(path))
+    except BaseException:
         try:
             tmp.unlink()
         except OSError:
@@ -949,20 +992,152 @@ def apply(results: Iterable[ModStatus], mod_dir: Path, prune: bool, dry_run: boo
                     if r.old_location and r.old_location != new_location:
                         say(f"          location: {r.old_location}")
                         say(f"                 -> {new_location}")
+                saved = None
                 if r.ugc_path.exists():
                     # Also for "missing": the file may have appeared since the scan.
-                    backup.copy(r.ugc_path)
+                    saved = backup.copy(r.ugc_path)
                 if not dry_run:
                     _write_atomic(r.ugc_path, r.expected)
+                    backup.record("update" if saved is not None else "create", r.ugc_path, r.name, saved)
             elif r.status == "orphan" and prune:
                 say(f"  remove  {r.ugc_path.name}  ({r.name})")
-                backup.move(r.ugc_path)
+                saved = backup.move(r.ugc_path)
+                if saved is not None:
+                    backup.record("remove", r.ugc_path, r.name, saved)
         except OSError as exc:
             failures += 1
             say(f"  FAILED  {r.ugc_path.name}: {describe_os_error(exc)}", error=True)
+    try:
+        backup.finish()
+    except OSError as exc:
+        failures += 1
+        say(f"  FAILED  could not write the history record: {describe_os_error(exc)}", error=True)
     if backup.used:
         say(f"\nPrevious versions of changed or removed files were saved in:\n  {backup.dir}")
     return failures
+
+
+@dataclass
+class HistoryChange:
+    file: str                 # ugc_<id>.mod
+    name: str                 # mod name (or the file name for older backups)
+    action: str               # create | update | remove | changed (older backups: unknown kind of change)
+    backup: Optional[str]     # backup file name inside the run folder, if any
+
+
+@dataclass
+class HistoryRun:
+    id: str                   # backup folder name, e.g. 20261128-131944 or 20261128-131944-2
+    time: str                 # e.g. 2026-11-28T13:19:44
+    changes: List[HistoryChange]
+    restore_of: Optional[str] = None
+    legacy: bool = False      # made before runs kept a record (only backups, no created files)
+
+
+def _run_sort_key(run_id: str) -> Tuple[str, int]:
+    m = _RUN_ID.fullmatch(run_id)
+    return (m.group(1) + m.group(2), int(m.group(3) or 1)) if m else ("", 0)
+
+
+def _read_run(folder: Path) -> Optional[HistoryRun]:
+    m = _RUN_ID.fullmatch(folder.name)
+    if not m or not folder.is_dir():
+        return None
+    d, t = m.group(1), m.group(2)
+    when = f"{d[:4]}-{d[4:6]}-{d[6:]}T{t[:2]}:{t[2:4]}:{t[4:]}"
+    manifest = folder / MANIFEST_NAME
+    changes: List[HistoryChange] = []
+    try:
+        data = json.loads(read_text(manifest)) if manifest.is_file() else None
+    except (OSError, ValueError):
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("changes"), list):
+        for c in data["changes"]:
+            if not isinstance(c, dict):
+                continue
+            file, action, bak = c.get("file"), c.get("action"), c.get("backup")
+            if not (isinstance(file, str) and _UGC_NAME.fullmatch(file)) or action not in ("create", "update", "remove"):
+                continue
+            if bak is not None and not (isinstance(bak, str) and Path(bak).name == bak and (folder / bak).is_file()):
+                bak = None
+            if action != "create" and bak is None:
+                continue  # its backup is gone, so it can't be restored
+            name = c.get("name") if isinstance(c.get("name"), str) else file
+            changes.append(HistoryChange(file, name, action, bak))
+        restore_of = data.get("restoreOf") if isinstance(data.get("restoreOf"), str) else None
+        return HistoryRun(folder.name, when, changes, restore_of)
+    # Older run (v1.0/v1.1): only backups, no record of what happened.
+    try:
+        baks = sorted(p.name for p in folder.iterdir() if p.is_file() and p.name.endswith(".bak"))
+    except OSError:
+        baks = []
+    for bak in baks:
+        file = re.sub(r"(\.\d+)?\.bak$", "", bak)
+        if _UGC_NAME.fullmatch(file):
+            changes.append(HistoryChange(file, file, "changed", bak))
+    return HistoryRun(folder.name, when, changes, legacy=True)
+
+
+def list_history(mod_dir: Path) -> List[HistoryRun]:
+    """Every run that changed files in ``mod_dir``, newest first."""
+    root = absolute(mod_dir) / BACKUP_DIR_NAME
+    try:
+        folders = [p for p in root.iterdir() if _RUN_ID.fullmatch(p.name)]
+    except OSError:
+        return []
+    runs = [run for run in (_read_run(f) for f in folders) if run is not None and run.changes]
+    return sorted(runs, key=lambda r: _run_sort_key(r.id), reverse=True)
+
+
+def restore(mod_dir: Path, run_id: str, files: Optional[Iterable[str]] = None,
+            out: Optional[TextIO] = None) -> Tuple[int, List[str], Optional[Path]]:
+    """Undo a run (or just some of its files): put back what was there before it.
+
+    Files the run updated or removed get their backed-up version back; files it
+    created are moved away. The current files are backed up first, as a new run,
+    so a restore can itself be undone. Returns ``(failures, restored files,
+    folder of the new backups)``. Raises ``ValueError`` for an unknown run.
+    """
+    def say(text: str) -> None:
+        print(text, file=out if out is not None else sys.stdout)
+
+    mod_dir = absolute(mod_dir)
+    if not _RUN_ID.fullmatch(run_id or ""):
+        raise ValueError("unknown history entry")
+    folder = mod_dir / BACKUP_DIR_NAME / run_id
+    run = _read_run(folder)
+    if run is None:
+        raise ValueError("unknown history entry")
+    wanted = None if files is None else set(files)
+    chosen = [c for c in run.changes if wanted is None or c.file in wanted]
+    backup = Backup(mod_dir, dry_run=False, restore_of=run_id)
+    failures = 0
+    restored: List[str] = []
+    for c in chosen:
+        target = mod_dir / c.file
+        try:
+            if c.action == "create":
+                if target.exists():
+                    saved = backup.move(target)
+                    backup.record("remove", target, c.name, saved)
+                    say(f"  remove  {c.file}  ({c.name}): it was created by that run")
+                    restored.append(c.file)
+            else:
+                data = (folder / c.backup).read_bytes()  # type: ignore[operator]
+                saved = backup.copy(target) if target.exists() else None
+                _write_bytes_atomic(target, data)
+                backup.record("update" if saved is not None else "create", target, c.name, saved)
+                say(f"  restore {c.file}  ({c.name})")
+                restored.append(c.file)
+        except OSError as exc:
+            failures += 1
+            say(f"  FAILED  {c.file}: {describe_os_error(exc)}")
+    try:
+        backup.finish()
+    except OSError as exc:
+        failures += 1
+        say(f"  FAILED  could not write the history record: {describe_os_error(exc)}")
+    return failures, restored, backup.dir
 
 
 def apply_if_unchanged(agreed: Dict[str, Tuple[str, Optional[str]]], workshop_dirs: Iterable[Path],

@@ -278,6 +278,47 @@ class ApiTests(ServerTestCase):
         status, result = self.post("/api/settings", {"gameDir": str(gog)})
         self.assertEqual((result["launcher"]["platform"], result["launcher"]["keepGog"]), ("gog", False))
 
+    def test_history_and_undo(self):
+        self.add_mod("1", 'name="Alpha"\n')
+        check = self.check()
+        self.post("/api/apply", self.folders(checkId=check["checkId"]))
+        status, history = self.post("/api/history", {"modDir": str(self.mod_dir)})
+        self.assertEqual(status, 200)
+        self.assertEqual(len(history["runs"]), 1)
+        run = history["runs"][0]
+        self.assertEqual(run["changes"], [{"file": "ugc_1.mod", "name": "Alpha", "action": "create"}])
+        check = self.check()
+        status, result = self.post("/api/restore", {"modDir": str(self.mod_dir), "runId": run["id"]})
+        self.assertEqual((status, result["failures"], result["restored"]), (200, 0, ["ugc_1.mod"]))
+        self.assertFalse((self.mod_dir / "ugc_1.mod").exists())
+        # A check made before the undo can no longer be used to change files.
+        status, payload = self.post("/api/apply", self.folders(checkId=check["checkId"]))
+        self.assertEqual((status, payload["error"]), (409, "stale"))
+        history = self.post("/api/history", {"modDir": str(self.mod_dir)})[1]
+        self.assertEqual(history["runs"][0]["restoreOf"], run["id"])
+
+    def test_restore_bad_requests(self):
+        cases = [
+            ({"modDir": "", "runId": "20261128-131944"}, 400),
+            ({"modDir": str(self.mod_dir), "runId": 5}, 400),
+            ({"modDir": str(self.mod_dir), "runId": "20261128-131944", "files": "ugc_1.mod"}, 400),
+            ({"modDir": str(self.mod_dir), "runId": "../../x"}, 404),
+            ({"modDir": str(self.mod_dir), "runId": "20991231-235959"}, 404),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                self.assertEqual(self.post("/api/restore", body)[0], code)
+
+    def test_history_lists_launcher_changes(self):
+        self.session.settings_file = Path(self.tmp.name) / "config" / "settings.json"
+        self.steam_game("gog")
+        self.post("/api/state")
+        self.steam_game("steam")
+        self.post("/api/state")  # puts "gog" back, with a backup
+        history = self.post("/api/history", {"modDir": str(self.mod_dir)})[1]
+        self.assertEqual(len(history["launcher"]), 1)
+        self.assertTrue(Path(history["launcher"][0]["backup"]).is_file())
+
     def test_settings_location(self):
         with mock.patch.object(app.sys, "platform", "win32"), mock.patch.dict(app.os.environ, {"APPDATA": "C:/AppData"}):
             self.assertEqual(app.default_settings_path(), Path("C:/AppData") / "HOI4 Workshop Checker" / "settings.json")

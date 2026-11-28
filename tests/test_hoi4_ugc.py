@@ -774,6 +774,141 @@ class LocationTests(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------
+# History and undo
+# --------------------------------------------------------------------------
+
+class HistoryTests(Base):
+    def files(self):
+        return {p.name: p.read_text(encoding="utf-8") for p in self.mod_dir.glob("*.mod")}
+
+    def fix(self, prune=False):
+        quiet(hoi4_ugc.apply, hoi4_ugc.scan([self.workshop], self.mod_dir), self.mod_dir,
+              prune=prune, dry_run=False)
+
+    def setup_mods(self):
+        self.add_mod("1", 'name="A"\n')
+        self.add_mod("2", 'name="B"\n')
+        self.write_ugc("2", 'name="B"\npath="old"\n')
+        self.write_ugc("9", f'name="Gone"\npath="{(self.workshop / "9").as_posix()}"\n')
+
+    def test_each_run_records_what_it_did(self):
+        self.setup_mods()
+        self.fix(prune=True)
+        runs = hoi4_ugc.list_history(self.mod_dir)
+        self.assertEqual(len(runs), 1)
+        changes = {c.file: (c.name, c.action, c.backup) for c in runs[0].changes}
+        self.assertEqual(changes, {"ugc_1.mod": ("A", "create", None),
+                                   "ugc_2.mod": ("B", "update", "ugc_2.mod.bak"),
+                                   "ugc_9.mod": ("Gone", "remove", "ugc_9.mod.bak")})
+        self.assertFalse(runs[0].legacy)
+        self.assertRegex(runs[0].time, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
+
+    def test_dry_run_and_nothing_to_do_leave_no_history(self):
+        self.setup_mods()
+        quiet(hoi4_ugc.apply, hoi4_ugc.scan([self.workshop], self.mod_dir), self.mod_dir, prune=True, dry_run=True)
+        self.assertEqual(hoi4_ugc.list_history(self.mod_dir), [])
+        self.fix()
+        self.fix()  # second run has nothing to do
+        self.assertEqual(len(hoi4_ugc.list_history(self.mod_dir)), 1)
+
+    def test_undo_whole_run_and_undo_the_undo(self):
+        self.setup_mods()
+        before = self.files()
+        self.fix(prune=True)
+        fixed = self.files()
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        failures, restored, folder = quiet(hoi4_ugc.restore, self.mod_dir, run.id)
+        self.assertEqual(failures, 0)
+        self.assertEqual(sorted(restored), ["ugc_1.mod", "ugc_2.mod", "ugc_9.mod"])
+        self.assertEqual(self.files(), before)
+        undo = hoi4_ugc.list_history(self.mod_dir)[0]
+        self.assertEqual(undo.restore_of, run.id)
+        self.assertEqual(undo.id, folder.name)
+        quiet(hoi4_ugc.restore, self.mod_dir, undo.id)
+        self.assertEqual(self.files(), fixed)
+
+    def test_undo_one_file(self):
+        self.setup_mods()
+        before = self.files()
+        self.fix(prune=True)
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        failures, restored, _ = quiet(hoi4_ugc.restore, self.mod_dir, run.id, ["ugc_2.mod", "not-in-run.mod"])
+        self.assertEqual((failures, restored), (0, ["ugc_2.mod"]))
+        now = self.files()
+        self.assertEqual(now["ugc_2.mod"], before["ugc_2.mod"])
+        self.assertIn("ugc_1.mod", now)          # other changes untouched
+        self.assertNotIn("ugc_9.mod", now)
+
+    def test_undo_of_a_created_file_that_is_already_gone(self):
+        self.add_mod("1", 'name="A"\n')
+        self.fix()
+        (self.mod_dir / "ugc_1.mod").unlink()
+        run = hoi4_ugc.list_history(self.mod_dir)[-1]
+        self.assertEqual(quiet(hoi4_ugc.restore, self.mod_dir, run.id)[:2], (0, []))
+
+    def test_unknown_or_unsafe_run_ids_are_refused(self):
+        self.setup_mods()
+        self.fix()
+        for bad in ("../../etc", "20991231-235959", "", "20261128-131944/../x"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                quiet(hoi4_ugc.restore, self.mod_dir, bad)
+
+    def test_tampered_records_are_ignored(self):
+        self.setup_mods()
+        self.fix()
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        folder = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME / run.id
+        outside = Path(self.tmp.name) / "secret.txt"
+        outside.write_text("do not touch")
+        (folder / hoi4_ugc.MANIFEST_NAME).write_text(json.dumps({"changes": [
+            {"file": "../../secret.txt", "action": "update", "backup": "ugc_2.mod.bak"},
+            {"file": "ugc_2.mod", "action": "update", "backup": "../../secret.txt"},
+            {"file": "ugc_2.mod", "action": "delete-everything", "backup": None},
+            {"file": "ugc_2.mod", "action": "update", "backup": "missing.bak"},
+            "junk",
+        ]}), encoding="utf-8")
+        self.assertEqual(hoi4_ugc.list_history(self.mod_dir), [])  # nothing restorable left
+        self.assertEqual(quiet(hoi4_ugc.restore, self.mod_dir, run.id)[:2], (0, []))  # and nothing to restore
+        self.assertEqual(outside.read_text(), "do not touch")
+
+    def test_older_backups_without_a_record_are_listed(self):
+        folder = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME / "20261127-101010"
+        folder.mkdir(parents=True)
+        (folder / "ugc_5.mod.bak").write_text('name="Old"\n')
+        (folder / "ugc_5.mod.2.bak").write_text('name="Older"\n')
+        (folder / "notes.txt").write_text("x")
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        self.assertTrue(run.legacy)
+        self.assertEqual([(c.file, c.action) for c in run.changes], [("ugc_5.mod", "changed"), ("ugc_5.mod", "changed")])
+        quiet(hoi4_ugc.restore, self.mod_dir, run.id, ["ugc_5.mod"])
+        self.assertIn((self.mod_dir / "ugc_5.mod").read_text(), ('name="Old"\n', 'name="Older"\n'))
+
+    def test_history_is_newest_first_including_same_second_runs(self):
+        root = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME
+        for name in ("20261127-101010", "20261128-090000", "20261128-090000-2", "20261128-090000-10", "not-a-run"):
+            (root / name).mkdir(parents=True)
+            (root / name / "ugc_1.mod.bak").write_text("x")
+        self.assertEqual([r.id for r in hoi4_ugc.list_history(self.mod_dir)],
+                         ["20261128-090000-10", "20261128-090000-2", "20261128-090000", "20261127-101010"])
+
+    def test_failed_restore_is_counted_and_others_continue(self):
+        self.setup_mods()
+        self.fix(prune=True)
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        real = hoi4_ugc._write_bytes_atomic
+
+        def flaky(path, data):
+            if path.name == "ugc_2.mod":
+                raise PermissionError(13, "Permission denied")
+            return real(path, data)
+
+        with mock.patch.object(hoi4_ugc, "_write_bytes_atomic", flaky):
+            failures, restored, _ = quiet(hoi4_ugc.restore, self.mod_dir, run.id)
+        self.assertEqual(failures, 1)
+        self.assertEqual(sorted(restored), ["ugc_1.mod", "ugc_9.mod"])
+
+
+# --------------------------------------------------------------------------
 # Game version compatibility
 # --------------------------------------------------------------------------
 

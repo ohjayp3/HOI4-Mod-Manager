@@ -322,6 +322,20 @@ ul.mods { list-style: none; margin: 0; padding: 0 4px 4px; }
 
 /* activity */
 details.activity { padding: 6px 22px; }
+.history-list { padding: 0 0 16px; }
+.history-empty { margin: 0 0 6px; color: var(--text-2); font-size: 14px; }
+.run { padding: 12px 14px; border-radius: 16px; background: var(--row-hover); margin-bottom: 10px; }
+.run-head { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
+.run-head .when { font-weight: 600; }
+.run-head .what { color: var(--text-2); font-size: 13.5px; flex: 1; min-width: 180px; }
+.run-head .note { display: block; color: var(--text-3); font-size: 12.5px; }
+.run .btn { padding: 7px 14px; font-size: 13px; }
+.run ul { list-style: none; margin: 10px 0 0; padding: 0; }
+.run li { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--field-border); font-size: 13.5px; }
+.run li .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run li .a { color: var(--text-3); font-size: 12.5px; white-space: nowrap; }
+.run li .btn { padding: 4px 12px; font-size: 12.5px; }
+.launcher-history { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); font-size: 13px; }
 details.activity summary { cursor: pointer; padding: 12px 0; font-weight: 600; list-style: none; display: flex; align-items: center; gap: 10px; }
 details.activity summary::-webkit-details-marker { display: none; }
 details.activity summary .chev { opacity: .6; }
@@ -468,6 +482,11 @@ pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16p
       <p>Press <b>Check mods</b> to see the status of every downloaded mod. Nothing is changed until you choose to fix something.</p>
     </div>
   </section>
+
+  <details class="activity glass" id="history">
+    <summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>History &amp; undo</summary>
+    <div id="history-list" class="history-list" aria-live="polite"></div>
+  </details>
 
   <details class="activity glass" id="activity">
     <summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>Activity</summary>
@@ -834,6 +853,7 @@ async function apply(prune) {
     state.busy = false;
     setLoading($("fix"), false);
     render();  // show the new state behind the result sheet
+    loadHistory();
     await showOutcome(result);
   } catch (err) {
     if (err.code === "stale") { state.check = null; toast(err.message, "fix"); }
@@ -882,6 +902,88 @@ async function browse(kind) {
   } catch (err) { await errorSheet(err); }
   finally { clearTimeout(hint); state.browsing = false; renderDock(); }
 }
+/* ---------- history & undo ---------- */
+const DID = { create: "created", update: "updated", remove: "removed", changed: "previous version saved" };
+const UNDO_EFFECT = {
+  create: "will be removed (it's moved to a backup, not deleted)",
+  update: "will get its previous version back",
+  changed: "will get its saved previous version back",
+  remove: "will be put back",
+};
+function runIso(id) {
+  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(id || "");
+  return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}` : id;
+}
+function fmtTime(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? iso : d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+}
+async function loadHistory() {
+  if (!$("history").open || state.closed) return;
+  const box = $("history-list");
+  if (!modDir()) { box.replaceChildren(el("p", { class: "history-empty", text: "Choose your HOI4 mod folder to see its history." })); return; }
+  try {
+    renderHistory(await api("/api/history", { modDir: modDir() }));
+  } catch (err) {
+    box.replaceChildren(el("p", { class: "history-empty", text: err.message }));
+  }
+}
+function renderHistory(h) {
+  const box = $("history-list");
+  const parts = [];
+  if (!h.runs.length) {
+    parts.push(el("p", { class: "history-empty", text: "Nothing yet. Every time the checker creates, updates or removes a file, it's listed here so you can undo it." }));
+  }
+  for (const run of h.runs) {
+    const counts = {};
+    for (const c of run.changes) counts[c.action] = (counts[c.action] || 0) + 1;
+    const summary = Object.keys(counts).map((a) => `${counts[a]} ${DID[a]}`).join(" · ");
+    const note = run.restoreOf ? `Undo of the changes from ${fmtTime(runIso(run.restoreOf))}`
+      : run.legacy ? "Made by an older version: only the previous versions of files were saved" : null;
+    parts.push(el("div", { class: "run" },
+      el("div", { class: "run-head" },
+        el("span", { class: "when", text: fmtTime(run.time) }),
+        el("span", { class: "what" }, summary, note ? el("span", { class: "note", text: note }) : null),
+        el("button", { class: "btn", type: "button", text: "Undo this run…", disabled: state.busy || null,
+          onclick: () => undo(run, run.changes) })),
+      el("ul", {}, run.changes.map((c) => el("li", {},
+        el("span", { class: "n", title: c.file, text: c.name === c.file ? c.file : `${c.name} (${c.file})` }),
+        el("span", { class: "a", text: DID[c.action] }),
+        el("button", { class: "btn ghost", type: "button", text: "Undo", disabled: state.busy || null,
+          onclick: () => undo(run, [c]) }))))));
+  }
+  if (h.launcher.length) {
+    parts.push(el("p", { class: "history-empty", text: "Launcher setting put back to \"gog\" (the original file was backed up):" }),
+      el("ul", { class: "launcher-history" }, h.launcher.map((l) => el("li", { title: l.backup, text: fmtTime(l.time) }))));
+  }
+  box.replaceChildren(...parts);
+}
+async function undo(run, changes) {
+  if (state.busy || state.closed) return;
+  const all = changes.length === run.changes.length;
+  const ok = await sheet({
+    title: all ? `Undo the changes from ${fmtTime(run.time)}?` : `Undo this change to ${changes[0].name}?`,
+    icon: "info", tone: "fix",
+    body: [el("ul", {}, changes.map((c) => el("li", { text: `${c.name === c.file ? c.file : c.name}: ${UNDO_EFFECT[c.action]}` }))),
+      el("p", { text: "The files as they are now are backed up first, so you can undo this too." })],
+    buttons: [{ text: "Cancel", value: false }, { text: "Undo", kind: "primary", value: true }] });
+  if (!ok) return;
+  state.busy = true; renderDock();
+  try {
+    const res = await api("/api/restore", { modDir: modDir(), runId: run.id, files: all ? null : changes.map((c) => c.file) });
+    log(res.log);
+    if (res.failures) toast(`${res.failures} file(s) couldn't be restored. See Activity for details.`, "error");
+    else toast(`Undone: ${res.restored.length} file(s) restored.`, "ok");
+  } catch (err) {
+    await errorSheet(err);
+  } finally {
+    state.busy = false;
+    renderDock();
+  }
+  await loadHistory();
+  if (state.check) { state.check = null; render(); check(); }  // show the files as they are now
+}
+
 async function openFolder() {
   try { await api("/api/open-folder", { path: modDir() }); }
   catch (err) { toast(err.message, "error"); }
@@ -955,6 +1057,7 @@ async function start() {
     $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") check(); });
     $(id).addEventListener("blur", showPathEnds);
   }
+  $("history").addEventListener("toggle", loadHistory);
   $("keepgog").addEventListener("change", (e) => setKeepGog(e.target.checked));
   $("search").addEventListener("input", (e) => { state.query = e.target.value; renderList(); });
   setSteps(1);
