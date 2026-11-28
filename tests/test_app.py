@@ -327,6 +327,18 @@ class ApiTests(ServerTestCase):
         history = self.post("/api/history", {"modDir": str(self.mod_dir)})[1]
         self.assertEqual(history["runs"][0]["restoreOf"], run["id"])
 
+    def test_launcher_history_newest_first_for_same_second_backups(self):
+        backups = self.mod_dir / core.BACKUP_DIR_NAME  # no settings file: backups go here
+        backups.mkdir()
+        for name in ("launcher-settings.20261128-090000.json.bak", "launcher-settings.20261128-090000-2.json.bak",
+                     "launcher-settings.20261128-090000-10.json.bak", "launcher-settings.20261127-120000.json.bak"):
+            (backups / name).write_text("{}")
+        history = self.post("/api/history", {"modDir": str(self.mod_dir)})[1]
+        self.assertEqual([Path(l["backup"]).name for l in history["launcher"]],
+                         ["launcher-settings.20261128-090000-10.json.bak", "launcher-settings.20261128-090000-2.json.bak",
+                          "launcher-settings.20261128-090000.json.bak", "launcher-settings.20261127-120000.json.bak"])
+        self.assertEqual(history["runs"], [])  # launcher backups are never mistaken for runs
+
     def test_restore_bad_requests(self):
         cases = [
             ({"modDir": "", "runId": "20261128-131944"}, 400),

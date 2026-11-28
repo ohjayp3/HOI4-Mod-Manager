@@ -505,10 +505,17 @@ class Session:
         mod_dir = self._history_mod_dir(body)
         runs = core.list_history(mod_dir)[:MAX_HISTORY]
         launcher = []
-        for path in sorted(self._backup_dir().glob("launcher-settings.*.json.bak"), reverse=True)[:MAX_HISTORY]:
-            m = re.fullmatch(r"launcher-settings\.(\d{8})-(\d{6})(?:-\d+)?\.json\.bak", path.name)
-            if m:
-                d, t = m.groups()
+        pattern = re.compile(r"launcher-settings\.(\d{8})-(\d{6})(?:-(\d+))?\.json\.bak")
+
+        def newest_first(path: Path) -> Tuple[str, int]:
+            m = pattern.fullmatch(path.name)
+            return (m.group(1) + m.group(2), int(m.group(3) or 1)) if m else ("", 0)
+
+        for path in sorted(self._backup_dir().glob("launcher-settings.*.json.bak"), key=newest_first,
+                           reverse=True)[:MAX_HISTORY]:
+            m = pattern.fullmatch(path.name)
+            if m and not path.is_symlink():
+                d, t = m.group(1), m.group(2)
                 launcher.append({"time": f"{d[:4]}-{d[4:6]}-{d[6:]}T{t[:2]}:{t[2:4]}:{t[4:]}", "backup": str(path)})
         return {
             "runs": [{"id": r.id, "time": r.time, "restoreOf": r.restore_of, "legacy": r.legacy,

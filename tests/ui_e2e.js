@@ -201,7 +201,13 @@ function startServer(ws, md, base) {
     await page.click("#sheet-buttons .primary");
     await page.waitForFunction(() => document.querySelectorAll(".run").length === 3);
     ok(fs.existsSync(path.join(md, "ugc_100.mod")), "undoing the undo brings the file back");
+    await page.fill("#moddir", path.join(base, "elsewhere", "mod"));
+    await page.waitForFunction(() => document.getElementById("history-list").textContent.includes("Nothing yet"));
+    ok(true, "history follows the mod folder box");
+    await page.fill("#moddir", md);
+    await page.waitForSelector(".run");
     await page.click("#history summary");
+    await page.click("#check");
     await page.waitForSelector(".mod");
 
     await page.click("#prune");

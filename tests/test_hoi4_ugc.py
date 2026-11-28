@@ -871,17 +871,87 @@ class HistoryTests(Base):
         self.assertEqual(quiet(hoi4_ugc.restore, self.mod_dir, run.id)[:2], (0, []))  # and nothing to restore
         self.assertEqual(outside.read_text(), "do not touch")
 
-    def test_older_backups_without_a_record_are_listed(self):
+    def test_older_backups_without_a_record_restore_the_first_backup(self):
+        # Older versions saved "ugc_5.mod.bak" first (what was there before the run) and
+        # "ugc_5.mod.2.bak" for a later backup of the same file in the same run.
         folder = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME / "20261127-101010"
         folder.mkdir(parents=True)
-        (folder / "ugc_5.mod.bak").write_text('name="Old"\n')
-        (folder / "ugc_5.mod.2.bak").write_text('name="Older"\n')
+        (folder / "ugc_5.mod.bak").write_text("V1 before")
+        (folder / "ugc_5.mod.2.bak").write_text("V2 in between")
+        (folder / "ugc_5.mod.10.bak").write_text("V10")
         (folder / "notes.txt").write_text("x")
+        (self.mod_dir / "ugc_5.mod").write_text("V3 current")
         run = hoi4_ugc.list_history(self.mod_dir)[0]
         self.assertTrue(run.legacy)
-        self.assertEqual([(c.file, c.action) for c in run.changes], [("ugc_5.mod", "changed"), ("ugc_5.mod", "changed")])
-        quiet(hoi4_ugc.restore, self.mod_dir, run.id, ["ugc_5.mod"])
-        self.assertIn((self.mod_dir / "ugc_5.mod").read_text(), ('name="Old"\n', 'name="Older"\n'))
+        self.assertEqual([(c.file, c.action, c.backup) for c in run.changes], [("ugc_5.mod", "changed", "ugc_5.mod.bak")])
+        failures, restored, _ = quiet(hoi4_ugc.restore, self.mod_dir, run.id)
+        self.assertEqual((failures, restored), (0, ["ugc_5.mod"]))
+        self.assertEqual((self.mod_dir / "ugc_5.mod").read_text(), "V1 before")
+        undo = hoi4_ugc.list_history(self.mod_dir)[0]
+        quiet(hoi4_ugc.restore, self.mod_dir, undo.id)
+        self.assertEqual((self.mod_dir / "ugc_5.mod").read_text(), "V3 current")  # undo of the undo
+
+    def test_a_file_listed_twice_restores_the_earliest_version(self):
+        folder = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME / "20261127-101010"
+        folder.mkdir(parents=True)
+        (folder / "ugc_5.mod.bak").write_text("before")
+        (folder / "ugc_5.mod.2.bak").write_text("later")
+        (folder / hoi4_ugc.MANIFEST_NAME).write_text(json.dumps({"changes": [
+            {"file": "ugc_5.mod", "name": "Five", "action": "update", "backup": "ugc_5.mod.bak"},
+            {"file": "ugc_5.mod", "name": "Five", "action": "update", "backup": "ugc_5.mod.2.bak"}]}))
+        (self.mod_dir / "ugc_5.mod").write_text("now")
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        self.assertEqual(len(run.changes), 1)
+        self.assertEqual(quiet(hoi4_ugc.restore, self.mod_dir, run.id)[1], ["ugc_5.mod"])
+        self.assertEqual((self.mod_dir / "ugc_5.mod").read_text(), "before")
+
+    def test_failed_write_leaves_no_phantom_history_entry(self):
+        self.setup_mods()
+        self.fix()
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        with mock.patch.object(hoi4_ugc, "_write_bytes_atomic", side_effect=PermissionError(13, "Permission denied")):
+            failures, restored, _ = quiet(hoi4_ugc.restore, self.mod_dir, run.id, ["ugc_2.mod"])
+        self.assertEqual((failures, restored), (1, []))
+        runs = hoi4_ugc.list_history(self.mod_dir)
+        self.assertEqual([r.id for r in runs], [run.id])  # the failed attempt isn't listed as a run
+        self.assertFalse(any(r.legacy for r in runs))
+
+    def test_interrupted_run_is_still_recorded(self):
+        self.add_mod("1", 'name="A"\n')
+        self.add_mod("2", 'name="B"\n')
+        results = hoi4_ugc.scan([self.workshop], self.mod_dir)
+        real = hoi4_ugc._write_atomic
+
+        def interrupt(path, text):
+            if path.name == "ugc_2.mod":
+                raise KeyboardInterrupt
+            return real(path, text)
+
+        with mock.patch.object(hoi4_ugc, "_write_atomic", interrupt), self.assertRaises(KeyboardInterrupt):
+            quiet(hoi4_ugc.apply, results, self.mod_dir, prune=False, dry_run=False)
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        self.assertEqual([(c.file, c.action) for c in run.changes], [("ugc_1.mod", "create")])
+
+    @unittest.skipIf(sys.platform.startswith("win"), "symlinks need extra rights on Windows")
+    def test_symlinked_backups_are_refused(self):
+        folder = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME / "20261127-101010"
+        folder.mkdir(parents=True)
+        secret = Path(self.tmp.name) / "secret.txt"
+        secret.write_text("secret")
+        (folder / "ugc_7.mod.bak").symlink_to(secret)
+        self.assertEqual(hoi4_ugc.list_history(self.mod_dir), [])
+        self.assertEqual(quiet(hoi4_ugc.restore, self.mod_dir, "20261127-101010")[:2], (0, []))
+        self.assertFalse((self.mod_dir / "ugc_7.mod").exists())
+
+    def test_undo_with_nothing_to_do_changes_nothing(self):
+        self.setup_mods()
+        self.fix()
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        quiet(hoi4_ugc.restore, self.mod_dir, run.id)
+        count = len(hoi4_ugc.list_history(self.mod_dir))
+        failures, restored, folder = quiet(hoi4_ugc.restore, self.mod_dir, run.id)  # same undo again
+        self.assertEqual((failures, restored, folder), (0, [], None))
+        self.assertEqual(len(hoi4_ugc.list_history(self.mod_dir)), count)  # no empty run added
 
     def test_history_is_newest_first_including_same_second_runs(self):
         root = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME

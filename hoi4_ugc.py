@@ -926,8 +926,9 @@ class Backup:
                                  "backup": backup.name if backup is not None else None})
 
     def finish(self) -> None:
-        """Write this run's record next to its backups (only when something changed)."""
-        if self.dry_run or not self.records:
+        """Write this run's record next to its backups. Written whenever the run made a
+        backup or a change, so a run folder is never mistaken for an older-style one."""
+        if self.dry_run or (not self.records and not self.used):
             return
         folder = self._folder()
         data = {"version": 1, "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "changes": self.records}
@@ -982,6 +983,21 @@ def apply(results: Iterable[ModStatus], mod_dir: Path, prune: bool, dry_run: boo
         except OSError as exc:
             say(f"  FAILED  could not create {mod_dir}: {describe_os_error(exc)}", error=True)
             return 1
+    try:
+        failures += _apply_changes(results, backup, prune, dry_run, say)
+    finally:  # even on Ctrl+C: record what was already changed, so it can be undone
+        try:
+            backup.finish()
+        except OSError as exc:
+            failures += 1
+            say(f"  FAILED  could not write the history record: {describe_os_error(exc)}", error=True)
+    if backup.used:
+        say(f"\nPrevious versions of changed or removed files were saved in:\n  {backup.dir}")
+    return failures
+
+
+def _apply_changes(results: Iterable[ModStatus], backup: "Backup", prune: bool, dry_run: bool, say) -> int:
+    failures = 0
     for r in results:
         try:
             if r.status in ("missing", "outdated") and r.expected is not None:
@@ -1008,13 +1024,6 @@ def apply(results: Iterable[ModStatus], mod_dir: Path, prune: bool, dry_run: boo
         except OSError as exc:
             failures += 1
             say(f"  FAILED  {r.ugc_path.name}: {describe_os_error(exc)}", error=True)
-    try:
-        backup.finish()
-    except OSError as exc:
-        failures += 1
-        say(f"  FAILED  could not write the history record: {describe_os_error(exc)}", error=True)
-    if backup.used:
-        say(f"\nPrevious versions of changed or removed files were saved in:\n  {backup.dir}")
     return failures
 
 
@@ -1042,7 +1051,7 @@ def _run_sort_key(run_id: str) -> Tuple[str, int]:
 
 def _read_run(folder: Path) -> Optional[HistoryRun]:
     m = _RUN_ID.fullmatch(folder.name)
-    if not m or not folder.is_dir():
+    if not m or not folder.is_dir() or folder.is_symlink():
         return None
     d, t = m.group(1), m.group(2)
     when = f"{d[:4]}-{d[4:6]}-{d[6:]}T{t[:2]}:{t[2:4]}:{t[4:]}"
@@ -1059,23 +1068,32 @@ def _read_run(folder: Path) -> Optional[HistoryRun]:
             file, action, bak = c.get("file"), c.get("action"), c.get("backup")
             if not (isinstance(file, str) and _UGC_NAME.fullmatch(file)) or action not in ("create", "update", "remove"):
                 continue
-            if bak is not None and not (isinstance(bak, str) and Path(bak).name == bak and (folder / bak).is_file()):
+            if bak is not None and not (isinstance(bak, str) and Path(bak).name == bak and (folder / bak).is_file()
+                                        and not (folder / bak).is_symlink()):
                 bak = None
             if action != "create" and bak is None:
                 continue  # its backup is gone, so it can't be restored
+            if any(x.file == file for x in changes):
+                continue  # the first entry for a file holds what was there before the run
             name = c.get("name") if isinstance(c.get("name"), str) else file
             changes.append(HistoryChange(file, name, action, bak))
         restore_of = data.get("restoreOf") if isinstance(data.get("restoreOf"), str) else None
         return HistoryRun(folder.name, when, changes, restore_of)
     # Older run (v1.0/v1.1): only backups, no record of what happened.
+    # name.bak is the first backup of a file in a run (what was there before); name.2.bak etc. came later.
     try:
-        baks = sorted(p.name for p in folder.iterdir() if p.is_file() and p.name.endswith(".bak"))
+        baks = [p.name for p in folder.iterdir() if p.is_file() and not p.is_symlink() and p.name.endswith(".bak")]
     except OSError:
         baks = []
+    first: Dict[str, Tuple[int, str]] = {}
     for bak in baks:
-        file = re.sub(r"(\.\d+)?\.bak$", "", bak)
-        if _UGC_NAME.fullmatch(file):
-            changes.append(HistoryChange(file, file, "changed", bak))
+        m2 = re.fullmatch(r"(ugc_[0-9]+\.mod)(?:\.(\d+))?\.bak", bak)
+        if m2:
+            n = int(m2.group(2) or 1)
+            if m2.group(1) not in first or n < first[m2.group(1)][0]:
+                first[m2.group(1)] = (n, bak)
+    for file in sorted(first):
+        changes.append(HistoryChange(file, file, "changed", first[file][1]))
     return HistoryRun(folder.name, when, changes, legacy=True)
 
 
@@ -1114,6 +1132,20 @@ def restore(mod_dir: Path, run_id: str, files: Optional[Iterable[str]] = None,
     backup = Backup(mod_dir, dry_run=False, restore_of=run_id)
     failures = 0
     restored: List[str] = []
+    try:
+        failures = _restore_changes(chosen, folder, mod_dir, backup, restored, say)
+    finally:  # even on Ctrl+C: record what was already restored, so it can be undone
+        try:
+            backup.finish()
+        except OSError as exc:
+            failures += 1
+            say(f"  FAILED  could not write the history record: {describe_os_error(exc)}")
+    return failures, restored, backup.dir
+
+
+def _restore_changes(chosen: List[HistoryChange], folder: Path, mod_dir: Path, backup: "Backup",
+                     restored: List[str], say) -> int:
+    failures = 0
     for c in chosen:
         target = mod_dir / c.file
         try:
@@ -1125,6 +1157,9 @@ def restore(mod_dir: Path, run_id: str, files: Optional[Iterable[str]] = None,
                     restored.append(c.file)
             else:
                 data = (folder / c.backup).read_bytes()  # type: ignore[operator]
+                if target.is_file() and target.read_bytes() == data:
+                    say(f"  ok      {c.file}  ({c.name}): already as it was")
+                    continue
                 saved = backup.copy(target) if target.exists() else None
                 _write_bytes_atomic(target, data)
                 backup.record("update" if saved is not None else "create", target, c.name, saved)
@@ -1133,12 +1168,7 @@ def restore(mod_dir: Path, run_id: str, files: Optional[Iterable[str]] = None,
         except OSError as exc:
             failures += 1
             say(f"  FAILED  {c.file}: {describe_os_error(exc)}")
-    try:
-        backup.finish()
-    except OSError as exc:
-        failures += 1
-        say(f"  FAILED  could not write the history record: {describe_os_error(exc)}")
-    return failures, restored, backup.dir
+    return failures
 
 
 # --------------------------------------------------------------------------

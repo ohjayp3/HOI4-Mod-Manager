@@ -865,6 +865,7 @@ function renderDock() {
   const orphanN = c.orphan || 0;
   dock.classList.toggle("show", !!state.check);
   if (!$("scrim").classList.contains("show")) dock.inert = !state.check;
+  for (const b of document.querySelectorAll("#history-list .btn")) b.disabled = state.busy || state.closed;
   const locked = state.busy || state.browsing || state.closed;
   for (const id of ["workshop", "moddir", "gamedir"]) $(id).readOnly = locked;
   for (const b of document.querySelectorAll("[data-browse]")) b.disabled = locked;
@@ -1019,9 +1020,14 @@ function fmtTime(iso) {
 async function loadHistory() {
   if (!$("history").open || state.closed) return;
   const box = $("history-list");
-  if (!modDir()) { box.replaceChildren(el("p", { class: "history-empty", text: "Choose your HOI4 mod folder to see its history." })); return; }
+  const folder = modDir();
+  state.historyFolder = null;
+  if (!folder) { box.replaceChildren(el("p", { class: "history-empty", text: "Choose your HOI4 mod folder to see its history." })); return; }
   try {
-    renderHistory(await api("/api/history", { modDir: modDir() }));
+    const h = await api("/api/history", { modDir: folder });
+    if (folder !== modDir()) return;  // the folder changed meanwhile; a newer load follows
+    state.historyFolder = folder;  // undo always acts on the folder this list belongs to
+    renderHistory(h);
   } catch (err) {
     box.replaceChildren(el("p", { class: "history-empty", text: err.message }));
   }
@@ -1057,7 +1063,10 @@ function renderHistory(h) {
   box.replaceChildren(...parts);
 }
 async function undo(run, changes) {
-  if (state.busy || state.closed) return;
+  if (state.closed) return;
+  if (state.busy) { toast("Please wait for the current check or fix to finish.", "fix"); return; }
+  const folder = state.historyFolder;
+  if (!folder) return;
   const all = changes.length === run.changes.length;
   const ok = await sheet({
     title: all ? `Undo the changes from ${fmtTime(run.time)}?` : `Undo this change to ${changes[0].name}?`,
@@ -1068,10 +1077,11 @@ async function undo(run, changes) {
   if (!ok) return;
   state.busy = true; renderDock();
   try {
-    const res = await api("/api/restore", { modDir: modDir(), runId: run.id, files: all ? null : changes.map((c) => c.file) });
+    const res = await api("/api/restore", { modDir: folder, runId: run.id, files: all ? null : changes.map((c) => c.file) });
     log(res.log);
     if (res.failures) toast(`${res.failures} file(s) couldn't be restored. See Activity for details.`, "error");
-    else toast(`Undone: ${res.restored.length} file(s) restored.`, "ok");
+    else if (!res.restored.length) toast("Nothing to undo: these files are already as they were.", "all");
+    else toast(`Undone: ${res.restored.length} file${res.restored.length === 1 ? "" : "s"} restored.`, "ok");
   } catch (err) {
     await errorSheet(err);
   } finally {
@@ -1079,7 +1089,10 @@ async function undo(run, changes) {
     renderDock();
   }
   await loadHistory();
-  if (state.check) { state.check = null; render(); check(); }  // show the files as they are now
+  // Focus would otherwise be lost (the button that opened the sheet was replaced).
+  const next = document.querySelector("#history-list .btn") || $("history").querySelector("summary");
+  if (next) next.focus();
+  if (state.check && folder === modDir()) { state.check = null; render(); check(); }  // show the files as they are now
 }
 
 async function openFolder() {
@@ -1088,6 +1101,7 @@ async function openFolder() {
 }
 function invalidate() {
   state.gen++;
+  loadHistory();
   if (!state.check && !state.busy) return;
   state.check = null; state.filter = "all";
   toast("Folders changed. Press Check mods again.", "fix");
