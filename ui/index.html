@@ -35,6 +35,7 @@
   --error: #fca5a5;
   --focus: #7dd3fc;
   --scrim: rgba(3, 6, 16, 0.55);
+  --tip-bg: rgba(22, 28, 50, 0.97);
   --mono: ui-monospace, "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
   --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
   --display: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
@@ -69,6 +70,7 @@
     --error: #991b1b;
     --focus: #0369a1;
     --scrim: rgba(30, 40, 70, 0.28);
+    --tip-bg: rgba(255, 255, 255, 0.97);
   }
 }
 
@@ -133,6 +135,15 @@ header.top { display: flex; align-items: center; gap: 16px; margin-bottom: 22px;
   margin-left: auto; display: inline-flex; align-items: center; gap: 8px;
   padding: 8px 14px; border-radius: 999px; font-size: 13px; color: var(--text-2);
 }
+.local-chip { position: relative; z-index: 5; cursor: help; }
+.local-chip .tip {
+  position: absolute; right: 0; top: calc(100% + 10px); width: 300px; padding: 12px 14px;
+  border-radius: 16px; font-size: 13px; line-height: 1.45; color: var(--text); background: var(--tip-bg);
+  border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow);
+  opacity: 0; visibility: hidden; transform: translateY(-4px); transition: opacity .18s, transform .18s, visibility .18s;
+  pointer-events: none;
+}
+.local-chip:hover .tip, .local-chip:focus .tip { opacity: 1; visibility: visible; transform: none; }
 .local-chip .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 0 var(--ok); animation: pulse 2.4s infinite; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(74,222,128,0.6); } 70% { box-shadow: 0 0 0 9px rgba(74,222,128,0); } 100% { box-shadow: 0 0 0 0 rgba(74,222,128,0); } }
 
@@ -158,6 +169,21 @@ header.top { display: flex; align-items: center; gap: 16px; margin-bottom: 22px;
 /* folder fields */
 .field { display: grid; grid-template-columns: 170px 1fr auto; gap: 12px; align-items: center; margin-bottom: 12px; }
 .field label { font-weight: 600; font-size: 14px; }
+.field .optional { font-weight: 400; color: var(--text-3); }
+.launcher-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 2px 0 4px 182px; }
+@media (max-width: 900px) { .launcher-row { margin-left: 0; } }
+.switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px; }
+.switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.switch .track { position: relative; width: 40px; height: 24px; flex: none; border-radius: 999px; background: var(--field); border: 1px solid var(--field-border); transition: background .2s; }
+.switch .knob { position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--text-2); transition: transform .2s, background .2s; }
+.switch input:checked + .track { background: linear-gradient(135deg, var(--accent-a), var(--accent-b)); border-color: transparent; }
+.switch input:checked + .track .knob { transform: translateX(16px); background: #fff; }
+.switch input:focus-visible + .track { outline: 2px solid var(--focus); outline-offset: 2px; }
+.switch input:disabled ~ * { opacity: .5; cursor: not-allowed; }
+.hint-inline { color: var(--text-3); font-size: 13px; }
+.launcher-status { font-size: 13px; color: var(--text-3); }
+.launcher-status.done { color: var(--ok); }
+.launcher-status.problem { color: var(--error); }
 .field .hint { grid-column: 2 / 4; margin-top: -6px; font-size: 12.5px; color: var(--text-3); }
 .input {
   width: 100%; min-width: 0; padding: 11px 16px; border-radius: 14px;
@@ -254,6 +280,19 @@ ul.mods { list-style: none; margin: 0; padding: 0 4px 4px; }
 .mod .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mod .meta { font-size: 12.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mod .meta code { font-family: var(--mono); font-size: 12px; }
+.badges { display: inline-flex; align-items: center; gap: 8px; }
+.ver {
+  display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px 3px 8px; border-radius: 999px;
+  font: 600 12px/1.4 var(--mono); color: var(--text-2); border: 1px solid var(--glass-border); white-space: nowrap;
+}
+.ver svg { width: 14px; height: 14px; flex: none; }
+.ver.match { color: var(--ok); border-color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+.ver.older, .ver.newer { color: var(--fix); border-color: var(--fix); border-color: color-mix(in srgb, var(--fix) 45%, transparent); }
+.game-chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; font-size: 13px; color: var(--text-2); border: 1px solid var(--glass-border); }
+.game-chip b { color: var(--text); font-family: var(--mono); font-weight: 600; }
+.version-filter { padding: 6px 12px; font-size: 13px; color: var(--fix); }
+.version-filter svg { width: 15px; height: 15px; }
+.version-filter[aria-pressed="true"] { background: var(--glass-strong); box-shadow: 0 0 0 2px var(--fix), inset 0 1px 0 var(--glass-edge); }
 .pill {
   display: inline-flex; align-items: center; padding: 4px 11px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
   color: var(--c); background: var(--glass-strong); border: 1px solid var(--glass-border);
@@ -337,7 +376,7 @@ pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16p
   .tiles { grid-template-columns: repeat(2, 1fr); }
   .dock { flex-wrap: wrap; border-radius: 26px; justify-content: flex-end; }
   .dock .what { flex-basis: 100%; white-space: normal; }
-  .mod > button { grid-template-columns: 12px minmax(0, 1fr) 18px; }
+  .mod > button { grid-template-columns: 12px minmax(0, 1fr) auto 18px; }
   .mod .pill { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -361,7 +400,10 @@ pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16p
       <h1>Workshop Checker</h1>
       <p>Keeps your Hearts of Iron IV workshop mods visible in the launcher</p>
     </div>
-    <div class="local-chip glass"><span class="pulse"></span>Runs only on this PC</div>
+    <div class="local-chip glass" tabindex="0" aria-describedby="local-tip">
+      <span class="pulse" aria-hidden="true"></span><span>Offline · nothing leaves your PC</span>
+      <span class="tip" role="tooltip" id="local-tip">The checker only reads and changes mod files on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.</span>
+    </div>
   </header>
 
   <ol class="steps" id="steps">
@@ -372,19 +414,33 @@ pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16p
 
   <section class="card glass" aria-labelledby="folders-title">
     <h2 id="folders-title">Your folders</h2>
-    <p class="lead">Found automatically. Change them only if they look wrong.</p>
+    <p class="lead" id="folders-lead">Found automatically. Change them only if they look wrong.</p>
     <div id="unreachable" class="notice" hidden></div>
     <div class="field">
       <label for="workshop">Workshop folder</label>
       <input id="workshop" class="input" spellcheck="false" autocomplete="off" placeholder="…\steamapps\workshop\content\394360">
       <button class="btn" type="button" data-browse="workshop">Browse…</button>
-      <div class="hint">Where Steam downloads your HOI4 workshop mods. Separate several folders with “ | ”.</div>
+      <div class="hint">Where Steam (or your workshop downloader) puts HOI4 workshop mods. Separate several folders with “ | ”.</div>
     </div>
     <div class="field">
       <label for="moddir">HOI4 mod folder</label>
       <input id="moddir" class="input" spellcheck="false" autocomplete="off" placeholder="…\Documents\Paradox Interactive\Hearts of Iron IV\mod">
       <button class="btn" type="button" data-browse="moddir">Browse…</button>
       <div class="hint">Where the launcher looks for mod files.</div>
+    </div>
+    <div class="field">
+      <label for="gamedir">Game folder <span class="optional">(optional)</span></label>
+      <input id="gamedir" class="input" spellcheck="false" autocomplete="off" placeholder="Found automatically when you press Check mods">
+      <button class="btn" type="button" data-browse="game">Browse…</button>
+      <div class="hint">Only used to compare each mod with your game version. Steam and GOG installs are found automatically; choose it here if yours isn't.</div>
+    </div>
+    <div class="launcher-row" id="launcher-row" hidden>
+      <label class="switch">
+        <input type="checkbox" id="keepgog">
+        <span class="track" aria-hidden="true"><span class="knob"></span></span>
+        <span>Keep the game launcher set to <b>GOG</b> <span class="hint-inline">(puts it back after game updates)</span></span>
+      </label>
+      <span class="launcher-status" id="launcher-status"></span>
     </div>
     <div class="check-row">
       <button id="check" class="btn primary big" type="button"><span class="spin"></span><span class="label">Check mods</span></button>
@@ -398,6 +454,8 @@ pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16p
     <div class="list-head">
       <h2 id="list-title">Mods</h2>
       <span class="count" id="count"></span>
+      <span class="game-chip" id="game-chip" hidden></span>
+      <button class="btn version-filter" id="version-filter" type="button" aria-pressed="false" hidden></button>
       <div class="search" id="search-wrap" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         <input id="search" class="input" type="search" placeholder="Search mods" aria-label="Search mods">
@@ -453,6 +511,7 @@ const ICONS = {
   trash: '<path d="M4 7h16M9.5 7V4.8h5V7M6.5 7l1 13h9l1-13"/>',
   folder: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-10Z"/>',
   info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/>',
+  tick: '<circle cx="12" cy="12" r="9"/><path d="m8 12.4 2.8 2.8L16.2 9.6"/>',
 };
 
 // gen changes whenever the folders change, so late answers for old folders are ignored.
@@ -521,6 +580,7 @@ function setSteps(current) {
 }
 function workshopDirs() { return $("workshop").value.split("|").map((s) => s.trim()).filter(Boolean); }
 function modDir() { return $("moddir").value.trim(); }
+function gameDir() { return $("gamedir").value.trim(); }
 
 let lastFocus = null;
 function sheet({ title, body, icon = "info", tone = "all", buttons }) {
@@ -567,6 +627,58 @@ function errorSheet(err) {
 }
 
 /* ---------- rendering ---------- */
+/* Game version compatibility */
+function versionText(m) {
+  const game = state.check && state.check.game ? state.check.game.version : null;
+  if (!m.supportedVersion) return "This mod doesn't say which game version it is made for.";
+  if (!game) return `Made for game version ${m.supportedVersion}. Your game version couldn't be found, so it can't be compared.`;
+  if (m.compat === "match") return `Made for game version ${m.supportedVersion}, which matches your game (${game}).`;
+  if (m.compat === "older" && samePatchLine(m.supportedVersion, game)) return `Made for game version ${m.supportedVersion}; you have ${game}. Only the last number differs, so it usually still works, though the launcher may warn about it.`;
+  if (m.compat === "older") return `Made for an older game version (${m.supportedVersion}); you have ${game}. It may not work properly until the mod is updated.`;
+  if (m.compat === "newer") return `Made for a newer game version (${m.supportedVersion}); you have ${game}. Updating the game may be needed.`;
+  return `Made for game version ${m.supportedVersion}.`;
+}
+// True when only the last number differs, e.g. 1.14.7 vs 1.14.8.
+function samePatchLine(supported, game) {
+  const a = (supported.match(/\d+/g) || []), b = (game.match(/\d+/g) || []);
+  return a.length >= 3 && b.length >= 2 && a[0] === b[0] && a[1] === b[1];
+}
+function versionBadge(m) {
+  if (!m.supportedVersion) return null;
+  const known = m.compat === "match" || m.compat === "older" || m.compat === "newer";
+  const label = m.compat === "match" ? "matches your game" : m.compat === "older" ? "made for an older game version" : m.compat === "newer" ? "made for a newer game version" : "game version";
+  return el("span", { class: `ver ${known ? m.compat : ""}`, title: versionText(m), "aria-label": `${label}: ${m.supportedVersion}` },
+    known ? svg(m.compat === "match" ? "tick" : "warn") : null, m.supportedVersion);
+}
+function isVersionMismatch(m) { return m.compat === "older" || m.compat === "newer"; }
+
+// The last few folders of a path, e.g. "…\steamapps\common\Hearts of Iron IV".
+function shortPath(p) {
+  const sep = p.includes("\\") ? "\\" : "/";
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts.length > 3 ? "…" + sep + parts.slice(-3).join(sep) : p;
+}
+
+function renderVersionBar() {
+  const chip = $("game-chip"), filter = $("version-filter");
+  const check = state.check;
+  chip.hidden = !check;
+  if (!check) { filter.hidden = true; return; }
+  if (check.game) {
+    chip.replaceChildren("HOI4 ", el("b", { text: check.game.version }));
+    chip.title = `Your game version, read from ${check.game.folder}`;
+    $("gamedir").placeholder = `Found automatically: ${shortPath(check.game.folder)}`;
+  } else {
+    chip.replaceChildren("Game version not found");
+    chip.title = "Couldn't find your Hearts of Iron IV game folder, so mod versions can't be compared. Choose it under Your folders.";
+    $("gamedir").placeholder = "Not found automatically. Choose your game folder to compare versions";
+  }
+  const n = check.mods.filter(isVersionMismatch).length;
+  filter.hidden = !n;
+  filter.setAttribute("aria-pressed", String(state.filter === "version"));
+  filter.replaceChildren(svg("warn"), `${n} made for another game version`);
+}
+
 function groupOf(status) { return (GROUPS.find((g) => g.statuses.includes(status)) || GROUPS[3]).key; }
 
 function renderTiles() {
@@ -584,6 +696,7 @@ function renderTiles() {
 }
 
 function renderList() {
+  renderVersionBar();
   const list = $("mods");
   const empty = $("empty");
   $("search-wrap").hidden = !state.check;
@@ -595,7 +708,7 @@ function renderList() {
   }
   const q = state.query.toLowerCase();
   const mods = state.check.mods
-    .filter((m) => state.filter === "all" || groupOf(m.status) === state.filter)
+    .filter((m) => state.filter === "all" || (state.filter === "version" ? isVersionMismatch(m) : groupOf(m.status) === state.filter))
     .filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.includes(q))
     .sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || a.name.localeCompare(b.name));
   const total = state.check.mods.length;
@@ -611,6 +724,7 @@ function renderList() {
     const moreId = `more-${index}`;
     const more = el("div", { class: "more", id: moreId },
       el("p", { text: m.details }),
+      el("p", { class: isVersionMismatch(m) ? "warn" : "", text: versionText(m) }),
       m.oldLocation && m.status === "outdated" ? el("p", {}, "Currently points to ", el("code", { text: m.oldLocation })) : null,
       m.problems.length ? el("p", { class: "warn", text: "Note: this mod's descriptor.mod is malformed. " + m.problems.join("; ") }) : null,
       el("p", {}, "File: ", el("code", { text: m.file })));
@@ -620,7 +734,7 @@ function renderList() {
         el("span", { class: "dot" }),
         el("span", {}, el("span", { class: "name", text: m.name }),
           el("span", { class: "meta" }, el("code", { text: m.id }), m.problems.length ? "  ·  descriptor needs attention" : "")),
-        el("span", { class: "pill", text: STATUS_TEXT[m.status] || m.status }),
+        el("span", { class: "badges" }, versionBadge(m), el("span", { class: "pill", text: STATUS_TEXT[m.status] || m.status })),
         svg("chev", "chev")),
       more);
     return item;
@@ -635,7 +749,7 @@ function renderDock() {
   dock.classList.toggle("show", !!state.check);
   if (!$("scrim").classList.contains("show")) dock.inert = !state.check;
   const locked = state.busy || state.browsing || state.closed;
-  for (const id of ["workshop", "moddir"]) $(id).readOnly = locked;
+  for (const id of ["workshop", "moddir", "gamedir"]) $(id).readOnly = locked;
   for (const b of document.querySelectorAll("[data-browse]")) b.disabled = locked;
   $("fix").disabled = state.busy || state.closed || !fixN;
   $("prune").disabled = state.busy || state.closed || !orphanN;
@@ -668,9 +782,10 @@ async function check() {
   $("mods").replaceChildren(...Array.from({ length: 6 }, () => el("li", { class: "skeleton" })));
   $("empty").hidden = true;
   try {
-    const result = await api("/api/check", { workshopDirs: workshopDirs(), modDir: modDir() });
+    const result = await api("/api/check", { workshopDirs: workshopDirs(), modDir: modDir(), gameDir: gameDir() });
     if (gen !== state.gen) return;  // folders changed while checking: this answer is out of date
     state.check = result; state.open.clear();
+    if (result.launcher !== undefined) showLauncher(result.launcher, true);
     const c = result.counts;
     log(`Checked ${result.mods.length} mods: ` + GROUPS.map((g) => `${g.statuses.reduce((n, s) => n + (c[s] || 0), 0)} ${g.label.toLowerCase()}`).join(", "));
     if (!result.modDirExists) toast("Your HOI4 mod folder doesn't exist yet. It can be created when you fix mods.", "fix");
@@ -698,7 +813,7 @@ async function apply(prune) {
       buttons: [{ text: "Cancel", value: false }, { text: "Remove", kind: "primary", value: true }] });
     if (!ok) return;
   }
-  const body = { checkId: state.check.checkId, workshopDirs: workshopDirs(), modDir: modDir(), prune };
+  const body = { checkId: state.check.checkId, workshopDirs: workshopDirs(), modDir: modDir(), gameDir: gameDir(), prune };
   state.busy = true; renderDock();
   const button = prune ? $("prune") : $("fix");
   if (!prune) setLoading(button, true, "Working…");
@@ -757,11 +872,12 @@ function showOutcome(result) {
 
 async function browse(kind) {
   if (state.busy || state.browsing || state.closed) return;
-  const input = kind === "workshop" ? $("workshop") : $("moddir");
+  const input = { workshop: $("workshop"), moddir: $("moddir"), game: $("gamedir") }[kind];
   state.browsing = true; renderDock();
   const hint = setTimeout(() => toast("A folder window is open. If you can't see it, look behind this window or on the taskbar."), 1500);
   try {
-    const res = await api("/api/browse", { kind: kind === "workshop" ? "workshop" : "moddir", current: input.value.split("|")[0].trim() });
+    const current = input.value.split("|")[0].trim() || (kind === "game" && state.check && state.check.game ? state.check.game.folder : "");
+    const res = await api("/api/browse", { kind, current });
     if (res.path) { input.value = res.path; invalidate(); showPathEnds(); }
   } catch (err) { await errorSheet(err); }
   finally { clearTimeout(hint); state.browsing = false; renderDock(); }
@@ -780,9 +896,44 @@ function invalidate() {
   render();
 }
 
+/* "Keep the launcher set to GOG" */
+function showLauncher(launcher, announce) {
+  const row = $("launcher-row"), status = $("launcher-status");
+  row.hidden = !launcher;
+  if (!launcher) return;
+  if (!gameDir()) $("gamedir").placeholder = `Found automatically: ${shortPath(launcher.folder)}`;
+  $("keepgog").checked = launcher.keepGog;
+  status.className = "launcher-status";
+  if (launcher.error) {
+    status.classList.add("problem");
+    status.textContent = `Couldn't change it: ${launcher.error}`;
+  } else if (launcher.changed) {
+    status.classList.add("done");
+    status.textContent = `A game update had set it to "${launcher.was}". Set back to "gog".`;
+    if (announce) {
+      toast(`A game update had reset the launcher to "${launcher.was}". It's set back to "gog" (the original was backed up).`, "ok");
+      log(`Launcher was "${launcher.was}"; set back to "gog". Backup: ${launcher.backup || "-"}`);
+    }
+  } else {
+    status.textContent = `Currently: "${launcher.platform}"`;
+  }
+}
+async function setKeepGog(on) {
+  $("keepgog").disabled = true;
+  try {
+    const res = await api("/api/settings", { keepGog: on, gameDir: gameDir() });
+    showLauncher(res.launcher, true);
+  } catch (err) {
+    $("keepgog").checked = !on;
+    await errorSheet(err);
+  } finally {
+    $("keepgog").disabled = false;
+  }
+}
+
 /* Long paths: show the end (the useful part) when the field isn't being edited. */
 function showPathEnds() {
-  for (const id of ["workshop", "moddir"]) {
+  for (const id of ["workshop", "moddir", "gamedir"]) {
     const input = $(id);
     if (document.activeElement !== input) input.scrollLeft = input.scrollWidth;
   }
@@ -792,14 +943,19 @@ function showPathEnds() {
 async function start() {
   for (const b of document.querySelectorAll("[data-browse]")) b.addEventListener("click", () => browse(b.dataset.browse));
   $("check").addEventListener("click", check);
+  $("version-filter").addEventListener("click", () => {
+    state.filter = state.filter === "version" ? "all" : "version";
+    renderTiles(); renderList();
+  });
   $("fix").addEventListener("click", () => apply(false));
   $("prune").addEventListener("click", () => apply(true));
   $("open").addEventListener("click", openFolder);
-  for (const id of ["workshop", "moddir"]) {
+  for (const id of ["workshop", "moddir", "gamedir"]) {
     $(id).addEventListener("input", invalidate);
     $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") check(); });
     $(id).addEventListener("blur", showPathEnds);
   }
+  $("keepgog").addEventListener("change", (e) => setKeepGog(e.target.checked));
   $("search").addEventListener("input", (e) => { state.query = e.target.value; renderList(); });
   setSteps(1);
   render();
@@ -807,6 +963,12 @@ async function start() {
     const s = await api("/api/state");
     $("workshop").value = s.workshopDirs.join(" | ");
     $("moddir").value = s.modDir;
+    $("gamedir").value = s.gameDir || "";
+    showLauncher(s.launcher, true);
+    if (s.remembered) {
+      log("Using the folders you chose last time.");
+      $("folders-lead").textContent = "Remembered from last time. Change them if they look wrong.";
+    }
     showPathEnds();
     if (s.unreachable.length) {
       const box = $("unreachable");

@@ -21,13 +21,17 @@ function makeData() {
   const ws = path.join(base, "steamapps", "workshop", "content", "394360");
   const md = path.join(base, "Documents", "Paradox Interactive", "Hearts of Iron IV", "mod");
   fs.mkdirSync(ws, { recursive: true }); fs.mkdirSync(md, { recursive: true });
-  const mod = (id, name) => { fs.mkdirSync(path.join(ws, id)); fs.writeFileSync(path.join(ws, id, "descriptor.mod"), `name="${name}"\n`); };
-  mod("100", "Alpha Mod"); mod("200", "Beta <b>Mod</b>"); mod("300", "Gamma Mod");
+  const mod = (id, name, ver) => { fs.mkdirSync(path.join(ws, id)); fs.writeFileSync(path.join(ws, id, "descriptor.mod"), `name="${name}"\n` + (ver ? `supported_version="${ver}"\n` : "")); };
+  mod("100", "Alpha Mod", "1.14.*"); mod("200", "Beta <b>Mod</b>", "1.13.*"); mod("300", "Gamma Mod");
+  // The installed game, in the same Steam library, reports version 1.14.8.
+  const game = path.join(base, "steamapps", "common", "Hearts of Iron IV");
+  fs.mkdirSync(game, { recursive: true });
+  fs.writeFileSync(path.join(game, "launcher-settings.json"), JSON.stringify({ gameId: "hoi4", rawVersion: "v1.14.8", version: "v1.14.8.0 (Avalon)", distPlatform: "steam" }));
   execFileSync(PYTHON, ["-c", `import sys; sys.path.insert(0, ${JSON.stringify(ROOT)}); import hoi4_ugc as c, pathlib as p
 ws = p.Path(${JSON.stringify(ws)}); md = p.Path(${JSON.stringify(md)})
 (md / "ugc_300.mod").write_text(c.build_ugc_descriptor(ws / "300", "300"))`]);
   fs.writeFileSync(path.join(md, "ugc_900.mod"), `name="Gone Mod"\npath="${ws.replace(/\\/g, "/")}/900"\n`);
-  return { base, ws, md };
+  return { base, ws, md, game };
 }
 
 // A packaged .exe runs as a launcher plus the real app, so stop the whole process tree.
@@ -57,7 +61,7 @@ function startServer(ws, md, base) {
 }
 
 (async () => {
-  const { base, ws, md } = makeData();
+  const { base, ws, md, game } = makeData();
   const { proc, url } = await startServer(ws, md, base);
   const browser = await chromium.launch(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {});
   console.log(`Browser: ${browser.version()}${process.env.APP ? `, app: ${process.env.APP}` : ""}`);
@@ -72,7 +76,28 @@ function startServer(ws, md, base) {
     await page.waitForFunction(() => document.getElementById("moddir").value !== "");
     ok(await page.inputValue("#workshop") === ws, "workshop folder filled in");
     ok(await page.isVisible(".empty .orb"), "empty state before checking");
+    ok(!(await page.isVisible("#local-tip")), "offline explanation hidden until asked for");
+    await page.hover(".local-chip");
+    await page.waitForTimeout(250);
+    ok(await page.isVisible("#local-tip") && (await page.innerText("#local-tip")).includes("internet"), "hovering the offline label explains it");
+    await page.mouse.move(5, 500);
     ok(await page.evaluate(() => document.getElementById("dock").inert), "hidden action bar can't be reached with Tab");
+
+    // "Keep the game launcher set to GOG": off by default, then on, then survives a game update.
+    const settingsFile = path.join(game, "launcher-settings.json");
+    const platform = () => JSON.parse(fs.readFileSync(settingsFile, "utf8")).distPlatform;
+    ok(await page.isVisible("#launcher-row") && !(await page.isChecked("#keepgog")), "GOG option shown, off by default");
+    ok(platform() === "steam", "launcher file untouched while the option is off");
+    await page.click(".switch");
+    await page.waitForFunction(() => document.getElementById("launcher-status").textContent.includes("Set back"));
+    ok(platform() === "gog", "turning the option on sets the launcher to gog");
+    fs.writeFileSync(settingsFile, JSON.stringify({ gameId: "hoi4", rawVersion: "v1.14.8", distPlatform: "steam" }));  // a game update
+    await page.click("#check");
+    await page.waitForSelector(".mod");
+    ok(platform() === "gog", "after a game update, Check mods puts gog back");
+    ok((await page.innerText("#toasts")).includes("reset the launcher"), "and says so");
+    await page.click("#check");  // back to a fresh check for the steps below
+    await page.waitForSelector(".mod");
 
     // A check answer that arrives after the folders changed must be ignored.
     await page.route("**/api/check", async (route) => { await new Promise((r) => setTimeout(r, 800)); await route.continue(); });
@@ -90,6 +115,16 @@ function startServer(ws, md, base) {
     ok(await page.locator('.tile[data-s="fix"] .num').innerText() === "2", "need-fixing tile shows 2");
     ok(await page.locator(".mod .name", { hasText: "Beta <b>Mod</b>" }).count() === 1, "mod names are shown as text, not HTML");
     ok(await page.isVisible("#dock.show"), "action dock visible");
+    ok((await page.innerText("#game-chip")).includes("1.14.8"), "game version is shown");
+    ok((await page.getAttribute("#gamedir", "placeholder")).startsWith("Found automatically"), "game folder box says where the game was found");
+    ok(await page.locator('.mod:has-text("Alpha Mod") .ver.match').count() === 1, "matching mod shows a tick (1.14.* on 1.14.8)");
+    ok(await page.locator('.mod:has-text("Beta") .ver.older').count() === 1, "older mod shows a warning (1.13.* on 1.14.8)");
+    ok(await page.locator('.mod:has-text("Gamma Mod") .ver').count() === 0, "mod without a version shows no badge");
+    ok((await page.innerText("#version-filter")).includes("1 made for another game version"), "mismatch count shown");
+    await page.click("#version-filter");
+    ok(await page.locator(".mod").count() === 1, "version filter shows only mismatched mods");
+    await page.click("#version-filter");
+    ok(await page.locator(".mod").count() === 4, "clicking the filter again shows all mods");
     ok((await page.innerText("#fix")).includes("Fix 2 mods"), "fix button counts mods");
 
     await page.click('.tile[data-s="orphan"]');
@@ -142,6 +177,23 @@ function startServer(ws, md, base) {
     await page.waitForSelector("#scrim.show");
     ok((await page.innerText("#sheet-body")).includes("full path"), "relative path gives a clear message");
     await page.click("#sheet-buttons .primary");
+
+    // A game installed elsewhere (e.g. GOG) can be chosen; versions are then compared with it.
+    await page.fill("#moddir", md);
+    const gog = path.join(base, "GOG Games", "Hearts of Iron IV");
+    fs.mkdirSync(gog, { recursive: true });
+    fs.writeFileSync(path.join(gog, "launcher-settings.json"), JSON.stringify({ rawVersion: "1.20.1.0", distPlatform: "gog" }));
+    await page.fill("#gamedir", gog);
+    await page.click("#check");
+    await page.waitForSelector(".mod");
+    ok((await page.innerText("#game-chip")).includes("1.20.1.0"), "chosen game folder's version is used");
+    ok(await page.locator('.mod:has-text("Alpha Mod") .ver.older').count() === 1, "1.14.* mod is older than a 1.20 game");
+    await page.fill("#gamedir", path.join(base, "not-a-game"));
+    await page.click("#check");
+    await page.waitForSelector("#scrim.show");
+    ok((await page.innerText("#sheet-body")).includes("game folder"), "a wrong game folder gives a clear message");
+    await page.click("#sheet-buttons .primary");
+    await page.fill("#gamedir", "");
 
     await page.setViewportSize({ width: 390, height: 800 });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);

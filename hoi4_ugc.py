@@ -15,6 +15,7 @@ Only the Python standard library is used.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -353,6 +354,8 @@ class Discovery:
     unreachable_libraries: List[Path] = field(default_factory=list)
     # Reachable libraries whose HOI4 workshop folder is gone (every mod there unsubscribed).
     emptied_workshop_dirs: List[Path] = field(default_factory=list)
+    # Every reachable Steam library (used to find the game itself).
+    libraries: List[Path] = field(default_factory=list)
 
 
 def discover(steam_roots: Iterable[Path]) -> Discovery:
@@ -390,6 +393,9 @@ def discover(steam_roots: Iterable[Path]) -> Discovery:
         if key not in seen:
             seen.add(key)
             result.workshop_dirs.append(candidate)
+    for lib in libraries:
+        if lib not in result.libraries and lib not in result.unreachable_libraries and _exists(lib):
+            result.libraries.append(lib)
     return result
 
 
@@ -436,6 +442,209 @@ def default_mod_dir() -> Path:
     if sys.platform.startswith("win"):
         docs = _windows_documents_dir() or docs
     return docs / tail
+
+
+# --------------------------------------------------------------------------
+# Game version
+# --------------------------------------------------------------------------
+
+_VERSION_NUMBERS = re.compile(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.(\d+))?")
+_ACF_INSTALLDIR = re.compile(r'"installdir"\s+"((?:[^"\\]|\\.)*)"', re.IGNORECASE)
+
+
+def library_of(workshop_dir: Path) -> Path:
+    """The Steam library folder that contains a ``steamapps/workshop/content/394360`` folder."""
+    return absolute(workshop_dir).parents[3]
+
+
+GAME_FOLDER_NAME = "Hearts of Iron IV"
+
+
+def is_game_dir(path: Path) -> bool:
+    """True if ``path`` looks like a Hearts of Iron IV install (it has the launcher's settings file)."""
+    return bool(_exists(path / "launcher-settings.json"))
+
+
+def _windows_gog_game_dirs() -> List[Path]:
+    """HOI4 installs recorded by GOG (GOG Galaxy or the GOG offline installer) in the registry."""
+    try:
+        import winreg  # type: ignore
+    except ImportError:
+        return []
+    found: List[Path] = []
+    for subkey in (r"SOFTWARE\WOW6432Node\GOG.com\Games", r"SOFTWARE\GOG.com\Games"):
+        try:
+            games = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey)
+        except OSError:
+            continue
+        with games:
+            index = 0
+            while True:
+                try:
+                    game_id = winreg.EnumKey(games, index)
+                except OSError:
+                    break
+                index += 1
+                try:
+                    with winreg.OpenKey(games, game_id) as game:
+                        title = str(winreg.QueryValueEx(game, "gameName")[0])
+                        path = str(winreg.QueryValueEx(game, "path")[0])
+                except OSError:
+                    continue
+                if GAME_FOLDER_NAME.lower() in title.lower() and path and Path(path) not in found:
+                    found.append(Path(path))
+    return found
+
+
+def default_game_dirs() -> List[Path]:
+    """Likely install folders outside Steam (GOG and other launchers)."""
+    home = Path.home()
+    if sys.platform.startswith("win"):
+        dirs = _windows_gog_game_dirs()
+        drive = os.environ.get("SystemDrive", "C:") + "\\"
+        dirs.append(Path(drive) / "GOG Games" / GAME_FOLDER_NAME)
+        for var in ("PROGRAMFILES(X86)", "PROGRAMFILES"):
+            base = os.environ.get(var)
+            if base:
+                dirs.append(Path(base) / "GOG Galaxy" / "Games" / GAME_FOLDER_NAME)
+        return dirs
+    if sys.platform == "darwin":
+        return [home / "Applications" / GAME_FOLDER_NAME, Path("/Applications") / GAME_FOLDER_NAME]
+    return [home / "GOG Games" / GAME_FOLDER_NAME, home / "Games" / "Heroic" / GAME_FOLDER_NAME,
+            home / "Games" / GAME_FOLDER_NAME]
+
+
+def find_game_dirs(libraries: Iterable[Path], extra_dirs: Iterable[Path] = ()) -> List[Path]:
+    """Hearts of Iron IV install folders in the given Steam libraries, then in ``extra_dirs``."""
+    found: List[Path] = []
+    for lib in libraries:
+        steamapps = lib / "steamapps"
+        names = ["Hearts of Iron IV"]
+        try:
+            manifest = steamapps / f"appmanifest_{HOI4_APP_ID}.acf"
+            if manifest.is_file():
+                m = _ACF_INSTALLDIR.search(read_text(manifest))
+                if m:
+                    names.insert(0, m.group(1))
+        except OSError:
+            pass
+        for name in names:
+            game = steamapps / "common" / name
+            if is_game_dir(game) and game not in found:
+                found.append(game)
+                break
+    for game in extra_dirs:
+        if is_game_dir(game) and game not in found:
+            found.append(game)
+    return found
+
+
+def read_game_version(game_dir: Path) -> Optional[str]:
+    """The game version from the launcher's own settings file, e.g. ``"1.14.8"``."""
+    try:
+        data = json.loads(read_text(game_dir / "launcher-settings.json"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    for key in ("rawVersion", "version"):
+        value = data.get(key)
+        if isinstance(value, str):
+            m = _VERSION_NUMBERS.search(value)
+            if m:
+                return ".".join(g for g in m.groups() if g is not None)
+    return None
+
+
+_PLATFORM_VALUE = re.compile(rb'("distPlatform"\s*:\s*")([^"\\]*)(")')
+
+
+def read_launcher_platform(game_dir: Path) -> Optional[str]:
+    """The launcher's ``distPlatform`` setting (e.g. ``"steam"`` or ``"gog"``), or None."""
+    try:
+        data = json.loads(read_text(game_dir / "launcher-settings.json"))
+    except (OSError, ValueError):
+        return None
+    value = data.get("distPlatform") if isinstance(data, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def set_launcher_platform(game_dir: Path, platform: str, backup_dir: Path) -> Optional[Path]:
+    """Set the launcher's ``distPlatform`` to ``platform``, changing nothing else in the file.
+
+    A copy of the original is saved in ``backup_dir`` first. Returns the backup's
+    path, or None when the setting already had that value. Raises ``OSError``
+    if the file can't be read or written and ``ValueError`` if it has no
+    ``distPlatform`` setting.
+    """
+    path = game_dir / "launcher-settings.json"
+    data = path.read_bytes()
+    m = _PLATFORM_VALUE.search(data)
+    if not m:
+        raise ValueError("launcher-settings.json has no distPlatform setting")
+    if m.group(2).decode("utf-8", "replace") == platform:
+        return None
+    updated = data[:m.start(2)] + platform.encode("utf-8") + data[m.end(2):]
+    json.loads(decode(updated))  # never write a file the launcher couldn't read
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    backup = backup_dir / f"launcher-settings.{stamp}.json.bak"
+    n = 2
+    while backup.exists():
+        backup = backup_dir / f"launcher-settings.{stamp}-{n}.json.bak"
+        n += 1
+    backup.write_bytes(data)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_bytes(updated)
+        os.replace(str(tmp), str(path))
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    return backup
+
+
+def in_steam_library(game_dir: Path) -> bool:
+    """True for a game folder inside a Steam library (…/steamapps/common/…)."""
+    parts = [p.lower() for p in absolute(game_dir).parts]
+    return any(a == "steamapps" and b == "common" for a, b in zip(parts, parts[1:]))
+
+
+def detect_game_version(libraries: Iterable[Path],
+                        extra_dirs: Optional[Iterable[Path]] = None) -> Optional[Tuple[str, Path]]:
+    """``(version, game folder)`` for the first HOI4 install found (Steam, then GOG and others), or None."""
+    extra = default_game_dirs() if extra_dirs is None else extra_dirs
+    for game in find_game_dirs(libraries, extra):
+        version = read_game_version(game)
+        if version:
+            return version, game
+    return None
+
+
+def version_compat(supported: Optional[str], game: Optional[str]) -> str:
+    """Compare a mod's ``supported_version`` with the game version.
+
+    Returns ``"match"``, ``"older"`` (made for an older game), ``"newer"``
+    (needs a newer game) or ``"unknown"``. ``*`` and ``x`` match anything,
+    so ``1.14.*`` matches ``1.14.8``.
+    """
+    if not supported or not game:
+        return "unknown"
+    wanted = re.findall(r"\d+|\*|x", supported.lower().lstrip("v"))
+    have = [int(n) for n in re.findall(r"\d+", game)]
+    if not wanted or not have:
+        return "unknown"
+    for i, part in enumerate(wanted):
+        if part in ("*", "x") or i >= len(have):
+            return "match"
+        if int(part) < have[i]:
+            return "older"
+        if int(part) > have[i]:
+            return "newer"
+    return "match"
 
 
 # --------------------------------------------------------------------------
@@ -537,6 +746,7 @@ class ModStatus:
     detail: str = ""
     problems: List[str] = field(default_factory=list)
     old_location: Optional[str] = None
+    supported_version: Optional[str] = None   # the game version the mod says it is made for
 
 
 def _orphan_status(ugc: Path, wid: str, game_dir: Path, scanned: List[str]) -> ModStatus:
@@ -637,6 +847,16 @@ def scan(workshop_dirs: Iterable[Path], mod_dir: Path,
                 is_file = False
             if _DIGITS.fullmatch(wid) and wid not in downloaded and is_file:
                 results.append(_orphan_status(ugc, wid, game_dir, scanned))
+    # Which game version each mod says it is made for.
+    for r in results:
+        text = r.expected
+        if text is None and r.status in ("orphan", "kept"):
+            try:
+                text = read_text(r.ugc_path)
+            except OSError:
+                text = None
+        if text:
+            r.supported_version = parse_descriptor(text).get("supported_version")
     return results
 
 
