@@ -444,7 +444,9 @@ _GONE_PAGE = (b"<!doctype html><meta charset=utf-8><title>Workshop Checker</titl
 
 
 def page_and_csp() -> Tuple[bytes, str]:
-    page = UI_FILE.read_bytes()
+    # Browsers turn CRLF/CR into LF before hashing an inline script, so do the
+    # same; otherwise a Windows checkout (CRLF) would have its script blocked.
+    page = UI_FILE.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
     hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(m.group(1)).digest()).decode() + "'"
                       for m in _SCRIPT_RE.finditer(page))
     csp = (f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src data:; "

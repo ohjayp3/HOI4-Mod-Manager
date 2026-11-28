@@ -120,6 +120,19 @@ class SecurityTests(ServerTestCase):
         self.assertNotIn("unsafe-inline';", csp.split("script-src")[1].split(";")[0] + ";")
         self.assertEqual(res.getheader("Cache-Control"), "no-store")
 
+    def test_script_hash_matches_browser_for_windows_line_endings(self):
+        # A Windows checkout may give ui/index.html CRLF line endings; browsers hash the
+        # script after turning CRLF into LF, so the served page and hash must use LF too.
+        crlf = Path(self.tmp.name) / "index.html"
+        crlf.write_bytes(app.UI_FILE.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        with mock.patch.object(app, "UI_FILE", crlf):
+            status, page, res = self.request("GET", "/", custom=False)
+        self.assertEqual(status, 200)
+        self.assertNotIn(b"\r", page)
+        script = re.search(rb"<script>(.*?)</script>", page, re.DOTALL).group(1)
+        digest = base64.b64encode(hashlib.sha256(script).digest()).decode()
+        self.assertIn(f"'sha256-{digest}'", res.getheader("Content-Security-Policy"))
+
     def test_api_needs_cookie_and_custom_header(self):
         self.assertEqual(self.post("/api/state", cookie=False)[0], 403)
         self.assertEqual(self.post("/api/state", cookie=f"{self.session.cookie_name}=wrong")[0], 403)
