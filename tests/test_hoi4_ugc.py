@@ -1443,6 +1443,9 @@ class OnlineTests(unittest.TestCase):
         self.assertFalse(hoi4_ugc.is_newer_version("v1.2-rc2", "1.2.0"))
         self.assertTrue(hoi4_ugc.is_newer_version("v1.2.1", "1.2-rc1"))
         self.assertFalse(hoi4_ugc.is_newer_version("v1.2", "1.2+build5"))  # build info isn't a pre-release
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.2", "1.2+20260101-abc"))
+        self.assertTrue(hoi4_ugc.is_newer_version("v1.2", "1.2-rc1+build5"))
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.2", "1.2 beta"))  # only "-" marks a pre-release
 
     def test_latest_release_only_links_to_this_project(self):
         self.serve(lambda path, body: (404, b'{"message": "Not Found"}'), "HOI4_CHECKER_GITHUB_API")
