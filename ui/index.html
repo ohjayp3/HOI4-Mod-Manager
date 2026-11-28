@@ -811,7 +811,8 @@ async function loadDetails() {
 }
 /* ---------- optional online checks ---------- */
 function updateOf(m) { return state.updates && state.updates.mods[m.id] ? state.updates.mods[m.id] : null; }
-function hasUpdate(m) { const u = updateOf(m); return !!(u && u.state === "update"); }
+// "maybe": compared with file dates only (Steam had no record of the installed version).
+function hasUpdate(m) { const u = updateOf(m); return !!(u && (u.state === "update" || u.state === "maybe")); }
 async function loadUpdates() {
   if (!state.check || !state.online.modUpdates) { state.updates = null; state.updatesLoading = false; return; }
   const id = state.check.checkId;
@@ -829,6 +830,7 @@ function updateBadge(m) {
   const u = updateOf(m);
   if (!u) return null;
   if (u.state === "update") return el("span", { class: "upd", title: "A newer version is on the Steam Workshop. Open for details." }, svg("download"), "update");
+  if (u.state === "maybe") return el("span", { class: "upd", title: "May have a newer version on the Steam Workshop (judged from file dates). Open for details." }, svg("download"), "update?");
   if (u.state === "gone") return el("span", { class: "upd gone", title: "Not on the Steam Workshop any more (removed or private)" }, "not on Workshop");
   return null;
 }
@@ -838,6 +840,9 @@ function updateLines(m) {
   if (u && u.state === "update") {
     lines.push(el("p", { class: "warn", text: `A newer version is on the Steam Workshop (updated ${fmtDate(u.remote)}; yours is from ${fmtDate(u.local)}).` }),
       el("p", { class: "hint-inline", text: "Steam normally downloads updates when it starts or before the game launches. If it doesn't, open the mod on the Workshop, unsubscribe and subscribe again." }));
+  } else if (u && u.state === "maybe") {
+    lines.push(el("p", { class: "warn", text: `The Steam Workshop version (updated ${fmtDate(u.remote)}) is newer than this mod's files (newest from ${fmtDate(u.local)}).` }),
+      el("p", { class: "hint-inline", text: "Steam has no record of when it downloaded this mod, so this is judged from file dates, which aren't always reliable. It may already be up to date." }));
   } else if (u && u.state === "current") {
     lines.push(el("p", { text: `Up to date with the Steam Workshop (last updated there ${fmtDate(u.remote)}).` }));
   } else if (u && u.state === "gone") {
@@ -886,6 +891,8 @@ async function checkAppUpdate() {
   if (!state.online.appUpdates) return;
   let res;
   try { res = await api("/api/app-update"); } catch (err) { return; }
+  showOnline(state.online);  // resets the version line
+  if (res.error && state.online.appUpdates) $("app-version").textContent += ` Couldn't check for a newer version: ${res.error}.`;
   const box = $("app-update");
   if (!res.update || !state.online.appUpdates) { box.hidden = true; return; }
   box.replaceChildren(svg("download"),
@@ -949,7 +956,9 @@ function renderVersionBar() {
   if (!nu && !waitingU && state.filter === "update") state.filter = "all";
   uf.hidden = !nu && !waitingU;
   uf.setAttribute("aria-pressed", String(state.filter === "update"));
-  uf.replaceChildren(svg("download"), waitingU ? "Asking Steam…" : `${nu} ${nu === 1 ? "has an update" : "have updates"}`);
+  const sure = check.mods.every((m) => !hasUpdate(m) || updateOf(m).state === "update");
+  uf.replaceChildren(svg("download"), waitingU ? "Asking Steam…"
+    : `${nu} ${sure ? (nu === 1 ? "has an update" : "have updates") : (nu === 1 ? "may have an update" : "may have updates")}`);
   const note = $("details-note");
   const skipped = state.details && state.details.conflictsSkipped;
   note.hidden = !skipped;

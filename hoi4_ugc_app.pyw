@@ -186,16 +186,23 @@ def load_settings(path: Optional[Path]) -> Dict[str, Any]:
         return {}
 
 
-def save_settings(path: Optional[Path], data: Dict[str, Any]) -> None:
+def save_settings(path: Optional[Path], data: Dict[str, Any]) -> Optional[str]:
+    """Write the settings; returns why it couldn't, or None when saved (or nothing to save to)."""
     if path is None:
-        return
+        return None
+    tmp = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")  # one per writer
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
         os.replace(str(tmp), str(path))
+        return None
     except OSError as exc:
         log(f"could not save settings: {exc}")
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return core.describe_os_error(exc)
 
 
 class ApiError(Exception):
@@ -226,6 +233,7 @@ class Session:
         self.settings_file = settings_file
         self.explicit_folders = workshop_dirs is not None or mod_dir is not None
         self.prefs: Dict[str, Any] = load_settings(settings_file)  # also used when nothing is saved to disk
+        self.settings_lock = threading.Lock()  # so two changes at once can't undo each other
         self.details_cache: Optional[Dict[str, Any]] = None
         self.details_lock = threading.Lock()  # one details computation at a time; others reuse it
         # Workshop folder -> ModFiles, reused by the re-check after Fix or Undo (which don't touch
@@ -319,11 +327,13 @@ class Session:
     def _settings(self) -> Dict[str, Any]:
         return dict(load_settings(self.settings_file) if self.settings_file else self.prefs)
 
-    def _save(self, **updates: Any) -> None:
-        merged = self._settings()
-        merged.update(updates)
-        self.prefs = merged
-        save_settings(self.settings_file, merged)
+    def _save(self, **updates: Any) -> Optional[str]:
+        """Change some settings (read, merge and write as one step). Returns why saving failed, if it did."""
+        with self.settings_lock:
+            merged = self._settings()
+            merged.update(updates)
+            self.prefs = merged
+            return save_settings(self.settings_file, merged)
 
     # -- "keep the launcher set to GOG" -----------------------------------------
 
@@ -377,9 +387,12 @@ class Session:
     def settings(self, body: Dict[str, Any]) -> Dict[str, Any]:
         for key, pref in (("modUpdates", "checkModUpdates"), ("appUpdates", "checkAppUpdates")):
             if key in body:
-                self._save(**{pref: bool(body.get(key))})
+                problem = self._save(**{pref: bool(body.get(key))})
                 if key == "modUpdates":
                     self.updates_cache = None
+                if problem:
+                    raise ApiError(500, "settings", f"Couldn't save that setting ({problem}). "
+                                                    "Check that your user folder isn't full or read-only.")
         if "keepGog" not in body and "gameDir" not in body:
             return {"online": self._online()}
         if "keepGog" in body:
@@ -626,7 +639,8 @@ class Session:
                 state, local, source = core.update_state(remote.get(wid), steam_times.get(wid), file_time)
                 published = remote.get(wid, {}).get("time_updated")
                 mods[wid] = {"state": state, "source": source, "remote": local_iso(published), "local": local_iso(local)}
-            log(f"workshop update check: {sum(1 for m in mods.values() if m['state'] == 'update')} update(s)")
+            log(f"workshop update check: {sum(1 for m in mods.values() if m['state'] == 'update')} update(s), "
+                f"{sum(1 for m in mods.values() if m['state'] == 'maybe')} possible")
             result = {"checkId": checked["id"], "mods": mods}
             if self.checked is checked and self._settings().get("checkModUpdates"):
                 self.updates_cache = result

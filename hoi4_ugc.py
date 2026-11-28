@@ -1457,18 +1457,28 @@ STEAM_BATCH = 100              # workshop ids per request
 
 
 class OnlineError(Exception):
-    """A plain-English reason an online check didn't work."""
+    """A plain-English reason an online check didn't work (``status``: the HTTP error code, if any)."""
+
+    def __init__(self, message: str, status: Optional[int] = None):
+        super().__init__(message)
+        self.status = status
 
 
 def _test_url(env: str, default: str) -> str:
     """Tests may point the online checks at a local fake server, never anywhere else."""
+    from urllib.parse import urlsplit
     value = os.environ.get(env, "")
-    if value.startswith(("http://127.0.0.1:", "http://localhost:")):
-        return value
-    return default
+    try:
+        parts = urlsplit(value)
+        local = (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost") and parts.port
+                 and "@" not in parts.netloc)
+    except ValueError:
+        local = False
+    return value if local else default
 
 
 def _fetch_json(url: str, data: Optional[bytes] = None) -> Any:
+    import http.client
     import urllib.error
     import urllib.request
     request = urllib.request.Request(url, data=data, headers={
@@ -1478,10 +1488,12 @@ def _fetch_json(url: str, data: Optional[bytes] = None) -> Any:
         with urllib.request.urlopen(request, timeout=ONLINE_TIMEOUT) as res:
             body = res.read(ONLINE_MAX_BYTES + 1)
     except urllib.error.HTTPError as exc:
-        raise OnlineError(f"the server answered with error {exc.code}")
+        raise OnlineError(f"the server answered with error {exc.code}", exc.code)
     except (urllib.error.URLError, OSError) as exc:
         reason = getattr(exc, "reason", exc)
         raise OnlineError(f"couldn't connect ({reason})")
+    except (http.client.HTTPException, ValueError) as exc:  # a broken or cut-off answer (proxy, captive portal, ...)
+        raise OnlineError(f"the connection broke off ({exc.__class__.__name__})")
     if len(body) > ONLINE_MAX_BYTES:
         raise OnlineError("the answer was unexpectedly large")
     try:
@@ -1552,10 +1564,12 @@ def read_workshop_acf(library: Path) -> Dict[str, int]:
 
 def update_state(remote: Optional[Dict[str, Any]], steam_time: Optional[int],
                  file_time: Optional[float]) -> Tuple[str, Optional[float], str]:
-    """``(state, local time, source)``: state is update / current / gone / unknown.
+    """``(state, local time, source)``: state is update / maybe / current / gone / unknown.
 
-    Steam's own record of the installed version is used when there is one; otherwise
-    the newest file time in the mod folder stands in for "when it was downloaded".
+    Steam's own record of the installed version is used when there is one. Otherwise
+    the newest file time in the mod folder stands in for "when it was downloaded";
+    that isn't reliable (downloaders and unpacked zips can keep the author's file
+    times), so a newer Workshop version then only counts as "maybe".
     """
     if remote is None:
         return "unknown", None, ""
@@ -1568,33 +1582,47 @@ def update_state(remote: Optional[Dict[str, Any]], steam_time: Optional[int],
         return ("update" if published > steam_time else "current"), float(steam_time), "steam"
     if file_time is not None:
         # A minute's leeway for clocks and for files being written during a download.
-        return ("update" if published > file_time + 60 else "current"), file_time, "files"
+        return ("maybe" if published > file_time + 60 else "current"), file_time, "files"
     return "unknown", None, ""
 
 
 def version_numbers(text: str) -> Tuple[int, ...]:
-    numbers = [int(n) for n in re.findall(r"\d+", text or "")]
+    """(1, 2) for "v1.2" or "1.2.0"; for a pre-release like "1.2-rc1", the release it leads to: (1, 2)."""
+    text = re.split(r"[-+ ]", (text or "").strip(), maxsplit=1)[0]
+    numbers = [int(n) for n in re.findall(r"\d+", text)]
     while numbers and numbers[-1] == 0:
         numbers.pop()  # 1.1 == 1.1.0
     return tuple(numbers)
 
 
 def is_newer_version(candidate: str, current: str) -> bool:
+    """Is ``candidate`` a later version than ``current``? A pre-release comes just before its release."""
     a, b = version_numbers(candidate), version_numbers(current)
-    return bool(a) and bool(b) and a > b
+    if not a or not b:
+        return False
+
+    def final(text: str) -> int:
+        return 0 if re.search(r"\d[-+ ]", (text or "").strip()) else 1
+
+    return (a, final(candidate)) > (b, final(current))
 
 
 def fetch_latest_release() -> Dict[str, str]:
     """The newest published release of this checker: ``{"version", "url"}``. Raises ``OnlineError``."""
-    data = _fetch_json(_test_url("HOI4_CHECKER_GITHUB_API", GITHUB_LATEST_URL))
+    try:
+        data = _fetch_json(_test_url("HOI4_CHECKER_GITHUB_API", GITHUB_LATEST_URL))
+    except OnlineError as exc:
+        if exc.status == 404:  # GitHub says this for private projects and for ones with no release yet
+            raise OnlineError("GitHub has no public release of the checker to compare with "
+                              "(its project page may be private)", 404)
+        raise
     if not isinstance(data, dict):
         raise OnlineError("GitHub's answer wasn't in the expected format")
-    tag, url = data.get("tag_name"), data.get("html_url")
-    if not isinstance(tag, str) or not version_numbers(tag):
+    tag = data.get("tag_name")
+    if not isinstance(tag, str) or not re.fullmatch(r"[vV]?\d+(\.\d+)*", tag) or not version_numbers(tag):
         raise OnlineError("GitHub's answer wasn't in the expected format")
-    if not (isinstance(url, str) and url.startswith(RELEASES_PAGE + "/")):
-        url = RELEASES_PAGE  # only ever send people to this project's release page
-    return {"version": tag, "url": url}
+    # The link is built here, not taken from the answer: only ever this project's own release page.
+    return {"version": tag, "url": f"{RELEASES_PAGE}/tag/{tag}"}
 
 
 def apply_if_unchanged(agreed: Dict[str, Tuple[str, Optional[str]]], workshop_dirs: Iterable[Path],

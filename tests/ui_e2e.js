@@ -32,6 +32,9 @@ function makeData() {
     fs.mkdirSync(path.join(ws, id, "common", "ideas"), { recursive: true });
     fs.writeFileSync(path.join(ws, id, "common", "ideas", "shared.txt"), id);
   }
+  // Steam's own record of installed workshop items: Alpha was installed yesterday.
+  fs.writeFileSync(path.join(base, "steamapps", "workshop", "appworkshop_394360.acf"),
+    `"AppWorkshop"\n{\n\t"WorkshopItemsInstalled"\n\t{\n\t\t"100"\n\t\t{\n\t\t\t"timeupdated"\t\t"${Math.floor(Date.now() / 1000) - 86400}"\n\t\t}\n\t}\n}\n`);
   // The installed game, in the same Steam library, reports version 1.14.8.
   const game = path.join(base, "steamapps", "common", "Hearts of Iron IV");
   fs.mkdirSync(game, { recursive: true });
@@ -53,7 +56,7 @@ function stopApp(proc) {
   }
 }
 
-// Plays Steam's and GitHub's part for the optional online checks: mod 100 has a newer
+// Plays Steam's and GitHub's part for the optional online checks: mods 100 and 300 have a newer
 // version on the Workshop, and version 99.0 of the checker is out.
 function startFakeApis() {
   const http = require("http");
@@ -71,7 +74,7 @@ function startFakeApis() {
       const ids = [...new URLSearchParams(body).entries()].filter(([k]) => k.startsWith("publishedfileids")).map(([, v]) => v);
       const now = Math.floor(Date.now() / 1000);
       res.end(JSON.stringify({ response: { publishedfiledetails: ids.map((id) => ({
-        publishedfileid: id, result: 1, time_updated: id === "100" ? now + 3600 : 1000000 })) } }));
+        publishedfileid: id, result: 1, time_updated: id === "100" || id === "300" ? now + 3600 : 1000000 })) } }));
     });
   });
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ server, asked, base: `http://127.0.0.1:${server.address().port}` })));
@@ -323,10 +326,15 @@ function startServer(ws, md, base, env = {}) {
     await page.waitForSelector('.mod:has(.name:text-is("Alpha Mod")) .upd');
     ok((await page.innerText("#local-label")).includes("online checks on"), "the offline label changes when online checks are on");
     ok(fakes.asked.every((a) => !a.body.includes(base) && !a.url.includes(base)), "only workshop numbers are sent");
-    ok(await page.locator(".upd:not(.gone)").count() === 1, "only the mod with a newer version gets the update badge");
-    ok((await page.innerText("#update-filter")).includes("1 has an update"), "updates counted");
+    ok(await page.locator(".upd:not(.gone)").count() === 2, "only mods with a newer version get the update badge");
+    ok((await page.innerText('.mod:has(.name:text-is("Alpha Mod")) .upd')) === "update", "Steam's record: a sure update");
+    ok((await page.innerText('.mod:has(.name:text-is("Gamma Mod")) .upd')) === "update?", "file dates only: a possible update");
+    ok((await page.innerText("#update-filter")).includes("2 may have updates"), "updates counted");
     await page.click("#update-filter");
-    ok(await page.locator(".mod").count() === 1, "update filter shows only that mod");
+    ok(await page.locator(".mod").count() === 2, "update filter shows only those mods");
+    await page.click('.mod:has(.name:text-is("Gamma Mod")) > button');
+    ok((await page.innerText('.mod:has(.name:text-is("Gamma Mod")) .more')).includes("judged from file dates"), "possible update explained");
+    await page.click('.mod:has(.name:text-is("Gamma Mod")) > button');
     await page.click('.mod:has(.name:text-is("Alpha Mod")) > button');
     ok((await page.innerText('.mod:has(.name:text-is("Alpha Mod")) .more')).includes("newer version is on the Steam Workshop"), "update explained");
     ok(await page.locator('.mod:has(.name:text-is("Alpha Mod")) .more button:text-is("Open on Steam Workshop")').count() === 1, "link to the Workshop page");

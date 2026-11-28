@@ -761,7 +761,7 @@ class OnlineTests(ServerTestCase):
         status, res = self.post("/api/updates", {"checkId": check["checkId"]})
         self.assertEqual(status, 200)
         states = {wid: (m["state"], m["source"]) for wid, m in res["mods"].items()}
-        self.assertEqual(states, {"1": ("update", "files"), "2": ("current", "steam"), "3": ("gone", ""),
+        self.assertEqual(states, {"1": ("maybe", "files"), "2": ("current", "steam"), "3": ("gone", ""),
                                   "4": ("gone", "")})
         self.assertEqual(len(steam.requests), 1)
         self.assertIn("publishedfileids", steam.requests[0][2])
@@ -781,6 +781,25 @@ class OnlineTests(ServerTestCase):
         # Switched off: no more asking.
         self.post("/api/settings", {"modUpdates": False})
         self.assertEqual(self.post("/api/updates", {"checkId": check["checkId"]})[0], 409)
+
+    def test_settings_saved_at_the_same_time_are_all_kept(self):
+        self.session.settings_file = Path(self.tmp.name) / "settings" / "settings.json"
+        threads = [threading.Thread(target=self.session._save, kwargs={f"k{n}": n}) for n in range(20)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        saved = json.loads(self.session.settings_file.read_text())
+        self.assertEqual({k: saved[k] for k in saved if k.startswith("k")}, {f"k{n}": n for n in range(20)})
+        self.assertEqual(list(self.session.settings_file.parent.glob("*.tmp")), [])
+
+    def test_a_setting_that_cannot_be_saved_says_so(self):
+        self.session.settings_file = Path(self.tmp.name) / "settings.json"
+        with mock.patch.object(Path, "write_text", side_effect=PermissionError(13, "Permission denied")):
+            status, res = self.post("/api/settings", {"modUpdates": True})
+        self.assertEqual((status, res["error"]), (500, "settings"))
+        self.assertIn("Couldn't save that setting", res["message"])
+        self.assertFalse(self.post("/api/state")[1]["online"]["modUpdates"])  # honest: it's still off
 
     def test_steam_failure_is_a_clear_message(self):
         self.fake(lambda path, body: (503, b"{}"), "HOI4_CHECKER_STEAM_API")
@@ -805,6 +824,13 @@ class OnlineTests(ServerTestCase):
             self.assertIsNone(self.post("/api/app-update")[1]["update"])
         with mock.patch.object(app, "APP_VERSION", "source"):
             self.assertIsNone(self.post("/api/app-update")[1]["update"])
+
+    def test_app_update_from_a_private_project_says_why(self):
+        self.fake(lambda path, body: (404, b'{"message": "Not Found"}'), "HOI4_CHECKER_GITHUB_API")
+        self.post("/api/settings", {"appUpdates": True})
+        res = self.post("/api/app-update")[1]
+        self.assertIsNone(res["update"])
+        self.assertIn("may be private", res["error"])
 
     def test_app_version_of_test_builds_is_not_a_release(self):
         with tempfile.TemporaryDirectory() as tmp:

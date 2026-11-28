@@ -20,7 +20,7 @@ def attempt(what, fn, tries=3):
             return fn()
         except core.OnlineError as exc:
             print(f"{what}: try {n} failed: {exc}")
-            if n == tries:
+            if n == tries or exc.status == 404:
                 raise
             time.sleep(5 * n)
 
@@ -35,7 +35,15 @@ def main() -> int:
     assert core.update_state(item, item["time_updated"], None)[0] == "current"
     assert core.update_state(item, item["time_updated"] - 10, None)[0] == "update"
 
-    release = attempt("GitHub", core.fetch_latest_release)
+    try:
+        release = attempt("GitHub", core.fetch_latest_release)
+    except core.OnlineError as exc:
+        if exc.status != 404:
+            raise
+        # Without signing in, GitHub answers 404 for a private project, so the app can't see releases.
+        print(f"::warning::Checker update notice can't work while the project is private: {exc}")
+        print("Live Steam check OK (GitHub release check skipped)")
+        return 0
     print("GitHub:", release)
     assert core.version_numbers(release["version"]), release
     assert release["url"].startswith(core.RELEASES_PAGE), release

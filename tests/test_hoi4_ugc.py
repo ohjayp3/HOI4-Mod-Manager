@@ -1381,7 +1381,8 @@ class OnlineTests(unittest.TestCase):
         self.assertIn("couldn't connect", str(cm.exception))
 
     def test_only_local_test_servers_can_replace_the_real_ones(self):
-        for value in ("https://evil.example/", "http://127.0.0.1.evil.example/", "file:///etc/passwd", ""):
+        for value in ("https://evil.example/", "http://127.0.0.1.evil.example/", "file:///etc/passwd", "",
+                      "http://127.0.0.1:1@evil.example/x", "http://localhost/", "http://[::1/"):
             with mock.patch.dict(os.environ, {"HOI4_CHECKER_STEAM_API": value}):
                 self.assertEqual(hoi4_ugc._test_url("HOI4_CHECKER_STEAM_API", "D"), "D")
         with mock.patch.dict(os.environ, {"HOI4_CHECKER_STEAM_API": "http://localhost:1234/"}):
@@ -1426,7 +1427,7 @@ class OnlineTests(unittest.TestCase):
         self.assertEqual(hoi4_ugc.update_state(live, 900, None), ("update", 900.0, "steam"))
         self.assertEqual(hoi4_ugc.update_state(live, 1000, 0)[0], "current")
         self.assertEqual(hoi4_ugc.update_state(live, None, 950.0), ("current", 950.0, "files"))  # within a minute
-        self.assertEqual(hoi4_ugc.update_state(live, None, 900.0)[0], "update")
+        self.assertEqual(hoi4_ugc.update_state(live, None, 900.0), ("maybe", 900.0, "files"))  # file dates: not sure
         self.assertEqual(hoi4_ugc.update_state(live, None, None)[0], "unknown")
         self.assertEqual(hoi4_ugc.update_state({"result": 1, "time_updated": None}, 5, 5)[0], "unknown")
 
@@ -1437,13 +1438,47 @@ class OnlineTests(unittest.TestCase):
         self.assertFalse(hoi4_ugc.is_newer_version("v1.1", "v1.2"))
         self.assertFalse(hoi4_ugc.is_newer_version("v1.2", "source"))
         self.assertFalse(hoi4_ugc.is_newer_version("v1.2", "0.0.0"))
+        self.assertTrue(hoi4_ugc.is_newer_version("v1.2", "1.2-rc1"))  # the final release after its pre-release
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.2-rc1", "1.2"))
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.2-rc2", "1.2.0"))
+        self.assertTrue(hoi4_ugc.is_newer_version("v1.2.1", "1.2-rc1"))
 
     def test_latest_release_only_links_to_this_project(self):
+        self.serve(lambda path, body: (404, b'{"message": "Not Found"}'), "HOI4_CHECKER_GITHUB_API")
+        with self.assertRaises(hoi4_ugc.OnlineError) as cm:
+            hoi4_ugc.fetch_latest_release()
+        self.assertEqual(cm.exception.status, 404)
+        self.assertIn("may be private", str(cm.exception))
         answers = iter([{"tag_name": "v1.2", "html_url": hoi4_ugc.RELEASES_PAGE + "/tag/v1.2"},
                         {"tag_name": "v1.3", "html_url": "https://evil.example/download"},
-                        {"tag_name": "nightly"}])
+                        {"tag_name": "nightly"}, {"tag_name": "v1.4/../../x"}])
         self.serve(lambda path, body: (200, json.dumps(next(answers)).encode()), "HOI4_CHECKER_GITHUB_API")
         self.assertEqual(hoi4_ugc.fetch_latest_release(), {"version": "v1.2", "url": hoi4_ugc.RELEASES_PAGE + "/tag/v1.2"})
-        self.assertEqual(hoi4_ugc.fetch_latest_release()["url"], hoi4_ugc.RELEASES_PAGE)
-        with self.assertRaises(hoi4_ugc.OnlineError):
-            hoi4_ugc.fetch_latest_release()
+        self.assertEqual(hoi4_ugc.fetch_latest_release()["url"], hoi4_ugc.RELEASES_PAGE + "/tag/v1.3")  # link not taken from the answer
+        for _ in range(2):
+            with self.assertRaises(hoi4_ugc.OnlineError):
+                hoi4_ugc.fetch_latest_release()
+
+    def test_broken_answers_are_online_errors(self):
+        import socket
+        import threading
+        replies = [b"GARBAGE\r\n\r\n",
+                   b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nabc"]  # cut off mid-answer
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(5)
+        self.addCleanup(listener.close)
+
+        def serve():
+            for reply in replies:
+                conn, _ = listener.accept()
+                conn.recv(65536)
+                conn.sendall(reply)
+                conn.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}/"
+        with mock.patch.dict(os.environ, {"HOI4_CHECKER_STEAM_API": url}):
+            for _ in replies:
+                with self.assertRaises(hoi4_ugc.OnlineError):
+                    hoi4_ugc.fetch_workshop_details(["1"])
