@@ -1,0 +1,111 @@
+name: Windows build
+
+# Tests on real Windows, builds HOI4WorkshopChecker.exe, tests the .exe in a
+# real Edge window, and attaches it to a GitHub Release for tags like v1.0.0.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests (Python ${{ matrix.python }}, Windows)
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.8", "3.12"]
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: actions/setup-python@v5.3.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+      - name: App smoke test (script)
+        run: python tests/smoke_app.py python hoi4_ugc_app.pyw
+
+  build:
+    name: Build and test the .exe
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: actions/setup-python@v5.3.0
+        with:
+          python-version: "3.12"
+      - name: Install PyInstaller
+        run: python -m pip install -r packaging/requirements-build.txt
+      - name: Build
+        env:
+          APP_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '0.0.0' }}
+        run: python packaging/build_exe.py
+      - name: Smoke test the .exe
+        run: python tests/smoke_app.py dist\HOI4WorkshopChecker.exe
+      - name: Real Edge app window
+        run: python tests/windows_window_smoke.py dist\HOI4WorkshopChecker.exe
+      - uses: actions/setup-node@v4.1.0
+        with:
+          node-version: "22"
+      - name: Browser test in Microsoft Edge
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+          APP: dist\HOI4WorkshopChecker.exe
+          PW_CHANNEL: msedge
+          PYTHON: python
+        run: |
+          npm install --no-save --no-audit --no-fund playwright@1.63.0
+          node tests/ui_e2e.js
+      - name: Checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash dist\HOI4WorkshopChecker.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  HOI4WorkshopChecker.exe" | Out-File -Encoding ascii dist\HOI4WorkshopChecker.exe.sha256
+          Get-Content dist\HOI4WorkshopChecker.exe.sha256
+      - uses: actions/upload-artifact@v4.4.3
+        with:
+          name: HOI4WorkshopChecker
+          path: |
+            dist/HOI4WorkshopChecker.exe
+            dist/HOI4WorkshopChecker.exe.sha256
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4.1.8
+        with:
+          name: HOI4WorkshopChecker
+          path: dist
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'EOF'
+          ## Download
+
+          1. Download **HOI4WorkshopChecker.exe** below.
+          2. Double-click it. No installation and no Python needed.
+          3. The first time, Windows may say **"Windows protected your PC"** because the app is new and not code-signed. Click **More info**, then **Run anyway**.
+
+          The checker opens in its own window. Press **Check mods**, review the list, then **Fix**. Every changed or removed file is backed up first.
+
+          `HOI4WorkshopChecker.exe.sha256` lets you verify the download if you want to.
+          EOF
+          gh release create "$GITHUB_REF_NAME" dist/HOI4WorkshopChecker.exe dist/HOI4WorkshopChecker.exe.sha256 \
+            --repo "$GITHUB_REPOSITORY" --title "HOI4 Workshop Checker $GITHUB_REF_NAME" --notes-file notes.md

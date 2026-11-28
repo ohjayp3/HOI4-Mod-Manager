@@ -4,11 +4,19 @@ Creates `ugc_<id>.mod` files for the Hearts of Iron IV Steam Workshop mods you h
 
 Steam downloads workshop mods to `steamapps/workshop/content/394360/<id>/`. The launcher only lists a mod if a matching `ugc_<id>.mod` exists in your HOI4 `mod` folder. When those files go missing or break (after a launcher reset, a reinstall, or moving Steam libraries), this script rebuilds them from each mod's `descriptor.mod`.
 
+## Download (easiest)
+
+1. Open the [**Releases**](../../releases/latest) page and download **HOI4WorkshopChecker.exe**.
+2. Double-click it. No installation and no Python needed.
+3. The first time, Windows may show **"Windows protected your PC"**, because the app is new and not code-signed. Click **More info**, then **Run anyway**.
+
+The checker opens in its own window (see "The checker app" below for how to use it). Every release is built and tested automatically on Windows by GitHub Actions from the code in this repository.
+
 ## Requirements
 
-Python 3.8 or newer. No third-party packages.
+Only for running from the source code: Python 3.8 or newer. No third-party packages. (The `.exe` from Releases needs nothing.)
 
-## Windows: the checker app (easiest)
+## The checker app (running from source)
 
 Double-click **`hoi4_ugc_app.pyw`**. The checker opens in its own window with a frosted-glass design (it follows Windows' light or dark mode).
 
@@ -128,4 +136,17 @@ The report lists every status except OK in full, and ends with a one-line summar
 python -m unittest discover -s tests -v
 ```
 
+`python tests/smoke_app.py python hoi4_ugc_app.pyw` starts the app without a window and runs a quick check-and-fix through it.
+
 There is also an optional end-to-end test that drives the app window in a real browser. It needs Node.js and Playwright (`npm i playwright`): `node tests/ui_e2e.js`.
+
+## Building the .exe
+
+GitHub Actions does this for every change (`.github/workflows/windows.yml`): it runs the tests on Windows, builds `HOI4WorkshopChecker.exe` with PyInstaller, tests the `.exe` (including a real Edge window), and, for tags like `v1.0.0`, publishes it as a Release. To build it yourself on Windows:
+
+```bash
+pip install -r packaging/requirements-build.txt
+python packaging/build_exe.py
+```
+
+The result is `dist\HOI4WorkshopChecker.exe`.

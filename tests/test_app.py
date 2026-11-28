@@ -354,7 +354,8 @@ class HelperTests(unittest.TestCase):
         self.assertIsNone(app.full_path(""))
         self.assertIsNone(app.full_path("relative"))
         self.assertIsNone(app.full_path(None))
-        self.assertEqual(app.full_path('"/a/b"'), Path("/a/b"))
+        absolute = str(Path(tempfile.gettempdir()).resolve() / "a" / "b")  # a full path on any system
+        self.assertEqual(app.full_path(f'"{absolute}"'), Path(absolute))
 
     def test_same_secret(self):
         self.assertTrue(app.same_secret("abc", "abc"))
