@@ -18,7 +18,9 @@ Double-click **`hoi4_ugc_app.pyw`**. The checker opens in its own window with a 
 
 After every change a summary shows what was created, updated or removed, and where the backups were saved. The **Activity** panel at the bottom keeps a log.
 
-How it works: the window is a small web page shown by Microsoft Edge in "app mode" (no address bar or tabs), which every Windows 10 and 11 PC has; Google Chrome is used if Edge is missing, and otherwise your normal browser. Behind it runs a tiny server that only accepts connections from your own PC and only from this window (each run uses a secret key). It uses exactly the same code as the command-line version, so the same safety rules and backups apply. Closing the window stops it.
+How it works: the window is a small web page shown by Microsoft Edge in "app mode" (no address bar or tabs). Edge comes with Windows 10 and 11; if it's missing, Google Chrome is used, and otherwise your normal browser opens it in a tab. Behind it runs a tiny server that only accepts connections from your own PC. It is opened with a one-time link that is swapped for a private key on first load, so nothing else on the PC can use it. It uses exactly the same code as the command-line version, so the same safety rules and backups apply. It keeps running while the window is open, even minimised, and stops a few seconds after you close the window.
+
+To check several workshop folders at once, separate them with ` | `.
 
 Keep `hoi4_ugc_app.pyw`, the `ui` folder and `hoi4_ugc.py` together. You need Python 3.8 or newer from python.org. If double-clicking opens the file in an editor instead, right-click it, choose **Open with**, and pick **Python**.
 

@@ -46,12 +46,23 @@ function startServer(ws, md) {
   page.on("console", (m) => { if (m.type() === "error" && !m.text().startsWith("Failed to load resource")) errors.push(m.text()); });
   try {
     await page.goto(url);
+    ok(new URL(page.url()).search === "", "one-time start-up code is removed from the address");
     await page.waitForFunction(() => document.getElementById("moddir").value !== "");
     ok(await page.inputValue("#workshop") === ws, "workshop folder filled in");
     ok(await page.isVisible(".empty .orb"), "empty state before checking");
+    ok(await page.evaluate(() => document.getElementById("dock").inert), "hidden action bar can't be reached with Tab");
 
-    await page.keyboard.press("Enter").catch(() => {});
+    // A check answer that arrives after the folders changed must be ignored.
+    await page.route("**/api/check", async (route) => { await new Promise((r) => setTimeout(r, 800)); await route.continue(); });
     await page.click("#check");
+    await page.evaluate(() => { const i = document.getElementById("moddir"); i.readOnly = false; i.value += "x"; i.dispatchEvent(new Event("input")); });
+    await page.waitForTimeout(1300);
+    ok(await page.locator(".mod").count() === 0 && !(await page.isVisible("#dock.show")), "late check answer for old folders is ignored");
+    await page.unroute("**/api/check");
+    await page.fill("#moddir", md);
+
+    await page.focus("#moddir");
+    await page.keyboard.press("Enter");
     await page.waitForSelector(".mod");
     ok(await page.locator(".mod").count() === 4, "four rows after check");
     ok(await page.locator('.tile[data-s="fix"] .num').innerText() === "2", "need-fixing tile shows 2");
@@ -66,12 +77,14 @@ function startServer(ws, md) {
     ok(await page.locator(".mod").count() === 1, "search filters the list");
     await page.fill("#search", "");
 
+    ok(!(await page.evaluate(() => document.getElementById("dock").inert)), "action bar reachable once shown");
     await page.click('.mod[data-s="missing"] > button');
     ok(await page.isVisible('.mod.open .more'), "row expands to show details");
 
     await page.click("#prune");
     await page.waitForSelector("#scrim.show");
     ok((await page.innerText("#sheet-body")).includes("Gone Mod"), "prune sheet lists the orphaned mod");
+    ok(await page.evaluate(() => document.querySelector("main").inert), "page behind the sheet is inert");
     await page.keyboard.press("Escape");
     ok(!(await page.isVisible("#scrim.show")), "Escape closes the sheet");
     ok(fs.existsSync(path.join(md, "ugc_900.mod")), "cancelled prune removes nothing");
@@ -82,6 +95,8 @@ function startServer(ws, md) {
     ok(fs.existsSync(path.join(md, "ugc_100.mod")) && fs.existsSync(path.join(md, "ugc_200.mod")), "files were created");
     await page.click("#sheet-buttons .primary");
     ok(await page.locator('.tile[data-s="ok"] .num').innerText() === "3", "list refreshed after fixing");
+    await page.waitForTimeout(50);
+    ok(await page.evaluate(() => document.activeElement && !document.activeElement.disabled && document.activeElement !== document.body), "focus lands on a usable control after the sheet closes");
 
     await page.click("#prune");
     await page.click("#sheet-buttons .primary");
@@ -111,7 +126,15 @@ function startServer(ws, md) {
     ok(!overflow, "no sideways scrolling on a narrow window");
 
     const res = await page.evaluate(async () => (await fetch("/api/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status);
-    ok(res === 403, "requests without the token are refused");
+    ok(res === 403, "requests without the checker's header are refused");
+    const other = await browser.newPage();
+    const again = await other.goto(url);
+    ok(again.status() === 403, "the start-up link only works once");
+    await other.close();
+
+    proc.kill();
+    await page.waitForSelector("#scrim.show", { timeout: 5000 }).catch(() => {});
+    ok((await page.innerText("#sheet-title")).includes("stopped"), "window says so when the checker has stopped");
     ok(errors.length === 0, "no errors in the page" + (errors.length ? ": " + errors.join(" | ") : ""));
   } finally {
     await browser.close();
