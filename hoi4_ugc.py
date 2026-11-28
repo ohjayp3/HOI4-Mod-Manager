@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import time
 import zipfile
@@ -662,6 +663,17 @@ def _descriptor_from_zip(zip_path: Path) -> Optional[str]:
     return None
 
 
+def choose_zip(mod_folder: Path) -> Optional[Tuple[Path, Optional[str]]]:
+    """For a mod shipped as a zip (older uploads): the zip the game is pointed at, and its
+    descriptor text. That is the first zip, by name, with a descriptor.mod inside, else the first zip."""
+    zips = sorted(p for p in mod_folder.glob("*.zip") if p.is_file())
+    for z in zips:
+        inner = _descriptor_from_zip(z)
+        if inner is not None:
+            return z, inner
+    return (zips[0], None) if zips else None
+
+
 def build_descriptor(mod_folder: Path, workshop_id: str) -> Optional[Tuple[str, List[str]]]:
     """Build the contents of ``ugc_<id>.mod`` for one downloaded workshop mod.
 
@@ -676,17 +688,11 @@ def build_descriptor(mod_folder: Path, workshop_id: str) -> Optional[Tuple[str, 
         body = read_text(descriptor)
         location_line = f'path="{mod_folder.as_posix()}"'
     else:
-        zips = sorted(p for p in mod_folder.glob("*.zip") if p.is_file())
-        if not zips:
+        found = choose_zip(mod_folder)
+        if found is None:
             return None
-        # Older workshop uploads ship as a zip; use the descriptor inside it if any.
-        body = ""
-        chosen = zips[0]
-        for z in zips:
-            inner = _descriptor_from_zip(z)
-            if inner is not None:
-                body, chosen = inner, z
-                break
+        chosen, inner = found
+        body = inner or ""
         location_line = f'archive="{chosen.as_posix()}"'
 
     pairs, problems = parse_pairs(body)
@@ -1057,6 +1063,11 @@ def _really_in(path: Path, parent: str) -> bool:
         return False
 
 
+def _real_backup_root(root: Path) -> bool:
+    """``ugc_backups`` is a real folder in the mod folder, not a link or junction to somewhere else."""
+    return _really_in(root, os.path.realpath(root.parent))
+
+
 def _read_run(folder: Path) -> Optional[HistoryRun]:
     m = _RUN_ID.fullmatch(folder.name)
     if not m or not folder.is_dir() or not _really_in(folder, os.path.realpath(folder.parent)):
@@ -1111,7 +1122,7 @@ def _read_run(folder: Path) -> Optional[HistoryRun]:
 def list_history(mod_dir: Path) -> List[HistoryRun]:
     """Every run that changed files in ``mod_dir``, newest first."""
     root = absolute(mod_dir) / BACKUP_DIR_NAME
-    if root.is_symlink():
+    if not _real_backup_root(root):
         return []
     try:
         folders = [p for p in root.iterdir() if _RUN_ID.fullmatch(p.name)]
@@ -1137,7 +1148,7 @@ def restore(mod_dir: Path, run_id: str, files: Optional[Iterable[str]] = None,
     if not _RUN_ID.fullmatch(run_id or ""):
         raise ValueError("unknown history entry")
     folder = mod_dir / BACKUP_DIR_NAME / run_id
-    run = None if folder.parent.is_symlink() else _read_run(folder)
+    run = _read_run(folder) if _real_backup_root(folder.parent) else None
     if run is None:
         raise ValueError("unknown history entry")
     wanted = None if files is None else set(files)
@@ -1191,17 +1202,21 @@ def _restore_changes(chosen: List[HistoryChange], folder: Path, mod_dir: Path, b
 THUMBNAIL_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
                    ".gif": "image/gif"}
 THUMBNAIL_MAX_BYTES = 5 * 1024 * 1024
-MAX_CONFLICT_FILES = 500_000  # above this many files in total, conflicts aren't worked out
+MAX_CONFLICT_FILES = 500_000  # above this many game files in total, conflicts aren't worked out
+MAX_CONFLICT_WORK = 5_000_000  # nor when comparing them would take more steps than this
+_REPARSE_POINT = 0x400  # Windows FILE_ATTRIBUTE_REPARSE_POINT: symlinks and junctions
 
 
 @dataclass
 class ModFiles:
-    size: int = 0                  # bytes on disk (files in the mod folder, or the zip)
-    count: int = 0                 # number of files
+    size: int = 0                  # bytes on disk (files in the mod folder, the zip included)
+    count: int = 0                 # number of files (for a zip mod: the files inside the zip)
     newest: Optional[float] = None  # newest file time (roughly: when it was downloaded or updated)
     game_files: Set[str] = field(default_factory=set)  # paths the game loads, lower-case, "/"-separated
     replaces: List[str] = field(default_factory=list)  # replace_path folders, lower-case
-    error: Optional[str] = None
+    dependencies: List[str] = field(default_factory=list)  # names of mods it's made for, lower-case
+    too_many: bool = False         # more game files than MAX_CONFLICT_FILES; game_files is left empty
+    error: Optional[str] = None    # parts of the mod that couldn't be read
 
 
 def _game_path(rel: str) -> Optional[str]:
@@ -1211,50 +1226,113 @@ def _game_path(rel: str) -> Optional[str]:
     return rel.lower() if "/" in rel else None
 
 
-def mod_files(folder: Path) -> ModFiles:
-    """Size, newest file time and game files of one downloaded workshop mod (folder or zip)."""
+def _long_path(path: str) -> str:
+    """On Windows, the \\\\?\\ form of a path, so folders deeper than 260 characters can be read."""
+    if os.name != "nt" or path.startswith("\\\\?\\"):
+        return path
+    path = os.path.abspath(path)
+    return "\\\\?\\UNC\\" + path[2:] if path.startswith("\\\\") else "\\\\?\\" + path
+
+
+def _block_names(raw: str) -> List[str]:
+    """The names listed in a ``{ "A" "B" }`` block, lower-case."""
+    toks, _ = _tokenize(raw.strip()[1:-1]) if raw.strip().startswith("{") and raw.strip().endswith("}") else ([], [])
+    names = [(_unescape(t.text) if t.kind == "str" else t.text).strip().lower() for t in toks
+             if t.kind in ("str", "word")]
+    return [n for n in names if n]
+
+
+def mod_files(folder: Path, max_game_files: int = MAX_CONFLICT_FILES) -> ModFiles:
+    """Size, newest file time and game files of one downloaded workshop mod (folder or zip).
+
+    Links and junctions inside the mod are not followed. Folders that can't be read are
+    skipped and noted in ``error``; the rest is still counted.
+    """
     info = ModFiles()
+    problems: List[str] = []
     descriptor = folder / "descriptor.mod"
+    text: Optional[str] = None
+    archive: Optional[Path] = None
     try:
-        text = read_text(descriptor) if descriptor.is_file() else None
-        zips = [] if text is not None else sorted(p for p in folder.glob("*.zip") if p.is_file())
-        for root, dirs, files in os.walk(str(folder)):  # never follows symlinked folders
-            for name in files:
-                full = os.path.join(root, name)
-                try:
-                    st = os.stat(full, follow_symlinks=False)
-                except OSError:
-                    continue
-                info.size += st.st_size
-                info.count += 1
-                info.newest = st.st_mtime if info.newest is None else max(info.newest, st.st_mtime)
-                if not zips:
-                    game = _game_path(os.path.relpath(full, str(folder)))
-                    if game:
-                        info.game_files.add(game)
-        for z in zips[:1]:
-            try:
-                with zipfile.ZipFile(z) as zf:
-                    names = zf.namelist()
-                inner = next((n for n in names if n.replace("\\", "/").rsplit("/", 1)[-1].lower() == "descriptor.mod"),
-                             None)
-                if inner is not None:
-                    text = _descriptor_from_zip(z)
-                for n in names:
-                    if not n.endswith("/"):
-                        game = _game_path(n)
-                        if game:
-                            info.game_files.add(game)
-            except Exception:
-                pass
-        if text:
-            for p in parse_pairs(text)[0]:
-                if p.key.lower() == "replace_path" and p.value:
-                    folder_path = p.value.replace("\\", "/").strip("/").lower()
-                    if folder_path and folder_path not in info.replaces:
-                        info.replaces.append(folder_path)
+        if descriptor.is_file():
+            text = read_text(descriptor)
+        else:
+            found = choose_zip(folder)
+            if found is not None:
+                archive, text = found
     except OSError as exc:
-        info.error = describe_os_error(exc)
+        problems.append(f"descriptor.mod: {describe_os_error(exc)}")
+    latest_ok = time.time() + 2 * 86400  # ignore file times far in the future (a wrong clock)
+
+    unreadable = 0
+    first_error: Optional[OSError] = None
+    stack = [(_long_path(str(folder)), "")]
+    while stack:
+        path, rel = stack.pop()
+        try:
+            with os.scandir(path) as it:
+                entries = list(it)
+        except OSError as exc:
+            unreadable += 1
+            first_error = first_error or exc
+            continue
+        for entry in entries:
+            sub = f"{rel}/{entry.name}" if rel else entry.name
+            try:
+                st = entry.stat(follow_symlinks=False)  # from the folder listing on Windows: no file opened
+            except OSError as exc:
+                unreadable += 1
+                first_error = first_error or exc
+                continue
+            if getattr(st, "st_file_attributes", 0) & _REPARSE_POINT or stat.S_ISLNK(st.st_mode):
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                stack.append((entry.path, sub))
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            info.size += st.st_size
+            if archive is None:
+                info.count += 1
+            if 0 < st.st_mtime < latest_ok:
+                info.newest = st.st_mtime if info.newest is None else max(info.newest, st.st_mtime)
+            if archive is None and not info.too_many:
+                game = _game_path(sub)
+                if game:
+                    info.game_files.add(game)
+                    if len(info.game_files) > max_game_files:
+                        info.too_many = True
+                        info.game_files = set()
+    if unreadable:
+        problems.append(f"{unreadable} file(s) or folder(s) couldn't be read"
+                        + (f" ({describe_os_error(first_error)})" if first_error else ""))
+
+    if archive is not None:
+        try:
+            with zipfile.ZipFile(archive) as zf:
+                for n in zf.namelist():
+                    if n.endswith("/"):
+                        continue
+                    info.count += 1
+                    game = _game_path(n)
+                    if game and not info.too_many:
+                        info.game_files.add(game)
+                        if len(info.game_files) > max_game_files:
+                            info.too_many = True
+                            info.game_files = set()
+        except Exception as exc:  # corrupt or unsupported zip
+            problems.append(f"{archive.name} couldn't be read ({exc.__class__.__name__})")
+
+    if text:
+        for p in parse_pairs(text)[0]:
+            key = p.key.lower()
+            if key == "replace_path" and p.value:
+                folder_path = p.value.replace("\\", "/").strip("/").lower()
+                if folder_path and folder_path not in info.replaces:
+                    info.replaces.append(folder_path)
+            elif key == "dependencies" and p.value is None:
+                info.dependencies += [n for n in _block_names(p.raw) if n not in info.dependencies]
+    info.error = "; ".join(problems) or None
     return info
 
 
@@ -1265,40 +1343,61 @@ class Conflict:
     examples: List[str]            # a few of them
     replaced: List[str] = field(default_factory=list)  # folders the other mod replaces (replace_path)
     replacing: List[str] = field(default_factory=list)  # folders this mod replaces that the other changes
+    intended: bool = False         # one of the two lists the other as a dependency (a submod or patch)
 
 
-def find_conflicts(mods: Dict[str, ModFiles], examples: int = 3) -> Dict[str, List[Conflict]]:
-    """Mods that change the same game files, or replace a folder another mod adds files to.
+def find_conflicts(mods: Dict[str, ModFiles], names: Optional[Dict[str, str]] = None,
+                   examples: int = 3) -> Optional[Dict[str, List[Conflict]]]:
+    """Mods that change the same game files, or replace a folder another mod has files in.
 
-    Returns, for each mod id with conflicts, one entry per other mod. Empty when
-    there are too many files to compare in reasonable time.
+    Returns, for each mod id with conflicts, one entry per other mod; or None when
+    there are too many files to compare in reasonable time. ``names`` (mod id ->
+    name) lets a submod or patch that lists the other mod in ``dependencies`` be
+    marked ``intended``.
     """
-    if sum(len(m.game_files) for m in mods.values()) > MAX_CONFLICT_FILES:
-        return {}
+    if any(m.too_many for m in mods.values()) or sum(len(m.game_files) for m in mods.values()) > MAX_CONFLICT_FILES:
+        return None
     owners: Dict[str, List[str]] = {}
-    for wid, m in mods.items():
-        for f in m.game_files:
+    for wid in sorted(mods):
+        for f in mods[wid].game_files:
             owners.setdefault(f, []).append(wid)
-    shared: Dict[Tuple[str, str], List[str]] = {}
+    # Files with the same set of owners are handled together, so 100 mods sharing the
+    # same 3,000 files is one group (10,000 pairs), not 3,000 x 10,000 steps.
+    groups: Dict[Tuple[str, ...], List[str]] = {}
     for f, ids in owners.items():
         if len(ids) > 1:
-            for a in ids:
-                for b in ids:
-                    if a != b:
-                        shared.setdefault((a, b), []).append(f)
+            groups.setdefault(tuple(ids), []).append(f)
+    if sum(len(ids) * len(ids) for ids in groups) > MAX_CONFLICT_WORK:
+        return None
+    counts: Dict[Tuple[str, str], int] = {}
+    samples: Dict[Tuple[str, str], List[str]] = {}
+    for ids in sorted(groups):
+        files = groups[ids]
+        few = sorted(files)[:examples]
+        for a in ids:
+            for b in ids:
+                if a != b:
+                    counts[(a, b)] = counts.get((a, b), 0) + len(files)
+                    samples.setdefault((a, b), []).extend(few)
+    # replace_path empties one folder of the game (not its subfolders) before the mod's files load.
+    folders_of = {wid: {f.rsplit("/", 1)[0] for f in m.game_files} for wid, m in mods.items()}
     replacing: Dict[Tuple[str, str], List[str]] = {}
     for a, ma in mods.items():
         for folder in ma.replaces:
-            prefix = folder + "/"
-            for b, mb in mods.items():
-                if a != b and any(f.startswith(prefix) for f in mb.game_files):
+            for b in mods:
+                if a != b and folder in folders_of[b]:
                     replacing.setdefault((a, b), []).append(folder)
+    named = {wid: (names or {}).get(wid, "").strip().lower() for wid in mods}
+
+    def made_for(a: str, b: str) -> bool:
+        return bool(named[b]) and named[b] in mods[a].dependencies
+
     result: Dict[str, List[Conflict]] = {}
-    for a, b in sorted(set(shared) | set(replacing) | {(b, a) for a, b in replacing}):
-        files = sorted(shared.get((a, b), []))
+    for a, b in sorted(set(counts) | set(replacing) | {(b, a) for a, b in replacing}):
         result.setdefault(a, []).append(Conflict(
-            other=b, files=len(files), examples=files[:examples],
-            replaced=sorted(replacing.get((b, a), [])), replacing=sorted(replacing.get((a, b), []))))
+            other=b, files=counts.get((a, b), 0), examples=sorted(samples.get((a, b), []))[:examples],
+            replaced=sorted(replacing.get((b, a), [])), replacing=sorted(replacing.get((a, b), [])),
+            intended=made_for(a, b) or made_for(b, a)))
     return result
 
 

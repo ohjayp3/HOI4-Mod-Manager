@@ -110,6 +110,25 @@ def same_secret(given: Any, expected: str) -> bool:
     return secrets.compare_digest(given.encode("utf-8", "replace"), expected.encode("utf-8"))
 
 
+def local_iso(when: Optional[float]) -> Optional[str]:
+    """A file time as local "YYYY-MM-DDTHH:MM:SS", or None if it's missing or can't be shown."""
+    if not when:
+        return None
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(when))
+    except (OSError, OverflowError, ValueError):  # e.g. a negative time or a far-future year on Windows
+        return None
+
+
+def picture_version(folder: Path) -> Optional[str]:
+    """For a mod with a picture: its file time in nanoseconds (part of the picture's address)."""
+    path = core.find_thumbnail(folder)
+    try:
+        return str(max(path.stat().st_mtime_ns, 0)) if path is not None else None
+    except OSError:
+        return None
+
+
 def mod_json(r: core.ModStatus, game_version: Optional[str] = None) -> Dict[str, Any]:
     if r.status == "orphan":
         details = f"The mod's folder is gone (usually an unsubscribed mod). {r.detail}."
@@ -194,6 +213,11 @@ class Session:
         self.explicit_folders = workshop_dirs is not None or mod_dir is not None
         self.prefs: Dict[str, Any] = load_settings(settings_file)  # also used when nothing is saved to disk
         self.details_cache: Optional[Dict[str, Any]] = None
+        self.details_lock = threading.Lock()  # one details computation at a time; others reuse it
+        # Workshop folder -> ModFiles, reused by the re-check after Fix or Undo (which don't touch
+        # workshop folders). Emptied by every Check, so a mod Steam updated is always read again.
+        self.files_cache: Dict[str, core.ModFiles] = {}
+        self.picture_folders: Dict[str, Path] = {}  # mod id -> workshop folder, from the latest check
 
         if workshop_dirs is None:
             found = core.discover(core.default_steam_roots())
@@ -390,6 +414,7 @@ class Session:
             "folders": {r.workshop_id: r.mod_folder for r in results if r.mod_folder is not None},
             "names": {r.workshop_id: r.name for r in results},
         }
+        self.picture_folders = dict(self.checked["folders"])
         counts: Dict[str, int] = {}
         for r in results:
             counts[r.status] = counts.get(r.status, 0) + 1
@@ -410,6 +435,7 @@ class Session:
         emptied = self.emptied if [str(d) for d in dirs] == auto else []
         with self.work_lock:
             results = core.scan(dirs, mod_dir, emptied)
+            self.files_cache = {}  # read every workshop folder afresh after a Check
             result = self._result(results, mod_dir, dirs, emptied, game_dir)
             found = Path(result["game"]["folder"]) if result["game"] else game_dir
             result["launcher"] = self._launcher(found)
@@ -449,37 +475,42 @@ class Session:
     # -- mod details --------------------------------------------------------------------
 
     def details(self, body: Dict[str, Any]) -> Dict[str, Any]:
-        checked = self.checked
-        if checked is None or body.get("checkId") != checked["id"]:
-            raise ApiError(409, "stale", "Press Check mods again.")
-        cached = self.details_cache
-        if cached is not None and cached["checkId"] == checked["id"]:
-            return cached
-        files = {wid: core.mod_files(folder) for wid, folder in checked["folders"].items()}
-        conflicts = core.find_conflicts(files)
-        too_many = sum(len(m.game_files) for m in files.values()) > core.MAX_CONFLICT_FILES
-        mods: Dict[str, Any] = {}
-        for wid, info in files.items():
-            mods[wid] = {
-                "size": info.size,
-                "files": info.count,
-                "newest": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(info.newest)) if info.newest else None,
-                "thumb": core.find_thumbnail(checked["folders"][wid]) is not None,
-                "error": info.error,
-                "conflicts": [{"id": c.other, "name": checked["names"].get(c.other, c.other), "files": c.files,
-                               "examples": c.examples, "replaced": c.replaced, "replacing": c.replacing}
-                              for c in conflicts.get(wid, [])],
-            }
-        result = {"checkId": checked["id"], "mods": mods, "conflictsSkipped": too_many}
-        self.details_cache = result
-        return result
+        with self.details_lock:  # a second request for the same check waits for the first one's answer
+            checked = self.checked
+            if checked is None or body.get("checkId") != checked["id"]:
+                raise ApiError(409, "stale", "Press Check mods again.")
+            cached = self.details_cache
+            if cached is not None and cached["checkId"] == checked["id"]:
+                return cached
+            files: Dict[str, core.ModFiles] = {}
+            for wid, folder in checked["folders"].items():
+                if self.checked is not checked:
+                    raise ApiError(409, "stale", "Press Check mods again.")  # a newer check started
+                key = str(folder)
+                if key not in self.files_cache:
+                    self.files_cache[key] = core.mod_files(folder)
+                files[wid] = self.files_cache[key]
+            conflicts = core.find_conflicts(files, checked["names"])
+            mods: Dict[str, Any] = {}
+            for wid, info in files.items():
+                mods[wid] = {
+                    "size": info.size,
+                    "files": info.count,
+                    "newest": local_iso(info.newest),
+                    "thumb": picture_version(checked["folders"][wid]),
+                    "error": info.error,
+                    "conflicts": [{"id": c.other, "name": checked["names"].get(c.other, c.other), "files": c.files,
+                                   "examples": c.examples, "replaced": c.replaced, "replacing": c.replacing,
+                                   "intended": c.intended}
+                                  for c in (conflicts or {}).get(wid, [])],
+                }
+            result = {"checkId": checked["id"], "mods": mods, "conflictsSkipped": conflicts is None}
+            self.details_cache = result
+            return result
 
-    def thumbnail(self, wid: str, check_id: str) -> Optional[Tuple[bytes, str]]:
+    def thumbnail(self, wid: str) -> Optional[Tuple[bytes, str]]:
         """A mod's picture as (bytes, type), only for mods from the latest check."""
-        checked = self.checked
-        if checked is None or check_id != str(checked["id"]):
-            return None
-        folder = checked["folders"].get(wid)
+        folder = self.picture_folders.get(wid)
         path = core.find_thumbnail(folder) if folder is not None else None
         if path is None:
             return None
@@ -768,8 +799,10 @@ def make_handler(session: Session):
                 self._send(403, b"Forbidden", "text/plain; charset=utf-8")
                 return
             query = parse_qs(url.query)
-            wid, check_id = query.get("id", [""])[0], query.get("c", [""])[0]
-            found = session.thumbnail(wid, check_id) if wid.isdigit() and check_id.isdigit() else None
+            # "v" is the picture's file time: it only makes the address change when the picture does,
+            # so the window can keep pictures cached across checks.
+            wid, version = query.get("id", [""])[0], query.get("v", [""])[0]
+            found = session.thumbnail(wid) if wid.isdigit() and version.isdigit() else None
             if found is None:
                 self._send(404, b"Not found", "text/plain; charset=utf-8")
                 return

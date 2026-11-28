@@ -293,20 +293,48 @@ class ApiTests(ServerTestCase):
         self.assertEqual(status, 200)
         self.assertEqual(details["mods"]["1"]["files"], 3)
         self.assertGreater(details["mods"]["1"]["size"], 0)
-        self.assertTrue(details["mods"]["1"]["thumb"])
+        v = details["mods"]["1"]["thumb"]
+        self.assertEqual(v, str((a / "thumbnail.png").stat().st_mtime_ns))  # changes when the picture does
         self.assertEqual(details["mods"]["1"]["conflicts"][0]["name"], "Beta")
         self.assertEqual(details["mods"]["1"]["conflicts"][0]["examples"], ["common/ideas/shared.txt"])
-        # Thumbnails: only with the window's key, only for the current check, only real images.
-        c = check["checkId"]
-        status, body, res = self.request("GET", f"/thumb?id=1&c={c}", custom=False)
+        self.assertFalse(details["mods"]["1"]["conflicts"][0]["intended"])
+        self.assertFalse(details["conflictsSkipped"])
+        # Thumbnails: only with the window's key, only for mods of the latest check, only real images.
+        status, body, res = self.request("GET", f"/thumb?id=1&v={v}", custom=False)
         self.assertEqual((status, body, res.getheader("Content-Type")), (200, png, "image/png"))
         self.assertIn("private", res.getheader("Cache-Control"))
         self.assertIn("sandbox", res.getheader("Content-Security-Policy"))
-        self.assertEqual(self.request("GET", f"/thumb?id=1&c={c}", custom=False, cookie=False)[0], 403)
-        self.assertEqual(self.request("GET", f"/thumb?id=2&c={c}", custom=False)[0], 404)
-        self.assertEqual(self.request("GET", f"/thumb?id=1&c={c + 1}", custom=False)[0], 404)
-        self.assertEqual(self.request("GET", f"/thumb?id=../1&c={c}", custom=False)[0], 404)
+        self.assertEqual(self.request("GET", f"/thumb?id=1&v={v}", custom=False, cookie=False)[0], 403)
+        self.assertEqual(self.request("GET", f"/thumb?id=2&v={v}", custom=False)[0], 404)
+        self.assertEqual(self.request("GET", f"/thumb?id=3&v={v}", custom=False)[0], 404)  # not a checked mod
+        self.assertEqual(self.request("GET", f"/thumb?id=../1&v={v}", custom=False)[0], 404)
+        self.assertEqual(self.request("GET", "/thumb?id=1&v=x", custom=False)[0], 404)
         self.assertEqual(self.request("GET", "/thumb?id=1", custom=False)[0], 404)
+
+    def test_details_reused_after_fix_and_read_again_after_check(self):
+        a = self.add_mod("1", 'name="Alpha"\n')
+        calls = []
+        real = app.core.mod_files
+        with mock.patch.object(app.core, "mod_files", lambda folder: calls.append(folder) or real(folder)):
+            check = self.check()
+            self.post("/api/details", {"checkId": check["checkId"]})
+            self.post("/api/details", {"checkId": check["checkId"]})  # same check: the saved answer
+            self.assertEqual(len(calls), 1)
+            fixed = self.post("/api/apply", self.folders(checkId=check["checkId"]))[1]
+            self.post("/api/details", {"checkId": fixed["checkId"]})  # Fix doesn't touch workshop folders
+            self.assertEqual(len(calls), 1)
+            (a / "common").mkdir()
+            (a / "common" / "new.txt").write_text("x")  # e.g. Steam updated the mod
+            check = self.check()
+            details = self.post("/api/details", {"checkId": check["checkId"]})[1]
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(details["mods"]["1"]["files"], 2)
+
+    def test_a_bad_file_time_does_not_break_details(self):
+        self.assertIsNone(app.local_iso(None))
+        with mock.patch.object(app.time, "localtime", side_effect=OSError(22, "Invalid argument")):
+            self.assertIsNone(app.local_iso(-5.0))
+        self.assertRegex(app.local_iso(1_700_000_000.0), r"^\d{4}-\d\d-\d\dT")
 
     def test_history_and_undo(self):
         self.add_mod("1", 'name="Alpha"\n')

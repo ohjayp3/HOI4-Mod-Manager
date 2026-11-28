@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 import zipfile
@@ -1042,7 +1043,21 @@ class DetailsTests(Base):
         info = hoi4_ugc.mod_files(folder)
         self.assertEqual(info.game_files, {"history/units/ger.txt"})
         self.assertEqual(info.replaces, ["history/units"])
-        self.assertEqual(info.count, 1)
+        self.assertEqual(info.count, 3)  # the files inside the zip
+        self.assertGreater(info.size, 0)  # the zip itself, on disk
+
+    def test_zip_mod_uses_the_same_zip_as_the_ugc_file(self):
+        folder = self.workshop / "7"
+        folder.mkdir()
+        with zipfile.ZipFile(folder / "a.zip", "w") as zf:  # first by name, but no descriptor
+            zf.writestr("gfx/flags/x.tga", "x")
+        with zipfile.ZipFile(folder / "b.zip", "w") as zf:
+            zf.writestr("descriptor.mod", 'name="Z"\nreplace_path="history/units"\n')
+            zf.writestr("history/units/GER.txt", "x")
+        info = hoi4_ugc.mod_files(folder)
+        self.assertEqual((info.game_files, info.replaces), ({"history/units/ger.txt"}, ["history/units"]))
+        text, _ = hoi4_ugc.build_descriptor(folder, "7")
+        self.assertIn("b.zip", text)
 
     def test_conflicts_same_file_ignoring_case(self):
         a = self.mod("1", {"common/national_focus/GER.txt": b"a", "events/a.txt": b"a"})
@@ -1060,11 +1075,73 @@ class DetailsTests(Base):
         self.assertEqual((found["1"][0].replacing, found["1"][0].files), (["history/states"], 0))
         self.assertEqual(found["2"][0].replaced, ["history/states"])
 
+    def test_replace_path_covers_only_that_folder_not_subfolders(self):
+        a = self.mod("1", {"gfx/a.dds": b"a"}, 'name="A"\nreplace_path="gfx"\n')
+        b = self.mod("2", {"gfx/flags/x.tga": b"b"})
+        c = self.mod("3", {"gfx/y.dds": b"c"})
+        found = hoi4_ugc.find_conflicts({w: hoi4_ugc.mod_files(f) for w, f in (("1", a), ("2", b), ("3", c))})
+        self.assertEqual(sorted(x.other for x in found["1"]), ["3"])
+        self.assertNotIn("2", found)
+
+    def test_submods_and_patches_are_marked_as_intended(self):
+        base = self.mod("1", {"common/ideas/a.txt": b"a"}, 'name="Big Mod"\n')
+        sub = self.mod("2", {"common/ideas/a.txt": b"b"}, 'name="Sub"\ndependencies={ "big mod" }\n')
+        other = self.mod("3", {"common/ideas/a.txt": b"c"}, 'name="Other"\n')
+        files = {w: hoi4_ugc.mod_files(f) for w, f in (("1", base), ("2", sub), ("3", other))}
+        self.assertEqual(files["2"].dependencies, ["big mod"])
+        found = hoi4_ugc.find_conflicts(files, {"1": "Big Mod", "2": "Sub", "3": "Other"})
+        intended = {(a, c.other): c.intended for a, cs in found.items() for c in cs}
+        self.assertEqual(intended, {("1", "2"): True, ("2", "1"): True, ("1", "3"): False, ("3", "1"): False,
+                                    ("2", "3"): False, ("3", "2"): False})
+
     def test_no_conflicts_when_too_many_files(self):
         a = self.mod("1", {"common/a.txt": b"a"})
         b = self.mod("2", {"common/a.txt": b"b"})
         with mock.patch.object(hoi4_ugc, "MAX_CONFLICT_FILES", 1):
-            self.assertEqual(hoi4_ugc.find_conflicts({"1": hoi4_ugc.mod_files(a), "2": hoi4_ugc.mod_files(b)}), {})
+            self.assertIsNone(hoi4_ugc.find_conflicts({"1": hoi4_ugc.mod_files(a), "2": hoi4_ugc.mod_files(b)}))
+        info = hoi4_ugc.mod_files(a, max_game_files=0)  # stops collecting past the limit
+        self.assertEqual((info.too_many, info.game_files), (True, set()))
+        self.assertIsNone(hoi4_ugc.find_conflicts({"1": info}))
+
+    def test_many_mods_sharing_many_files_is_quick(self):
+        shared = {f"common/ideas/f{i}.txt" for i in range(3000)}
+        mods = {str(w): hoi4_ugc.ModFiles(game_files=set(shared)) for w in range(150)}  # 450,000 files
+        start = time.monotonic()
+        found = hoi4_ugc.find_conflicts(mods)
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertEqual(len(found["0"]), 149)
+        self.assertEqual((found["0"][0].files, len(found["0"][0].examples)), (3000, 3))
+        with mock.patch.object(hoi4_ugc, "MAX_CONFLICT_WORK", 100):
+            self.assertIsNone(hoi4_ugc.find_conflicts(mods))
+
+    @unittest.skipIf(sys.platform.startswith("win"), "symlinks need extra rights on Windows")
+    def test_links_are_not_followed_and_odd_times_are_ignored(self):
+        folder = self.mod("1", {"common/a.txt": b"a"})
+        outside = Path(self.tmp.name) / "outside"
+        (outside / "deep").mkdir(parents=True)
+        (outside / "deep" / "big.txt").write_bytes(b"x" * 1000)
+        (folder / "common" / "linked").symlink_to(outside, target_is_directory=True)
+        (folder / "common" / "file_link.txt").symlink_to(outside / "deep" / "big.txt")
+        future = time.time() + 400 * 86400
+        os.utime(folder / "common" / "a.txt", (future, future))
+        info = hoi4_ugc.mod_files(folder)
+        self.assertEqual(info.game_files, {"common/a.txt"})
+        self.assertEqual(info.count, 2)
+        self.assertLess(info.newest, time.time() + 86400)
+
+    def test_unreadable_folders_are_reported_and_the_rest_counted(self):
+        folder = self.mod("1", {"common/a.txt": b"a", "locked/b.txt": b"b"})
+        real_scandir = os.scandir
+
+        def scandir(path):
+            if os.path.basename(path) == "locked":
+                raise PermissionError(13, "Permission denied", path)
+            return real_scandir(path)
+
+        with mock.patch.object(hoi4_ugc.os, "scandir", scandir):
+            info = hoi4_ugc.mod_files(folder)
+        self.assertIn("1 file(s) or folder(s) couldn't be read", info.error)
+        self.assertEqual(info.game_files, {"common/a.txt"})
 
     def test_thumbnail_choice_and_safety(self):
         folder = self.mod("1", {"thumbnail.png": PNG, "preview.jpg": b"\xff\xd8\xff" + b"0" * 10},

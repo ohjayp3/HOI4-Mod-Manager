@@ -251,9 +251,49 @@ function startServer(ws, md, base) {
     await page.click("#sheet-buttons .primary");
     await page.fill("#gamedir", "");
 
+    // Conflict filter across a new check: while details load it says so; once the only overlap
+    // left is a patch with the mod it's made for, nothing needs a look and the full list is back.
+    await page.click("#check");
+    await page.waitForFunction(() => document.getElementById("conflict-filter").textContent.includes("may conflict"));
+    await page.click("#conflict-filter");
+    fs.unlinkSync(path.join(ws, "100", "common", "ideas", "shared.txt"));
+    fs.mkdirSync(path.join(ws, "400", "common", "ideas"), { recursive: true });
+    fs.writeFileSync(path.join(ws, "400", "descriptor.mod"), 'name="Gamma Patch"\ndependencies={ "Gamma Mod" }\n');
+    fs.writeFileSync(path.join(ws, "400", "common", "ideas", "shared.txt"), "patch");
+    let release;
+    const held = new Promise((r) => { release = r; });
+    await page.route("**/api/details", async (route) => { await held; await route.continue(); });
+    await page.click("#check");
+    await page.waitForFunction(() => document.getElementById("conflict-filter").textContent.includes("Looking for conflicts"));
+    ok((await page.innerText("#empty")).includes("Looking for conflicts"), "conflict filter says it's waiting while details load");
+    release();
+    const shown = await page.waitForFunction(() => !document.getElementById("conflict-filter").textContent.includes("Looking")
+      && [...document.querySelectorAll(".mod .name")].some((n) => n.textContent === "Gamma Patch"), null, { timeout: 10000 }).then(() => true, () => false);
+    ok(shown && await page.locator(".mod").count() === await page.evaluate(() => state.check.mods.length), "full list is back after the new check");
+    ok(await page.isHidden("#conflict-filter"), "conflict filter goes away once nothing conflicts");
+    ok(await page.locator('.mod:has(.name:text-is("Gamma Mod")) .conf').count() === 0, "a patch and its mod aren't flagged");
+    await page.click('.mod:has(.name:text-is("Gamma Mod")) > button');
+    ok((await page.innerText('.mod:has(.name:text-is("Gamma Mod")) .more')).includes("Goes with Gamma Patch"), "the patch is explained");
+    await page.click('.mod:has(.name:text-is("Gamma Mod")) > button');
+    await page.unroute("**/api/details");
+    // Libraries too big to compare say so instead of silently showing no conflicts.
+    await page.route("**/api/details", async (route) => {
+      const res = await route.fetch();
+      const json = await res.json();
+      json.conflictsSkipped = true;
+      await route.fulfill({ response: res, json });
+    });
+    await page.click("#check");
+    await page.waitForSelector("#details-note:not([hidden])");
+    ok((await page.innerText("#details-note")).includes("too many files"), "skipped conflict check is explained");
+    await page.unroute("**/api/details");
+
     await page.setViewportSize({ width: 390, height: 800 });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
     ok(!overflow, "no sideways scrolling on a narrow window");
+    await page.evaluate(() => { for (const n of document.querySelectorAll(".mod .name")) n.textContent += " with a long realistic name"; });
+    const nameWidths = await page.$$eval(".mod .name", (els) => els.map((e) => e.getBoundingClientRect().width));
+    ok(nameWidths.length > 0 && Math.min(...nameWidths) > 150, `mod names keep their width on a phone (${nameWidths.map(Math.round).join(", ")} px)`);
 
     const res = await page.evaluate(async () => (await fetch("/api/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status);
     ok(res === 403, "requests without the checker's header are refused");
