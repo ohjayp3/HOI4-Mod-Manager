@@ -1204,7 +1204,7 @@ THUMBNAIL_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jp
 THUMBNAIL_MAX_BYTES = 5 * 1024 * 1024
 MAX_CONFLICT_FILES = 500_000  # above this many game files in total, conflicts aren't worked out
 MAX_CONFLICT_WORK = 5_000_000  # nor when comparing them would take more steps than this
-_REPARSE_POINT = 0x400  # Windows FILE_ATTRIBUTE_REPARSE_POINT: symlinks and junctions
+_LINK_TAGS = (0xA000000C, 0xA0000003)  # Windows reparse tags of symlinks and junctions (mount points)
 
 
 @dataclass
@@ -1284,8 +1284,8 @@ def mod_files(folder: Path, max_game_files: int = MAX_CONFLICT_FILES) -> ModFile
                 unreadable += 1
                 first_error = first_error or exc
                 continue
-            if getattr(st, "st_file_attributes", 0) & _REPARSE_POINT or stat.S_ISLNK(st.st_mode):
-                continue
+            if getattr(st, "st_reparse_tag", 0) in _LINK_TAGS or stat.S_ISLNK(st.st_mode):
+                continue  # (other reparse points, e.g. OneDrive placeholders, are ordinary files here)
             if stat.S_ISDIR(st.st_mode):
                 stack.append((entry.path, sub))
                 continue
@@ -1378,7 +1378,9 @@ def find_conflicts(mods: Dict[str, ModFiles], names: Optional[Dict[str, str]] = 
             for b in ids:
                 if a != b:
                     counts[(a, b)] = counts.get((a, b), 0) + len(files)
-                    samples.setdefault((a, b), []).extend(few)
+                    got = samples.setdefault((a, b), [])
+                    if len(got) < examples:  # groups come in sorted order, so these are the first few
+                        got.extend(few[:examples - len(got)])
     # replace_path empties one folder of the game (not its subfolders) before the mod's files load.
     folders_of = {wid: {f.rsplit("/", 1)[0] for f in m.game_files} for wid, m in mods.items()}
     replacing: Dict[Tuple[str, str], List[str]] = {}
@@ -1438,6 +1440,161 @@ def image_type(data: bytes) -> Optional[str]:
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
     return None
+
+
+# --------------------------------------------------------------------------
+# Optional online checks (only when switched on in the app)
+# --------------------------------------------------------------------------
+
+STEAM_DETAILS_URL = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/"
+REPO = "ohjayp3/Hearts-of-Iron-Steam-Workshop-Checker"
+GITHUB_LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
+RELEASES_PAGE = f"https://github.com/{REPO}/releases"
+WORKSHOP_PAGE = "https://steamcommunity.com/sharedfiles/filedetails/?id="
+ONLINE_TIMEOUT = 15            # seconds per request
+ONLINE_MAX_BYTES = 5_000_000   # largest reply read
+STEAM_BATCH = 100              # workshop ids per request
+
+
+class OnlineError(Exception):
+    """A plain-English reason an online check didn't work."""
+
+
+def _test_url(env: str, default: str) -> str:
+    """Tests may point the online checks at a local fake server, never anywhere else."""
+    value = os.environ.get(env, "")
+    if value.startswith(("http://127.0.0.1:", "http://localhost:")):
+        return value
+    return default
+
+
+def _fetch_json(url: str, data: Optional[bytes] = None) -> Any:
+    import urllib.error
+    import urllib.request
+    request = urllib.request.Request(url, data=data, headers={
+        "User-Agent": "HOI4WorkshopChecker", "Accept": "application/json",
+        **({"Content-Type": "application/x-www-form-urlencoded"} if data is not None else {})})
+    try:
+        with urllib.request.urlopen(request, timeout=ONLINE_TIMEOUT) as res:
+            body = res.read(ONLINE_MAX_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        raise OnlineError(f"the server answered with error {exc.code}")
+    except (urllib.error.URLError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise OnlineError(f"couldn't connect ({reason})")
+    if len(body) > ONLINE_MAX_BYTES:
+        raise OnlineError("the answer was unexpectedly large")
+    try:
+        return json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise OnlineError("the answer wasn't in the expected format")
+
+
+def fetch_workshop_details(ids: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+    """Steam's public Workshop details for these mods: ``{id: {"result", "time_updated", "title"}}``.
+
+    Only the workshop ids are sent. ``result`` 1 means the item exists; anything
+    else means it was removed or made private. Raises ``OnlineError``.
+    """
+    from urllib.parse import urlencode
+    wanted = [i for i in dict.fromkeys(ids) if _DIGITS.fullmatch(i)]
+    url = _test_url("HOI4_CHECKER_STEAM_API", STEAM_DETAILS_URL)
+    found: Dict[str, Dict[str, Any]] = {}
+    for start in range(0, len(wanted), STEAM_BATCH):
+        batch = wanted[start:start + STEAM_BATCH]
+        form = [("itemcount", str(len(batch)))] + [(f"publishedfileids[{n}]", wid) for n, wid in enumerate(batch)]
+        data = _fetch_json(url, urlencode(form).encode("ascii"))
+        items = data.get("response", {}).get("publishedfiledetails") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise OnlineError("Steam's answer wasn't in the expected format")
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            wid = str(item.get("publishedfileid", ""))
+            if wid not in batch:
+                continue
+            updated = item.get("time_updated")
+            found[wid] = {
+                "result": item.get("result") if isinstance(item.get("result"), int) else 0,
+                "time_updated": updated if isinstance(updated, int) and updated > 0 else None,
+                "title": item.get("title") if isinstance(item.get("title"), str) else None,
+            }
+    return found
+
+
+_ACF_ITEM_TIME = re.compile(r'"(\d+)"\s*\{[^{}]*?"timeupdated"\s*"(\d+)"', re.IGNORECASE)
+
+
+def read_workshop_acf(library: Path) -> Dict[str, int]:
+    """When Steam last updated each installed workshop item (from Steam's own record), if available."""
+    path = library / "steamapps" / "workshop" / f"appworkshop_{HOI4_APP_ID}.acf"
+    try:
+        text = read_text(path)
+    except OSError:
+        return {}
+    start = text.lower().find('"workshopitemsinstalled"')
+    if start < 0:
+        return {}
+    depth, begin, end = 0, -1, -1
+    for i in range(start, len(text)):
+        if text[i] == "{":
+            depth += 1
+            if begin < 0:
+                begin = i
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0 and begin >= 0:
+                end = i
+                break
+    section = text[begin:end] if begin >= 0 and end > begin else ""
+    return {m.group(1): int(m.group(2)) for m in _ACF_ITEM_TIME.finditer(section)}
+
+
+def update_state(remote: Optional[Dict[str, Any]], steam_time: Optional[int],
+                 file_time: Optional[float]) -> Tuple[str, Optional[float], str]:
+    """``(state, local time, source)``: state is update / current / gone / unknown.
+
+    Steam's own record of the installed version is used when there is one; otherwise
+    the newest file time in the mod folder stands in for "when it was downloaded".
+    """
+    if remote is None:
+        return "unknown", None, ""
+    if remote["result"] != 1:
+        return "gone", None, ""
+    published = remote["time_updated"]
+    if published is None:
+        return "unknown", None, ""
+    if steam_time:
+        return ("update" if published > steam_time else "current"), float(steam_time), "steam"
+    if file_time is not None:
+        # A minute's leeway for clocks and for files being written during a download.
+        return ("update" if published > file_time + 60 else "current"), file_time, "files"
+    return "unknown", None, ""
+
+
+def version_numbers(text: str) -> Tuple[int, ...]:
+    numbers = [int(n) for n in re.findall(r"\d+", text or "")]
+    while numbers and numbers[-1] == 0:
+        numbers.pop()  # 1.1 == 1.1.0
+    return tuple(numbers)
+
+
+def is_newer_version(candidate: str, current: str) -> bool:
+    a, b = version_numbers(candidate), version_numbers(current)
+    return bool(a) and bool(b) and a > b
+
+
+def fetch_latest_release() -> Dict[str, str]:
+    """The newest published release of this checker: ``{"version", "url"}``. Raises ``OnlineError``."""
+    data = _fetch_json(_test_url("HOI4_CHECKER_GITHUB_API", GITHUB_LATEST_URL))
+    if not isinstance(data, dict):
+        raise OnlineError("GitHub's answer wasn't in the expected format")
+    tag, url = data.get("tag_name"), data.get("html_url")
+    if not isinstance(tag, str) or not version_numbers(tag):
+        raise OnlineError("GitHub's answer wasn't in the expected format")
+    if not (isinstance(url, str) and url.startswith(RELEASES_PAGE + "/")):
+        url = RELEASES_PAGE  # only ever send people to this project's release page
+    return {"version": tag, "url": url}
 
 
 def apply_if_unchanged(agreed: Dict[str, Tuple[str, Optional[str]]], workshop_dirs: Iterable[Path],

@@ -51,6 +51,20 @@ sys.path.insert(0, str(HERE))
 import hoi4_ugc as core  # noqa: E402
 
 UI_FILE = RESOURCES / "ui" / "index.html"
+
+
+def _app_version() -> str:
+    """The release this .exe was built for; "source" when running the script."""
+    try:
+        version = json.loads((RESOURCES / "app_version.json").read_text(encoding="utf-8")).get("version")
+        if isinstance(version, str) and core.version_numbers(version):
+            return version  # "0.0.0" (a test build, not a release) counts as no version
+    except (OSError, ValueError, AttributeError):
+        pass
+    return os.environ.get("HOI4_CHECKER_VERSION", "source")
+
+
+APP_VERSION = _app_version()
 PROFILE_PREFIX = "hoi4-workshop-checker-"
 LAUNCH_TIMEOUT = 30      # seconds for the app window to load before using the default browser
 STARTUP_TIMEOUT = 300    # give up if no window ever connects
@@ -218,6 +232,12 @@ class Session:
         # workshop folders). Emptied by every Check, so a mod Steam updated is always read again.
         self.files_cache: Dict[str, core.ModFiles] = {}
         self.picture_folders: Dict[str, Path] = {}  # mod id -> workshop folder, from the latest check
+        self.updates_cache: Optional[Dict[str, Any]] = None
+        self.updates_lock = threading.Lock()  # one Steam request per check, not one per click
+        # Steam's answer, reused after Fix or Undo (same mods); asked again on every Check.
+        self.remote_cache: Optional[Tuple[Set[str], Dict[str, Dict[str, Any]]]] = None
+        self.latest_release: Optional[Dict[str, str]] = None
+        self.release_lock = threading.Lock()
 
         if workshop_dirs is None:
             found = core.discover(core.default_steam_roots())
@@ -290,6 +310,7 @@ class Session:
             "gameDir": game_dir,
             "remembered": remembered,
             "launcher": launcher,
+            "online": self._online(),
             "unreachable": [str(d) for d in self.unreachable],
         }
 
@@ -348,12 +369,24 @@ class Session:
         found = core.detect_game_version(libraries)
         return found[1] if found else None
 
+    def _online(self) -> Dict[str, Any]:
+        prefs = self._settings()
+        return {"modUpdates": bool(prefs.get("checkModUpdates")), "appUpdates": bool(prefs.get("checkAppUpdates")),
+                "version": APP_VERSION}
+
     def settings(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        for key, pref in (("modUpdates", "checkModUpdates"), ("appUpdates", "checkAppUpdates")):
+            if key in body:
+                self._save(**{pref: bool(body.get(key))})
+                if key == "modUpdates":
+                    self.updates_cache = None
+        if "keepGog" not in body and "gameDir" not in body:
+            return {"online": self._online()}
         if "keepGog" in body:
             self._save(keepGog=bool(body.get("keepGog")))
         game_dir = self._game_dir(body) or self._known_game_dir()
         with self.work_lock:
-            return {"launcher": self._launcher(game_dir)}
+            return {"launcher": self._launcher(game_dir), "online": self._online()}
 
     def _game_dir(self, body: Dict[str, Any]) -> Optional[Path]:
         """The game folder the user chose, if any (only used for the version check)."""
@@ -436,6 +469,7 @@ class Session:
         with self.work_lock:
             results = core.scan(dirs, mod_dir, emptied)
             self.files_cache = {}  # read every workshop folder afresh after a Check
+            self.remote_cache = None
             result = self._result(results, mod_dir, dirs, emptied, game_dir)
             found = Path(result["game"]["folder"]) if result["game"] else game_dir
             result["launcher"] = self._launcher(found)
@@ -482,21 +516,22 @@ class Session:
             cached = self.details_cache
             if cached is not None and cached["checkId"] == checked["id"]:
                 return cached
-            files: Dict[str, core.ModFiles] = {}
-            for wid, folder in checked["folders"].items():
-                if self.checked is not checked:
-                    raise ApiError(409, "stale", "Press Check mods again.")  # a newer check started
-                key = str(folder)
-                if key not in self.files_cache:
-                    self.files_cache[key] = core.mod_files(folder)
-                files[wid] = self.files_cache[key]
+            files = self._mod_files(checked)
+            steam_times = self._steam_times(checked)
             conflicts = core.find_conflicts(files, checked["names"])
+            if conflicts is None:  # too many to compare: don't keep millions of paths around until the next Check
+                for info in files.values():
+                    if info.game_files:
+                        info.game_files = set()
+                        info.too_many = True
             mods: Dict[str, Any] = {}
             for wid, info in files.items():
+                updated = steam_times.get(wid) or info.newest  # Steam's own record first
                 mods[wid] = {
                     "size": info.size,
                     "files": info.count,
-                    "newest": local_iso(info.newest),
+                    "updated": local_iso(updated),
+                    "updatedFrom": "steam" if steam_times.get(wid) else "files",
                     "thumb": picture_version(checked["folders"][wid]),
                     "error": info.error,
                     "conflicts": [{"id": c.other, "name": checked["names"].get(c.other, c.other), "files": c.files,
@@ -507,6 +542,37 @@ class Session:
             result = {"checkId": checked["id"], "mods": mods, "conflictsSkipped": conflicts is None}
             self.details_cache = result
             return result
+
+    def _mod_files(self, checked: Dict[str, Any]) -> Dict[str, core.ModFiles]:
+        """Size, files and times of each mod of a check (call with details_lock held)."""
+        cache = self.files_cache  # a Check replaces it; results read before that mustn't go in the new one
+        files: Dict[str, core.ModFiles] = {}
+        budget = core.MAX_CONFLICT_FILES  # game file paths kept for the whole library, not per mod
+        for wid, folder in sorted(checked["folders"].items()):
+            if self.checked is not checked:
+                raise ApiError(409, "stale", "Press Check mods again.")  # a newer check started
+            key = str(folder)
+            info = cache.get(key)
+            if info is None:
+                info = core.mod_files(folder, max_game_files=max(budget, 0))
+                if self.checked is checked:
+                    cache[key] = info
+            budget -= len(info.game_files)
+            files[wid] = info
+        if self.checked is not checked:
+            raise ApiError(409, "stale", "Press Check mods again.")
+        return files
+
+    @staticmethod
+    def _steam_times(checked: Dict[str, Any]) -> Dict[str, int]:
+        """When Steam installed each mod's current version, from Steam's own records (no internet)."""
+        times: Dict[str, int] = {}
+        for d in checked["dirs"]:
+            try:
+                times.update(core.read_workshop_acf(core.library_of(d)))
+            except IndexError:
+                pass
+        return times
 
     def thumbnail(self, wid: str) -> Optional[Tuple[bytes, str]]:
         """A mod's picture as (bytes, type), only for mods from the latest check."""
@@ -523,6 +589,75 @@ class Session:
         if kind is None or len(data) > core.THUMBNAIL_MAX_BYTES:
             return None
         return data, kind
+
+    # -- optional online checks -------------------------------------------------------
+
+    def updates(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Ask Steam's public Workshop service which mods have a newer version (opt-in)."""
+        if not self._settings().get("checkModUpdates"):
+            raise ApiError(409, "off", "Checking for mod updates is switched off.")
+        with self.updates_lock:
+            checked = self.checked
+            if checked is None or body.get("checkId") != checked["id"]:
+                raise ApiError(409, "stale", "Press Check mods again.")
+            cached = self.updates_cache
+            if cached is not None and cached["checkId"] == checked["id"]:
+                return cached
+            folders: Dict[str, Path] = checked["folders"]
+            steam_times = self._steam_times(checked)
+            ids = set(folders)
+            if self.remote_cache is not None and self.remote_cache[0] == ids:
+                remote = self.remote_cache[1]
+            else:
+                try:
+                    remote = core.fetch_workshop_details(sorted(ids))  # sends only the workshop ids
+                except core.OnlineError as exc:
+                    raise ApiError(502, "online", f"Couldn't check the Steam Workshop: {exc}. Try again later.")
+                if self.checked is checked:  # a Check started meanwhile wants a fresh answer
+                    self.remote_cache = (ids, remote)
+            missing = [wid for wid in folders if wid not in steam_times]
+            files: Dict[str, core.ModFiles] = {}
+            if missing:
+                with self.details_lock:
+                    files = self._mod_files(checked)
+            mods: Dict[str, Any] = {}
+            for wid in folders:
+                file_time = files[wid].newest if wid in files else None
+                state, local, source = core.update_state(remote.get(wid), steam_times.get(wid), file_time)
+                published = remote.get(wid, {}).get("time_updated")
+                mods[wid] = {"state": state, "source": source, "remote": local_iso(published), "local": local_iso(local)}
+            log(f"workshop update check: {sum(1 for m in mods.values() if m['state'] == 'update')} update(s)")
+            result = {"checkId": checked["id"], "mods": mods}
+            if self.checked is checked and self._settings().get("checkModUpdates"):
+                self.updates_cache = result
+            return result
+
+    def app_update(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Is a newer release of this checker out? (opt-in; asks GitHub once per run)"""
+        if not self._settings().get("checkAppUpdates"):
+            return {"update": None, "current": APP_VERSION}
+        with self.release_lock:  # asks GitHub at most once per run
+            if self.latest_release is None:
+                try:
+                    self.latest_release = core.fetch_latest_release()
+                except core.OnlineError as exc:
+                    log(f"app update check failed: {exc}")
+                    return {"update": None, "current": APP_VERSION, "error": str(exc)}
+            latest = self.latest_release
+        newer = core.is_newer_version(latest["version"], APP_VERSION)
+        return {"update": latest if newer else None, "current": APP_VERSION}
+
+    def open_url(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Open a Workshop page or this project's release page in the normal browser. Nothing else."""
+        kind = body.get("kind")
+        if kind == "workshop" and isinstance(body.get("id"), str) and core._DIGITS.fullmatch(body["id"]):
+            url = core.WORKSHOP_PAGE + body["id"]
+        elif kind == "release":
+            url = self.latest_release["url"] if self.latest_release else core.RELEASES_PAGE
+        else:
+            raise ApiError(400, "url", "Bad request")
+        webbrowser.open(url)
+        return {"ok": True}
 
     # -- history and undo -------------------------------------------------------------
 
@@ -907,6 +1042,9 @@ def make_handler(session: Session):
                 "/api/settings": session.settings,
                 "/api/history": session.history,
                 "/api/details": session.details,
+                "/api/updates": session.updates,
+                "/api/app-update": session.app_update,
+                "/api/open-url": session.open_url,
                 "/api/restore": session.restore,
             }
             handler = routes.get(url.path)

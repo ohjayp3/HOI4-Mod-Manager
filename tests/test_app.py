@@ -20,6 +20,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))  # tests/fake_api.py
 
 import hoi4_ugc as core  # noqa: E402
 
@@ -315,7 +316,7 @@ class ApiTests(ServerTestCase):
         a = self.add_mod("1", 'name="Alpha"\n')
         calls = []
         real = app.core.mod_files
-        with mock.patch.object(app.core, "mod_files", lambda folder: calls.append(folder) or real(folder)):
+        with mock.patch.object(app.core, "mod_files", lambda folder, **kw: calls.append(folder) or real(folder, **kw)):
             check = self.check()
             self.post("/api/details", {"checkId": check["checkId"]})
             self.post("/api/details", {"checkId": check["checkId"]})  # same check: the saved answer
@@ -329,6 +330,35 @@ class ApiTests(ServerTestCase):
             details = self.post("/api/details", {"checkId": check["checkId"]})[1]
             self.assertEqual(len(calls), 2)
             self.assertEqual(details["mods"]["1"]["files"], 2)
+
+    def test_a_check_during_details_does_not_keep_old_results(self):
+        self.add_mod("1", 'name="Alpha"\n')
+        check = self.check()
+        real = app.core.mod_files
+
+        def slow(folder, **kw):  # the user presses Check while this mod is being read
+            info = real(folder, **kw)
+            self.session.files_cache = {}
+            self.session.checked = dict(self.session.checked)
+            return info
+
+        with mock.patch.object(app.core, "mod_files", slow):
+            self.assertEqual(self.post("/api/details", {"checkId": check["checkId"]})[0], 409)
+        self.assertEqual(self.session.files_cache, {})
+
+    def test_conflict_file_limit_is_for_the_whole_library(self):
+        for wid in ("1", "2"):
+            folder = self.add_mod(wid, f'name="M{wid}"\n')
+            (folder / "common").mkdir()
+            for n in range(2):
+                (folder / "common" / f"{n}.txt").write_text("x")
+        check = self.check()
+        with mock.patch.object(app.core, "MAX_CONFLICT_FILES", 3):
+            details = self.post("/api/details", {"checkId": check["checkId"]})[1]
+        self.assertTrue(details["conflictsSkipped"])
+        self.assertEqual([(i.game_files, i.too_many) for i in self.session.files_cache.values()],
+                         [(set(), True), (set(), True)])  # nothing kept once they can't be compared
+        self.assertEqual(details["mods"]["2"]["files"], 3)  # sizes and counts are still there
 
     def test_a_bad_file_time_does_not_break_details(self):
         self.assertIsNone(app.local_iso(None))
@@ -687,3 +717,110 @@ class LifecycleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OnlineTests(ServerTestCase):
+    def fake(self, reply, env):
+        from fake_api import FakeApi
+        api = FakeApi(reply)
+        self.addCleanup(api.close)
+        patcher = mock.patch.dict(os.environ, {env: api.url})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return api
+
+    def test_off_by_default_and_nothing_is_asked(self):
+        state = self.post("/api/state")[1]
+        self.assertEqual((state["online"]["modUpdates"], state["online"]["appUpdates"]), (False, False))
+        check = self.check()
+        self.assertEqual(self.post("/api/updates", {"checkId": check["checkId"]})[0], 409)
+        self.assertEqual(self.post("/api/app-update")[1]["update"], None)
+
+    def test_switches_are_remembered(self):
+        status, res = self.post("/api/settings", {"modUpdates": True})
+        self.assertEqual((status, res["online"]["modUpdates"], res["online"]["appUpdates"]), (200, True, False))
+        self.assertEqual(self.post("/api/state")[1]["online"]["modUpdates"], True)
+        self.assertTrue(self.session._settings()["checkModUpdates"])
+        self.post("/api/settings", {"modUpdates": False, "appUpdates": True})
+        self.assertEqual(self.session._settings()["checkModUpdates"], False)
+        self.assertEqual(self.session._settings()["checkAppUpdates"], True)
+
+    def test_mod_updates(self):
+        from fake_api import steam_reply
+        now = int(time.time())
+        steam = self.fake(steam_reply({"1": (1, now + 3600), "2": (1, now - 86400 * 30), "3": (9, 0)}),
+                          "HOI4_CHECKER_STEAM_API")
+        for wid in ("1", "2", "3", "4"):
+            self.add_mod(wid, f'name="M{wid}"\n')
+        # Steam's own record says mod 2 is installed at its current version.
+        acf = self.workshop.parent.parent / "appworkshop_394360.acf"
+        acf.write_text('"AppWorkshop"\n{\n "WorkshopItemsInstalled"\n {\n  "2"\n  {\n   "timeupdated" "%d"\n  }\n }\n}\n'
+                       % (now - 86400 * 30))
+        self.post("/api/settings", {"modUpdates": True})
+        check = self.check()
+        status, res = self.post("/api/updates", {"checkId": check["checkId"]})
+        self.assertEqual(status, 200)
+        states = {wid: (m["state"], m["source"]) for wid, m in res["mods"].items()}
+        self.assertEqual(states, {"1": ("update", "files"), "2": ("current", "steam"), "3": ("gone", ""),
+                                  "4": ("gone", "")})
+        self.assertEqual(len(steam.requests), 1)
+        self.assertIn("publishedfileids", steam.requests[0][2])
+        self.assertNotIn(str(self.workshop), steam.requests[0][2])  # only numbers are sent
+        # Details use Steam's record for the date too.
+        details = self.post("/api/details", {"checkId": check["checkId"]})[1]
+        self.assertEqual(details["mods"]["2"]["updatedFrom"], "steam")
+        self.assertEqual(details["mods"]["1"]["updatedFrom"], "files")
+        # Asking again, or after a Fix, reuses Steam's answer; a new Check asks again.
+        self.post("/api/updates", {"checkId": check["checkId"]})
+        fixed = self.post("/api/apply", self.folders(checkId=check["checkId"]))[1]
+        self.assertEqual(self.post("/api/updates", {"checkId": fixed["checkId"]})[0], 200)
+        self.assertEqual(len(steam.requests), 1)
+        check = self.check()
+        self.post("/api/updates", {"checkId": check["checkId"]})
+        self.assertEqual(len(steam.requests), 2)
+        # Switched off: no more asking.
+        self.post("/api/settings", {"modUpdates": False})
+        self.assertEqual(self.post("/api/updates", {"checkId": check["checkId"]})[0], 409)
+
+    def test_steam_failure_is_a_clear_message(self):
+        self.fake(lambda path, body: (503, b"{}"), "HOI4_CHECKER_STEAM_API")
+        self.add_mod("1", 'name="M"\n')
+        self.post("/api/settings", {"modUpdates": True})
+        check = self.check()
+        status, res = self.post("/api/updates", {"checkId": check["checkId"]})
+        self.assertEqual(status, 502)
+        self.assertIn("Couldn't check the Steam Workshop", res["message"])
+
+    def test_app_update_notice(self):
+        github = self.fake(lambda path, body: (200, json.dumps(
+            {"tag_name": "v9.0", "html_url": app.core.RELEASES_PAGE + "/tag/v9.0"}).encode()), "HOI4_CHECKER_GITHUB_API")
+        self.post("/api/settings", {"appUpdates": True})
+        with mock.patch.object(app, "APP_VERSION", "1.1"):
+            res = self.post("/api/app-update")[1]
+            self.assertEqual(res, {"update": {"version": "v9.0", "url": app.core.RELEASES_PAGE + "/tag/v9.0"},
+                                   "current": "1.1"})
+            self.post("/api/app-update")
+            self.assertEqual(len(github.requests), 1)  # once per run
+        with mock.patch.object(app, "APP_VERSION", "9.0"):
+            self.assertIsNone(self.post("/api/app-update")[1]["update"])
+        with mock.patch.object(app, "APP_VERSION", "source"):
+            self.assertIsNone(self.post("/api/app-update")[1]["update"])
+
+    def test_app_version_of_test_builds_is_not_a_release(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for written, expected in (('{"version": "1.2"}', "1.2"), ('{"version": "0.0.0"}', "source"), ("junk", "source")):
+                (Path(tmp) / "app_version.json").write_text(written)
+                with mock.patch.object(app, "RESOURCES", Path(tmp)), mock.patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("HOI4_CHECKER_VERSION", None)
+                    self.assertEqual(app._app_version(), expected)
+
+    def test_open_url_only_opens_known_pages(self):
+        with mock.patch.object(app.webbrowser, "open") as opened:
+            self.assertEqual(self.post("/api/open-url", {"kind": "workshop", "id": "123"})[0], 200)
+            opened.assert_called_with(app.core.WORKSHOP_PAGE + "123")
+            self.assertEqual(self.post("/api/open-url", {"kind": "release"})[0], 200)
+            opened.assert_called_with(app.core.RELEASES_PAGE)
+            for bad in ({"kind": "workshop", "id": "1&x=evil"}, {"kind": "workshop", "id": 5},
+                        {"kind": "url", "url": "https://evil.example"}, {}):
+                self.assertEqual(self.post("/api/open-url", bad)[0], 400)
+            self.assertEqual(opened.call_count, 2)

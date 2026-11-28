@@ -53,10 +53,35 @@ function stopApp(proc) {
   }
 }
 
-function startServer(ws, md, base) {
+// Plays Steam's and GitHub's part for the optional online checks: mod 100 has a newer
+// version on the Workshop, and version 99.0 of the checker is out.
+function startFakeApis() {
+  const http = require("http");
+  const asked = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => {
+      asked.push({ url: req.url, body });
+      res.setHeader("Content-Type", "application/json");
+      if (req.url.startsWith("/github")) {
+        res.end(JSON.stringify({ tag_name: "v99.0", html_url: "https://github.com/ohjayp3/Hearts-of-Iron-Steam-Workshop-Checker/releases/tag/v99.0" }));
+        return;
+      }
+      const ids = [...new URLSearchParams(body).entries()].filter(([k]) => k.startsWith("publishedfileids")).map(([, v]) => v);
+      const now = Math.floor(Date.now() / 1000);
+      res.end(JSON.stringify({ response: { publishedfiledetails: ids.map((id) => ({
+        publishedfileid: id, result: 1, time_updated: id === "100" ? now + 3600 : 1000000 })) } }));
+    });
+  });
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ server, asked, base: `http://127.0.0.1:${server.address().port}` })));
+}
+
+function startServer(ws, md, base, env = {}) {
   const urlFile = path.join(base, "url.txt");
   const cmd = process.env.APP ? [process.env.APP] : [PYTHON, path.join(ROOT, "hoi4_ugc_app.pyw")];
-  const proc = spawn(cmd[0], [...cmd.slice(1), "--no-window", "--workshop-dir", ws, "--mod-dir", md, "--url-file", urlFile], { stdio: "ignore" });
+  const proc = spawn(cmd[0], [...cmd.slice(1), "--no-window", "--workshop-dir", ws, "--mod-dir", md, "--url-file", urlFile],
+    { stdio: "ignore", env: { ...process.env, ...env } });
   return new Promise((resolve, reject) => {
     let poll = null;
     proc.on("error", (e) => { clearInterval(poll); reject(e); });
@@ -71,7 +96,9 @@ function startServer(ws, md, base) {
 
 (async () => {
   const { base, ws, md, game } = makeData();
-  const { proc, url } = await startServer(ws, md, base);
+  const fakes = await startFakeApis();
+  const { proc, url } = await startServer(ws, md, base, {
+    HOI4_CHECKER_STEAM_API: `${fakes.base}/steam/`, HOI4_CHECKER_GITHUB_API: `${fakes.base}/github/`, HOI4_CHECKER_VERSION: "1.1" });
   const browser = await chromium.launch(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {});
   console.log(`Browser: ${browser.version()}${process.env.APP ? `, app: ${process.env.APP}` : ""}`);
   const page = await browser.newPage({ viewport: { width: 1180, height: 860 } });
@@ -288,6 +315,32 @@ function startServer(ws, md, base) {
     ok((await page.innerText("#details-note")).includes("too many files"), "skipped conflict check is explained");
     await page.unroute("**/api/details");
 
+    // Optional online checks: off until switched on; nothing is asked before that.
+    ok(fakes.asked.length === 0, "nothing goes online until a switch is turned on");
+    ok((await page.innerText("#local-label")).includes("Offline"), "says it's offline");
+    await page.click("#online summary");
+    await page.click('label:has(#mod-updates)');
+    await page.waitForSelector('.mod:has(.name:text-is("Alpha Mod")) .upd');
+    ok((await page.innerText("#local-label")).includes("online checks on"), "the offline label changes when online checks are on");
+    ok(fakes.asked.every((a) => !a.body.includes(base) && !a.url.includes(base)), "only workshop numbers are sent");
+    ok(await page.locator(".upd:not(.gone)").count() === 1, "only the mod with a newer version gets the update badge");
+    ok((await page.innerText("#update-filter")).includes("1 has an update"), "updates counted");
+    await page.click("#update-filter");
+    ok(await page.locator(".mod").count() === 1, "update filter shows only that mod");
+    await page.click('.mod:has(.name:text-is("Alpha Mod")) > button');
+    ok((await page.innerText('.mod:has(.name:text-is("Alpha Mod")) .more')).includes("newer version is on the Steam Workshop"), "update explained");
+    ok(await page.locator('.mod:has(.name:text-is("Alpha Mod")) .more button:text-is("Open on Steam Workshop")').count() === 1, "link to the Workshop page");
+    await page.click('.mod:has(.name:text-is("Alpha Mod")) > button');
+    await page.click('label:has(#app-updates)');
+    await page.waitForSelector("#app-update:not([hidden])");
+    ok((await page.innerText("#app-update")).includes("v99.0"), "new checker version announced");
+    await page.click('label:has(#mod-updates)');
+    await page.click('label:has(#app-updates)');
+    await page.waitForFunction(() => document.getElementById("local-label").textContent.includes("Offline"));
+    ok(await page.locator(".upd").count() === 0 && await page.isHidden("#update-filter") && await page.isHidden("#app-update"),
+      "switching off removes the online information");
+    ok(await page.locator(".mod").count() === await page.evaluate(() => state.check.mods.length), "and the full list is back");
+
     await page.setViewportSize({ width: 390, height: 800 });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
     ok(!overflow, "no sideways scrolling on a narrow window");
@@ -309,6 +362,7 @@ function startServer(ws, md, base) {
   } finally {
     await browser.close();
     stopApp(proc);
+    fakes.server.close();
     fs.rmSync(base, { recursive: true, force: true });
   }
   console.log(failures ? `\n${failures} check(s) failed` : "\nAll UI checks passed");

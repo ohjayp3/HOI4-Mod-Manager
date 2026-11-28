@@ -12,8 +12,10 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/fake_api.py
 
 import hoi4_ugc  # noqa: E402
+from fake_api import FakeApi, steam_reply  # noqa: E402
 
 
 def run_main(args):
@@ -1332,3 +1334,116 @@ class VersionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OnlineTests(unittest.TestCase):
+    def serve(self, reply, env):
+        fake = FakeApi(reply)
+        self.addCleanup(fake.close)
+        patcher = mock.patch.dict(os.environ, {env: fake.url})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return fake
+
+    def test_workshop_details_sends_only_ids_in_batches(self):
+        fake = self.serve(steam_reply({"1": (1, 1700000000), "2": (9, 0), "3": (1, 1600000000)}), "HOI4_CHECKER_STEAM_API")
+        with mock.patch.object(hoi4_ugc, "STEAM_BATCH", 2):
+            found = hoi4_ugc.fetch_workshop_details(["1", "2", "3", "../x", "1"])
+        self.assertEqual(found, {"1": {"result": 1, "time_updated": 1700000000, "title": "Mod 1"},
+                                 "2": {"result": 9, "time_updated": None, "title": "Mod 2"},
+                                 "3": {"result": 1, "time_updated": 1600000000, "title": "Mod 3"}})
+        self.assertEqual(len(fake.requests), 2)  # 2 + 1 ids
+        method, _, body, headers = fake.requests[0]
+        self.assertEqual(method, "POST")
+        self.assertEqual(body, "itemcount=2&publishedfileids%5B0%5D=1&publishedfileids%5B1%5D=2")
+        self.assertEqual(headers.get("User-Agent"), "HOI4WorkshopChecker")  # nothing personal
+
+    def test_workshop_details_ignores_items_not_asked_for(self):
+        def reply(path, body):
+            return 200, json.dumps({"response": {"publishedfiledetails": [
+                {"publishedfileid": "5", "result": 1, "time_updated": 5}, "junk",
+                {"publishedfileid": "1", "result": "1", "time_updated": "x"}]}}).encode()
+        self.serve(reply, "HOI4_CHECKER_STEAM_API")
+        self.assertEqual(hoi4_ugc.fetch_workshop_details(["1"]), {"1": {"result": 0, "time_updated": None, "title": None}})
+
+    def test_online_errors_are_plain(self):
+        replies = iter([(500, b"{}"), (200, b"not json"), (200, b'{"response": {}}'), (200, b"x" * 50)])
+        self.serve(lambda path, body: next(replies), "HOI4_CHECKER_STEAM_API")
+        for expected in ("error 500", "expected format", "expected format", "unexpectedly large"):
+            with mock.patch.object(hoi4_ugc, "ONLINE_MAX_BYTES", 20), self.assertRaises(hoi4_ugc.OnlineError) as cm:
+                hoi4_ugc.fetch_workshop_details(["1"])
+            self.assertIn(expected, str(cm.exception))
+
+    def test_cannot_connect(self):
+        with mock.patch.dict(os.environ, {"HOI4_CHECKER_STEAM_API": "http://127.0.0.1:9/"}), \
+                self.assertRaises(hoi4_ugc.OnlineError) as cm:
+            hoi4_ugc.fetch_workshop_details(["1"])
+        self.assertIn("couldn't connect", str(cm.exception))
+
+    def test_only_local_test_servers_can_replace_the_real_ones(self):
+        for value in ("https://evil.example/", "http://127.0.0.1.evil.example/", "file:///etc/passwd", ""):
+            with mock.patch.dict(os.environ, {"HOI4_CHECKER_STEAM_API": value}):
+                self.assertEqual(hoi4_ugc._test_url("HOI4_CHECKER_STEAM_API", "D"), "D")
+        with mock.patch.dict(os.environ, {"HOI4_CHECKER_STEAM_API": "http://localhost:1234/"}):
+            self.assertEqual(hoi4_ugc._test_url("HOI4_CHECKER_STEAM_API", "D"), "http://localhost:1234/")
+
+    def test_steam_record_of_installed_items(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp)
+            (lib / "steamapps" / "workshop").mkdir(parents=True)
+            self.assertEqual(hoi4_ugc.read_workshop_acf(lib), {})
+            (lib / "steamapps" / "workshop" / "appworkshop_394360.acf").write_text('''"AppWorkshop"
+{
+	"appid"		"394360"
+	"WorkshopItemsInstalled"
+	{
+		"111"
+		{
+			"size"		"10"
+			"timeupdated"		"1700000000"
+			"manifest"		"1"
+		}
+		"222"
+		{
+			"size"		"10"
+		}
+	}
+	"WorkshopItemDetails"
+	{
+		"333"
+		{
+			"timeupdated"		"1500000000"
+		}
+	}
+}
+''')
+            self.assertEqual(hoi4_ugc.read_workshop_acf(lib), {"111": 1700000000})
+
+    def test_update_state(self):
+        live = {"result": 1, "time_updated": 1000}
+        self.assertEqual(hoi4_ugc.update_state(None, None, None), ("unknown", None, ""))
+        self.assertEqual(hoi4_ugc.update_state({"result": 9, "time_updated": None}, 5, 5)[0], "gone")
+        self.assertEqual(hoi4_ugc.update_state(live, 900, None), ("update", 900.0, "steam"))
+        self.assertEqual(hoi4_ugc.update_state(live, 1000, 0)[0], "current")
+        self.assertEqual(hoi4_ugc.update_state(live, None, 950.0), ("current", 950.0, "files"))  # within a minute
+        self.assertEqual(hoi4_ugc.update_state(live, None, 900.0)[0], "update")
+        self.assertEqual(hoi4_ugc.update_state(live, None, None)[0], "unknown")
+        self.assertEqual(hoi4_ugc.update_state({"result": 1, "time_updated": None}, 5, 5)[0], "unknown")
+
+    def test_versions(self):
+        self.assertTrue(hoi4_ugc.is_newer_version("v1.2", "1.1.0"))
+        self.assertTrue(hoi4_ugc.is_newer_version("v1.10", "v1.9"))
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.1", "1.1.0"))
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.1", "v1.2"))
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.2", "source"))
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.2", "0.0.0"))
+
+    def test_latest_release_only_links_to_this_project(self):
+        answers = iter([{"tag_name": "v1.2", "html_url": hoi4_ugc.RELEASES_PAGE + "/tag/v1.2"},
+                        {"tag_name": "v1.3", "html_url": "https://evil.example/download"},
+                        {"tag_name": "nightly"}])
+        self.serve(lambda path, body: (200, json.dumps(next(answers)).encode()), "HOI4_CHECKER_GITHUB_API")
+        self.assertEqual(hoi4_ugc.fetch_latest_release(), {"version": "v1.2", "url": hoi4_ugc.RELEASES_PAGE + "/tag/v1.2"})
+        self.assertEqual(hoi4_ugc.fetch_latest_release()["url"], hoi4_ugc.RELEASES_PAGE)
+        with self.assertRaises(hoi4_ugc.OnlineError):
+            hoi4_ugc.fetch_latest_release()

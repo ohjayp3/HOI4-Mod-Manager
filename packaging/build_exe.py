@@ -9,6 +9,7 @@ people who download it don't need Python installed. Building on Linux or
 macOS works too (useful for testing) but makes a binary for that system.
 """
 
+import json
 import os
 import re
 import sys
@@ -30,6 +31,7 @@ def main() -> int:
         "--clean",
         "--icon", str(ROOT / "assets" / "icon.ico"),
         "--add-data", f"{ROOT / 'ui'}{os.pathsep}ui",
+        "--add-data", f"{write_app_version()}{os.pathsep}.",  # the app's own version, for update notices
         "--hidden-import", "tkinter",       # used by the folder picker
         "--hidden-import", "tkinter.filedialog",
         "--distpath", str(ROOT / "dist"),
@@ -42,6 +44,15 @@ def main() -> int:
     exe = ROOT / "dist" / (NAME + (".exe" if sys.platform.startswith("win") else ""))
     print(f"\nBuilt: {exe}")
     return 0
+
+
+def write_app_version() -> Path:
+    """app_version.json inside the .exe: the release version it was built for (from APP_VERSION)."""
+    version = os.environ.get("APP_VERSION", "").lstrip("vV") or "0.0.0"
+    path = ROOT / "build" / "app_version.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": version}), encoding="utf-8")
+    return path
 
 
 def write_version_file() -> Path:
