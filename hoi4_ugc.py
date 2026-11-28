@@ -7,6 +7,7 @@ and creates the matching ``ugc_<id>.mod`` descriptor files in the game's
 
 It can also report on (``--check``) or clean up (``--prune``) descriptor files
 that are missing, out of date, or point at mods that are no longer downloaded.
+Files are never deleted or overwritten without a backup copy being kept.
 
 Only the Python standard library is used.
 """
@@ -16,93 +17,194 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import shutil
 import sys
+import time
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 HOI4_APP_ID = "394360"
 UGC_PREFIX = "ugc_"
+BACKUP_DIR_NAME = "ugc_backups"
 
-# Keys the script owns: always removed from the workshop descriptor and
+# Exit codes (also used by "Run HOI4 Workshop Checker.bat").
+EXIT_OK = 0
+EXIT_ATTENTION = 1      # --check found work to do, or some mods had errors
+EXIT_USAGE = 2          # bad command-line options (argparse)
+EXIT_NO_WORKSHOP = 3    # no HOI4 workshop folder found
+EXIT_NO_MOD_DIR = 4     # the HOI4 mod folder does not exist (use --create-mod-dir)
+EXIT_FAILED = 5         # a file problem stopped the whole run
+
+# Keys the script owns: always dropped from the workshop descriptor and
 # rewritten with values that match the folder on disk.
 _OWNED_KEYS = ("path", "archive", "remote_file_id")
-# Keys compared when deciding whether an existing ugc file is out of date.
-_COMPARED_KEYS = ("name", "version", "supported_version", "remote_file_id", "path", "archive")
+_LOCATION_KEYS = ("path", "archive")
 
 _DIGITS = re.compile(r"[0-9]+")
-
-# Tokens of Paradox script that matter for top-level key handling:
-# quoted strings, comments, braces, and ``key = value`` pairs.
-_TOKEN = re.compile(
-    r'(?P<str>"[^"]*")'
-    r"|(?P<comment>#[^\n]*)"
-    r"|(?P<open>\{)"
-    r"|(?P<close>\})"
-    r'|(?<![\w.])(?P<key>[A-Za-z_][\w.]*)[ \t]*=[ \t]*(?P<value>"[^"]*"|[^\s{}"#=]+)?'
-)
 
 _VDF_NEW_PATH = re.compile(r'"path"\s+"((?:[^"\\]|\\.)*)"', re.IGNORECASE)
 _VDF_OLD_PATH = re.compile(r'^\s*"[0-9]+"[ \t]+"((?:[^"\\]|\\.)*)"[ \t]*$', re.MULTILINE)
 
 
 # --------------------------------------------------------------------------
-# Paradox script helpers
+# Paradox script parsing
 # --------------------------------------------------------------------------
 
-def _top_level_pairs(text: str):
-    """Yield ``(key, value, start, end)`` for every ``key=value`` at brace depth 0.
+_TOKEN = re.compile(
+    r"(?P<ws>\s+)"
+    r"|(?P<comment>\#[^\n]*)"
+    r'|(?P<str>"(?:[^"\\]|\\.)*")'
+    r"|(?P<open>\{)"
+    r"|(?P<close>\})"
+    r"|(?P<eq>=)"
+    r'|(?P<word>[^\s{}="\#]+)'
+)
 
-    ``value`` is unquoted; it is ``None`` when the value is a ``{ ... }`` block.
+
+@dataclass
+class _Tok:
+    kind: str
+    text: str
+    start: int
+    end: int
+    repaired: bool = False  # a string whose closing quote was missing
+
+
+@dataclass
+class Pair:
+    """One top-level ``key = value`` entry of a descriptor."""
+    key: str                 # as written
+    value: Optional[str]     # unescaped scalar value; None for a { } block
+    raw: str                 # the value exactly as written in the source
+    canon: str               # formatting-independent form, for comparisons
+
+
+def _unescape(quoted: str) -> str:
+    # Only \" is treated as an escape: Windows paths such as "C:\Users\..." or
+    # "\\server\share" must keep their backslashes.
+    return quoted[1:-1].replace('\\"', '"')
+
+
+def _canon_token(tok: _Tok) -> str:
+    return '"' + _unescape(tok.text) + '"' if tok.kind == "str" else tok.text
+
+
+# A quoted string that runs onto a line starting with "key=" almost certainly
+# lost its closing quote (e.g. name="Foo  or  picture="thumb\").
+_SWALLOWED_KEY = re.compile(r"\n[ \t]*[A-Za-z_][\w.]*[ \t]*=")
+
+
+def _tokenize(text: str) -> Tuple[List[_Tok], List[str]]:
+    """Return the significant tokens, plus problems found while lexing."""
+    tokens: List[_Tok] = []
+    problems: List[str] = []
+    pos = 0
+    while pos < len(text):
+        m = _TOKEN.match(text, pos)
+        kind = m.lastgroup if m else None
+        if m is None or (kind == "str" and _SWALLOWED_KEY.search(m.group())):
+            if text[pos] != '"':
+                snippet = text[pos:pos + 20].split("\n")[0]
+                problems.append(f"unreadable text starting at '{snippet}'")
+                break
+            # Unclosed quote: end the string at the end of its line and carry on.
+            eol = text.find("\n", pos)
+            eol = len(text) if eol == -1 else eol
+            value = text[pos + 1:eol].rstrip()
+            if value.endswith('"'):
+                value = value[:-1]
+            value = value.rstrip("\\").replace('"', "'")
+            problems.append(f"missing closing quote in \"{value[:30]}\"")
+            tokens.append(_Tok("str", f'"{value}"', pos, eol, repaired=True))
+            pos = eol
+            continue
+        if kind not in ("ws", "comment"):
+            tokens.append(_Tok(kind or "", m.group(), m.start(), m.end()))
+        pos = m.end()
+    return tokens, problems
+
+
+def parse_pairs(text: str) -> Tuple[List[Pair], List[str]]:
+    """Parse the top-level ``key=value`` pairs of a descriptor.
+
+    Returns the pairs that could be read and a list of problems for anything
+    that could not (unclosed blocks or quotes, stray words, ...).
     """
-    depth = 0
-    for m in _TOKEN.finditer(text):
-        if m.group("open"):
-            depth += 1
-        elif m.group("close"):
-            depth = max(0, depth - 1)
-        elif m.group("key") and depth == 0:
-            raw = m.group("value")
-            value = raw[1:-1] if raw and raw.startswith('"') else raw
-            yield m.group("key").lower(), value, m.start(), m.end()
+    toks, problems = _tokenize(text)
+    pairs: List[Pair] = []
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        is_key = t.kind in ("word", "str") and i + 1 < len(toks) and toks[i + 1].kind == "eq"
+        if not is_key:
+            problems.append(f"unexpected '{t.text[:30]}'")
+            i += 1
+            continue
+        key = _unescape(t.text) if t.kind == "str" else t.text
+        if i + 2 >= len(toks):
+            problems.append(f"'{key}=' has no value")
+            break
+        v = toks[i + 2]
+        if v.kind in ("word", "str"):
+            value = _unescape(v.text) if v.kind == "str" else v.text
+            pairs.append(Pair(key, value, v.text, value))
+            i += 3
+            continue
+        if v.kind == "open":
+            depth = 0
+            j = i + 2
+            while j < len(toks):
+                if toks[j].kind == "open":
+                    depth += 1
+                elif toks[j].kind == "close":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if j >= len(toks):
+                problems.append(f"the '{key}' block is never closed")
+                break
+            block = toks[i + 2:j + 1]
+            if any(x.repaired for x in block):
+                raw = " ".join(x.text for x in block)  # source text has a broken quote
+            else:
+                raw = text[v.start:toks[j].end]
+            canon = " ".join(_canon_token(x) for x in block)
+            pairs.append(Pair(key, None, raw, canon))
+            i = j + 1
+            continue
+        problems.append(f"unexpected '{v.text[:30]}' after '{key}='")
+        i += 3
+    return pairs, problems
 
 
 def parse_descriptor(text: str) -> Dict[str, str]:
-    """Top-level scalar keys of a descriptor (first occurrence wins)."""
+    """Top-level scalar keys of a descriptor, lower-cased (first occurrence wins)."""
     result: Dict[str, str] = {}
-    for key, value, _, _ in _top_level_pairs(text):
-        if value is not None and key not in result:
-            result[key] = value
+    for p in parse_pairs(text)[0]:
+        if p.value is not None and p.key.lower() not in result:
+            result[p.key.lower()] = p.value
     return result
 
 
-def strip_keys(text: str, keys: Iterable[str]) -> str:
-    """Remove top-level ``key=value`` pairs, dropping lines left empty."""
-    wanted = {k.lower() for k in keys}
-    marker = "\0"
-    pieces = []
-    last = 0
-    for key, value, start, end in _top_level_pairs(text):
-        if key in wanted and value is not None:
-            pieces.append(text[last:start])
-            pieces.append(marker)
-            last = end
-    pieces.append(text[last:])
-    out = "".join(pieces)
-    lines = [ln for ln in out.split("\n") if not (marker in ln and ln.replace(marker, "").strip() == "")]
-    return "\n".join(ln.replace(marker, "").rstrip() if marker in ln else ln for ln in lines)
-
-
 def decode(data: bytes) -> str:
-    """Decode descriptor bytes: UTF-8 (with or without BOM), falling back to cp1252."""
-    try:
-        text = data.decode("utf-8-sig")
-    except UnicodeDecodeError:
+    """Decode descriptor bytes: UTF-16 (with BOM), UTF-8 (with or without BOM), else cp1252."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = data.decode("utf-16", errors="replace")
+    elif len(data) >= 4 and data[1:2] == b"\x00" and data[3:4] == b"\x00" and data[0:1] != b"\x00":
+        text = data.decode("utf-16-le", errors="replace")  # UTF-16 LE without a BOM
+    elif len(data) >= 4 and data[0:1] == b"\x00" and data[2:3] == b"\x00" and data[1:2] != b"\x00":
+        text = data.decode("utf-16-be", errors="replace")  # UTF-16 BE without a BOM
+    else:
         try:
-            text = data.decode("cp1252")
+            text = data.decode("utf-8-sig")
         except UnicodeDecodeError:
-            text = data.decode("latin-1")
+            try:
+                text = data.decode("cp1252")
+            except UnicodeDecodeError:
+                text = data.decode("latin-1")
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
@@ -110,17 +212,49 @@ def read_text(path: Path) -> str:
     return decode(path.read_bytes())
 
 
+# --------------------------------------------------------------------------
+# Paths
+# --------------------------------------------------------------------------
+
 def absolute(path: Path) -> Path:
     """Expand ``~`` and make absolute without resolving symlinks or mapped drives."""
     return Path(os.path.abspath(os.path.expanduser(str(path))))
 
 
 def normalise_location(value: str, base: Path) -> str:
-    """Comparable form of a ``path=``/``archive=`` value."""
+    """Comparable form of a ``path=``/``archive=`` value (only for comparing, never for disk access)."""
     p = Path(value.replace("\\", "/"))
     if not p.is_absolute():
         p = base / p
     return os.path.normcase(os.path.normpath(str(p)))
+
+
+def location_on_disk(value: str, base: Path) -> Path:
+    """The path a ``path=``/``archive=`` value refers to, for checking it exists."""
+    p = Path(value)
+    return p if p.is_absolute() else base / p
+
+
+def _is_inside(norm_path: str, norm_dirs: Iterable[str]) -> bool:
+    return any(norm_path == d or norm_path.startswith(d.rstrip(os.sep) + os.sep) for d in norm_dirs)
+
+
+def _exists(path: Path) -> Optional[bool]:
+    """``path.exists()``, or None if it could not be checked (permissions, drive errors)."""
+    try:
+        return path.exists()
+    except OSError:
+        return None
+
+
+def describe_os_error(exc: BaseException) -> str:
+    msg = str(exc) if isinstance(exc, OSError) else f"{type(exc).__name__}: {exc}"
+    if isinstance(exc, PermissionError) and sys.platform.startswith("win"):
+        msg += (
+            "\n    Windows blocked this. If 'Controlled folder access' (ransomware protection) is on in"
+            "\n    Windows Security, allow python.exe through it, or check the file is not read-only."
+        )
+    return msg
 
 
 # --------------------------------------------------------------------------
@@ -140,11 +274,36 @@ def _windows_registry_steam_path() -> Optional[Path]:
         try:
             with winreg.OpenKey(hive, subkey) as key:
                 value, _ = winreg.QueryValueEx(key, name)
-                if value:
-                    return Path(value)
         except OSError:
             continue
+        if value:
+            # SteamPath is usually all lower-case; restore the real spelling.
+            return real_case(Path(value))
     return None
+
+
+def real_case(path: Path) -> Path:
+    """The on-disk spelling of each part of ``path``.
+
+    Unlike ``resolve()`` this never follows junctions or symlinks and never
+    turns a mapped drive into a network path. Parts that can't be listed are
+    kept as given.
+    """
+    parts = path.parts
+    if not parts:
+        return path
+    current = Path(parts[0])
+    for part in parts[1:]:
+        try:
+            names = os.listdir(str(current))
+        except OSError:
+            names = []
+        if part not in names:
+            matches = [n for n in names if n.lower() == part.lower()]
+            if len(matches) == 1:
+                part = matches[0]
+        current = current / part
+    return current
 
 
 def default_steam_roots() -> List[Path]:
@@ -188,8 +347,16 @@ def parse_library_folders(vdf_text: str) -> List[Path]:
     return paths
 
 
-def find_workshop_dirs(steam_roots: Iterable[Path]) -> List[Path]:
-    """Return every existing ``workshop/content/394360`` folder across libraries."""
+@dataclass
+class Discovery:
+    workshop_dirs: List[Path] = field(default_factory=list)
+    unreachable_libraries: List[Path] = field(default_factory=list)
+    # Reachable libraries whose HOI4 workshop folder is gone (every mod there unsubscribed).
+    emptied_workshop_dirs: List[Path] = field(default_factory=list)
+
+
+def discover(steam_roots: Iterable[Path]) -> Discovery:
+    """Find every HOI4 workshop folder, and note Steam libraries that can't be reached."""
     libraries: List[Path] = []
     for root in steam_roots:
         try:
@@ -202,20 +369,33 @@ def find_workshop_dirs(steam_roots: Iterable[Path]) -> List[Path]:
         except OSError:
             continue
 
-    found: List[Path] = []
+    result = Discovery()
     seen = set()
     for lib in libraries:
-        candidate = lib / "steamapps" / "workshop" / "content" / HOI4_APP_ID
         try:
+            if not lib.is_dir():
+                if lib not in result.unreachable_libraries:
+                    result.unreachable_libraries.append(lib)
+                continue
+            candidate = lib / "steamapps" / "workshop" / "content" / HOI4_APP_ID
             if not candidate.is_dir():
+                if (lib / "steamapps").is_dir() and candidate not in result.emptied_workshop_dirs:
+                    result.emptied_workshop_dirs.append(candidate)
                 continue
             key = os.path.normcase(str(candidate.resolve()))
         except OSError:
+            if lib not in result.unreachable_libraries:
+                result.unreachable_libraries.append(lib)
             continue
         if key not in seen:
             seen.add(key)
-            found.append(candidate)
-    return found
+            result.workshop_dirs.append(candidate)
+    return result
+
+
+def find_workshop_dirs(steam_roots: Iterable[Path]) -> List[Path]:
+    """Return every existing ``workshop/content/394360`` folder across libraries."""
+    return discover(steam_roots).workshop_dirs
 
 
 def _windows_documents_dir() -> Optional[Path]:
@@ -240,16 +420,26 @@ def _windows_documents_dir() -> Optional[Path]:
 def default_mod_dir() -> Path:
     """The HOI4 user ``mod`` folder for the current platform."""
     home = Path.home()
+    tail = Path("Paradox Interactive") / "Hearts of Iron IV" / "mod"
     if sys.platform.startswith("linux"):
-        return home / ".local" / "share" / "Paradox Interactive" / "Hearts of Iron IV" / "mod"
+        candidates = [
+            home / ".local" / "share" / tail,
+            # Flatpak and Snap Steam keep the game's user data inside their sandbox.
+            home / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / tail,
+            home / "snap" / "steam" / "common" / ".local" / "share" / tail,
+        ]
+        for c in candidates:
+            if c.parent.is_dir():
+                return c
+        return candidates[0]
     docs = home / "Documents"
     if sys.platform.startswith("win"):
         docs = _windows_documents_dir() or docs
-    return docs / "Paradox Interactive" / "Hearts of Iron IV" / "mod"
+    return docs / tail
 
 
 # --------------------------------------------------------------------------
-# Descriptor generation
+# Descriptor generation and comparison
 # --------------------------------------------------------------------------
 
 def _descriptor_from_zip(zip_path: Path) -> Optional[str]:
@@ -258,16 +448,17 @@ def _descriptor_from_zip(zip_path: Path) -> Optional[str]:
             for info in zf.infolist():
                 if info.filename.replace("\\", "/").rsplit("/", 1)[-1].lower() == "descriptor.mod":
                     return decode(zf.read(info))
-    except (zipfile.BadZipFile, OSError, KeyError):
+    except Exception:  # encrypted entries, unsupported compression, corrupt data, ...
         pass
     return None
 
 
-def build_ugc_descriptor(mod_folder: Path, workshop_id: str) -> Optional[str]:
+def build_descriptor(mod_folder: Path, workshop_id: str) -> Optional[Tuple[str, List[str]]]:
     """Build the contents of ``ugc_<id>.mod`` for one downloaded workshop mod.
 
-    Returns ``None`` if the folder has neither a ``descriptor.mod`` nor a zip.
-    Raises ``OSError`` if the folder cannot be read.
+    Returns ``(text, problems)``, or ``None`` if the folder has neither a
+    ``descriptor.mod`` nor a zip. ``problems`` lists parts of a malformed
+    descriptor that had to be left out. Raises ``OSError`` if the folder can't be read.
     """
     mod_folder = absolute(mod_folder)
     descriptor = mod_folder / "descriptor.mod"
@@ -280,38 +471,56 @@ def build_ugc_descriptor(mod_folder: Path, workshop_id: str) -> Optional[str]:
         if not zips:
             return None
         # Older workshop uploads ship as a zip; use the descriptor inside it if any.
-        body = None
+        body = ""
         chosen = zips[0]
         for z in zips:
-            body = _descriptor_from_zip(z)
-            if body is not None:
-                chosen = z
+            inner = _descriptor_from_zip(z)
+            if inner is not None:
+                body, chosen = inner, z
                 break
-        if body is None:
-            body = f'name="{workshop_id}"\n'
         location_line = f'archive="{chosen.as_posix()}"'
 
-    body = strip_keys(body, _OWNED_KEYS).strip()
-    lines = [body] if body else []
+    pairs, problems = parse_pairs(body)
+    def keep(p: Pair) -> bool:
+        key = p.key.lower()
+        if key in _OWNED_KEYS:
+            return False
+        return key != "name" or bool(p.value and p.value.strip())  # drop blank/block names
+
+    kept = [p for p in pairs if keep(p)]
+    lines = [f"{p.key}={p.raw}" for p in kept]
+    if not any(p.key.lower() == "name" for p in kept):
+        lines.insert(0, f'name="{workshop_id}"')
     lines += [f'remote_file_id="{workshop_id}"', location_line]
-    return "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n", problems
+
+
+def build_ugc_descriptor(mod_folder: Path, workshop_id: str) -> Optional[str]:
+    built = build_descriptor(mod_folder, workshop_id)
+    return built[0] if built else None
 
 
 def mod_name(descriptor_text: str, fallback: str) -> str:
     return parse_descriptor(descriptor_text).get("name") or fallback
 
 
+def _signature(text: str, base: Path):
+    pairs, _ = parse_pairs(text)
+    entries = []
+    locations: Dict[str, str] = {}
+    for p in pairs:
+        key = p.key.lower()
+        if key in _LOCATION_KEYS:
+            if p.value is not None and key not in locations:
+                locations[key] = normalise_location(p.value, base)
+        else:
+            entries.append((key, p.canon))
+    return sorted(entries), locations
+
+
 def descriptors_match(existing: str, expected: str, base: Path) -> bool:
-    """Compare the keys the launcher relies on, ignoring formatting differences."""
-    a, b = parse_descriptor(existing), parse_descriptor(expected)
-    for key in _COMPARED_KEYS:
-        va, vb = a.get(key), b.get(key)
-        if key in ("path", "archive"):
-            va = normalise_location(va, base) if va else None
-            vb = normalise_location(vb, base) if vb else None
-        if va != vb:
-            return False
-    return True
+    """True if two descriptors say the same thing, ignoring key order, formatting and comments."""
+    return _signature(existing, base) == _signature(expected, base)
 
 
 # --------------------------------------------------------------------------
@@ -326,42 +535,59 @@ class ModStatus:
     ugc_path: Path
     expected: Optional[str] = None
     detail: str = ""
+    problems: List[str] = field(default_factory=list)
+    old_location: Optional[str] = None
 
 
-def _orphan_status(ugc: Path, wid: str, game_dir: Path) -> ModStatus:
+def _orphan_status(ugc: Path, wid: str, game_dir: Path, scanned: List[str]) -> ModStatus:
     """Classify a ugc file whose id was not found in the scanned workshop folders.
 
-    It is only an orphan (safe to prune) if it names a mod location and that
-    location no longer exists. Anything else is kept.
+    It is only an orphan (safe to prune) if it points inside one of the
+    workshop folders that was actually scanned and that location is gone.
+    Anything else (another library, a disconnected drive, a local mod) is kept.
     """
     try:
         text = read_text(ugc)
     except OSError as exc:
-        return ModStatus(wid, wid, "error", ugc, detail=f"cannot read: {exc}")
+        return ModStatus(wid, wid, "error", ugc, detail=f"cannot read: {describe_os_error(exc)}")
     info = parse_descriptor(text)
     name = info.get("name") or wid
     location = info.get("path") or info.get("archive")
     if not location:
         return ModStatus(wid, name, "kept", ugc, detail="no path= or archive= line")
-    target = Path(normalise_location(location, game_dir))
-    if target.exists():
+    if not _is_inside(normalise_location(location, game_dir), scanned):
+        return ModStatus(wid, name, "kept", ugc,
+                         detail=f"not in a scanned workshop folder: {location}")
+    exists = _exists(location_on_disk(location, game_dir))
+    if exists is None:
+        return ModStatus(wid, name, "kept", ugc, detail=f"could not check {location}")
+    if exists:
         return ModStatus(wid, name, "kept", ugc, detail=f"mod still exists at {location}")
     return ModStatus(wid, name, "orphan", ugc, detail=f"{location} no longer exists")
 
 
-def scan(workshop_dirs: Iterable[Path], mod_dir: Path) -> List[ModStatus]:
+def scan(workshop_dirs: Iterable[Path], mod_dir: Path,
+         emptied_dirs: Iterable[Path] = ()) -> List[ModStatus]:
+    """Check every downloaded mod and every ugc file.
+
+    ``emptied_dirs`` are workshop folders of reachable libraries that no longer
+    exist; ugc files pointing into them may also be reported as ORPHAN.
+    """
     mod_dir = absolute(mod_dir)
     game_dir = mod_dir.parent  # relative ugc paths are relative to the game's user folder
     results: List[ModStatus] = []
     downloaded = set()
+    scanned: List[str] = []
 
     for wdir in workshop_dirs:
         wdir = absolute(wdir)
         try:
             folders = sorted(p for p in wdir.iterdir() if _DIGITS.fullmatch(p.name) and p.is_dir())
         except OSError as exc:
-            results.append(ModStatus("-", str(wdir), "error", wdir, detail=f"cannot list folder: {exc}"))
+            results.append(ModStatus("-", str(wdir), "error", wdir,
+                                     detail=f"cannot list folder: {describe_os_error(exc)}"))
             continue
+        scanned.append(os.path.normcase(os.path.normpath(str(wdir))))
         for folder in folders:
             wid = folder.name
             if wid in downloaded:
@@ -369,23 +595,34 @@ def scan(workshop_dirs: Iterable[Path], mod_dir: Path) -> List[ModStatus]:
             downloaded.add(wid)
             ugc_path = mod_dir / f"{UGC_PREFIX}{wid}.mod"
             try:
-                expected = build_ugc_descriptor(folder, wid)
-                if expected is None:
+                built = build_descriptor(folder, wid)
+                if built is None:
                     results.append(ModStatus(wid, wid, "broken", ugc_path))
                     continue
+                expected, problems = built
                 name = mod_name(expected, wid)
+                old_location = None
                 if not ugc_path.exists():
                     status = "missing"
                 elif not ugc_path.is_file():
                     results.append(ModStatus(wid, name, "error", ugc_path, detail="ugc path is not a file"))
                     continue
-                elif not descriptors_match(read_text(ugc_path), expected, game_dir):
-                    status = "outdated"
                 else:
-                    status = "ok"
-                results.append(ModStatus(wid, name, status, ugc_path, expected))
-            except OSError as exc:
-                results.append(ModStatus(wid, wid, "error", ugc_path, detail=str(exc)))
+                    existing = read_text(ugc_path)
+                    if descriptors_match(existing, expected, game_dir):
+                        status = "ok"
+                    else:
+                        status = "outdated"
+                        info = parse_descriptor(existing)
+                        old_location = info.get("path") or info.get("archive")
+                results.append(ModStatus(wid, name, status, ugc_path, expected,
+                                         problems=problems, old_location=old_location))
+            except Exception as exc:  # one odd mod must never stop the whole run
+                results.append(ModStatus(wid, wid, "error", ugc_path, detail=describe_os_error(exc)))
+
+    for d in emptied_dirs:
+        if _exists(absolute(d)) is False:
+            scanned.append(os.path.normcase(os.path.normpath(str(absolute(d)))))
 
     if mod_dir.is_dir():
         try:
@@ -394,54 +631,155 @@ def scan(workshop_dirs: Iterable[Path], mod_dir: Path) -> List[ModStatus]:
             candidates = []
         for ugc in candidates:
             wid = ugc.stem[len(UGC_PREFIX):]
-            if _DIGITS.fullmatch(wid) and wid not in downloaded and ugc.is_file():
-                results.append(_orphan_status(ugc, wid, game_dir))
+            try:
+                is_file = ugc.is_file()
+            except OSError:
+                is_file = False
+            if _DIGITS.fullmatch(wid) and wid not in downloaded and is_file:
+                results.append(_orphan_status(ugc, wid, game_dir, scanned))
     return results
+
+
+class Backup:
+    """Keeps a copy of every ugc file before it is overwritten or removed."""
+
+    def __init__(self, mod_dir: Path, dry_run: bool):
+        self.root = mod_dir / BACKUP_DIR_NAME
+        self.stamp = time.strftime("%Y%m%d-%H%M%S")
+        self.dir: Optional[Path] = None
+        self.dry_run = dry_run
+        self.used = False
+
+    def _folder(self) -> Path:
+        """This run's own backup folder; never shared with another run."""
+        if self.dir is None:
+            self.root.mkdir(parents=True, exist_ok=True)
+            n = 1
+            while True:
+                candidate = self.root / (self.stamp if n == 1 else f"{self.stamp}-{n}")
+                try:
+                    candidate.mkdir()
+                    break
+                except FileExistsError:
+                    n += 1
+            self.dir = candidate
+        return self.dir
+
+    def _target(self, path: Path) -> Path:
+        folder = self._folder()
+        self.used = True
+        # ".bak" so the launcher never mistakes a backup for a real mod descriptor.
+        target = folder / (path.name + ".bak")
+        n = 2
+        while target.exists():  # never overwrite an existing backup
+            target = folder / f"{path.name}.{n}.bak"
+            n += 1
+        return target
+
+    def copy(self, path: Path) -> None:
+        if not self.dry_run:
+            shutil.copy2(str(path), str(self._target(path)))
+
+    def move(self, path: Path) -> None:
+        if not self.dry_run:
+            shutil.move(str(path), str(self._target(path)))
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    """Write via a temporary file so a crash never leaves a half-written ugc file."""
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+        os.replace(str(tmp), str(path))
+    except BaseException:  # also Ctrl+C: never leave a .tmp file behind
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def apply(results: Iterable[ModStatus], mod_dir: Path, prune: bool, dry_run: bool) -> int:
     """Write/remove files. Returns the number of failures."""
+    mod_dir = absolute(mod_dir)
+    backup = Backup(mod_dir, dry_run)
     failures = 0
     if not dry_run:
-        absolute(mod_dir).mkdir(parents=True, exist_ok=True)
+        try:
+            mod_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            print(f"  FAILED  could not create {mod_dir}: {describe_os_error(exc)}", file=sys.stderr)
+            return 1
     for r in results:
         try:
             if r.status in ("missing", "outdated") and r.expected is not None:
                 action = "create" if r.status == "missing" else "update"
                 print(f"  {action:7} {r.ugc_path.name}  ({r.name})")
+                if r.status == "outdated":
+                    new_location = (parse_descriptor(r.expected).get("path")
+                                    or parse_descriptor(r.expected).get("archive"))
+                    if r.old_location and r.old_location != new_location:
+                        print(f"          location: {r.old_location}")
+                        print(f"                 -> {new_location}")
+                    backup.copy(r.ugc_path)
                 if not dry_run:
-                    with open(r.ugc_path, "w", encoding="utf-8", newline="\n") as fh:
-                        fh.write(r.expected)
+                    _write_atomic(r.ugc_path, r.expected)
             elif r.status == "orphan" and prune:
                 print(f"  remove  {r.ugc_path.name}  ({r.name})")
-                if not dry_run:
-                    r.ugc_path.unlink()
+                backup.move(r.ugc_path)
         except OSError as exc:
             failures += 1
-            print(f"  FAILED  {r.ugc_path.name}: {exc}", file=sys.stderr)
+            print(f"  FAILED  {r.ugc_path.name}: {describe_os_error(exc)}", file=sys.stderr)
+    if backup.used:
+        print(f"\nPrevious versions of changed or removed files were saved in:\n  {backup.dir}")
     return failures
 
 
-def print_report(results: List[ModStatus]) -> None:
-    labels = {
-        "ok": "OK",
-        "missing": "MISSING  (no ugc file yet)",
-        "outdated": "OUTDATED (ugc file differs from workshop descriptor)",
-        "orphan": "ORPHAN   (ugc file points at a mod folder that no longer exists; --prune removes it)",
-        "kept": "KEPT     (ugc file for a mod outside the scanned workshop folders; left alone)",
-        "broken": "BROKEN   (workshop folder has no descriptor.mod or zip)",
-        "error": "ERROR    (could not be read or checked)",
-    }
-    for key in ("error", "missing", "outdated", "orphan", "kept", "broken", "ok"):
+_LABELS = {
+    "ok": "OK",
+    "missing": "MISSING  (no ugc file yet)",
+    "outdated": "OUTDATED (ugc file differs from the workshop mod)",
+    "orphan": "ORPHAN   (mod folder is gone, e.g. unsubscribed; --prune / option P removes these)",
+    "kept": "KEPT     (not a mod in the scanned workshop folders; always left alone)",
+    "broken": "BROKEN   (workshop folder has no descriptor.mod or zip; still downloading?)",
+    "error": "ERROR    (could not be read or checked)",
+}
+
+
+def summary_line(results: List[ModStatus]) -> str:
+    counts = {k: sum(1 for r in results if r.status == k) for k in _LABELS}
+    parts = [f"{counts['ok']} OK"]
+    words = {"missing": "missing", "outdated": "outdated", "orphan": "orphaned (removed by P / --prune)",
+             "kept": "kept", "broken": "broken", "error": "errors"}
+    parts += [f"{counts[k]} {w}" for k, w in words.items() if counts[k]]
+    return "Summary: " + ", ".join(parts)
+
+
+def print_report(results: List[ModStatus], verbose: bool = False, brief: bool = False) -> None:
+    """Full report, or with ``brief`` only errors, notes and the summary."""
+    ok = [r for r in results if r.status == "ok"]
+    if ok and not brief:
+        print(f"\nOK: {len(ok)}" + ("" if verbose else "  (use --verbose to list them)"))
+        if verbose:
+            for r in ok:
+                print(f"  {r.workshop_id:>12}  {r.name}")
+    for key in (("error",) if brief else ("broken", "kept", "error", "missing", "outdated", "orphan")):
         group = [r for r in results if r.status == key]
         if not group:
             continue
-        print(f"\n{labels[key]}: {len(group)}")
+        print(f"\n{_LABELS[key]}: {len(group)}")
         for r in group:
             line = f"  {r.workshop_id:>12}  {r.name}"
             if r.detail and key in ("error", "orphan", "kept"):
                 line += f"  - {r.detail}"
             print(line)
+    noted = [r for r in results if r.problems]
+    if noted:
+        print(f"\nNOTE: {len(noted)} mod(s) have a malformed descriptor.mod; unreadable parts were left out:")
+        for r in noted:
+            print(f"  {r.workshop_id:>12}  {r.name}: {'; '.join(r.problems[:3])}")
+    print("\n" + summary_line(results))
 
 
 # --------------------------------------------------------------------------
@@ -457,8 +795,7 @@ def _safe_console_output() -> None:
             pass
 
 
-def main(argv: Optional[List[str]] = None) -> int:
-    _safe_console_output()
+def _parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Create ugc_<id>.mod files for Hearts of Iron IV workshop mods you have downloaded."
     )
@@ -470,47 +807,95 @@ def main(argv: Optional[List[str]] = None) -> int:
                         help="HOI4 user mod folder (default: Documents/Paradox Interactive/Hearts of Iron IV/mod).")
     parser.add_argument("--check", action="store_true", help="Only report status; do not write anything.")
     parser.add_argument("--prune", action="store_true",
-                        help="Delete ugc files whose mod folder no longer exists.")
+                        help="Remove ugc files whose mod folder in a scanned workshop folder is gone "
+                             "(a backup copy is kept).")
     parser.add_argument("--dry-run", action="store_true", help="Show what would change without writing.")
+    parser.add_argument("--create-mod-dir", action="store_true",
+                        help="Create the HOI4 mod folder if it does not exist yet.")
+    parser.add_argument("--verbose", action="store_true", help="Also list every mod that is OK.")
+    parser.add_argument("--brief", action="store_true",
+                        help="Print only errors, notes and the summary, not the full report.")
     args = parser.parse_args(argv)
+    if args.check and (args.prune or args.dry_run or args.create_mod_dir):
+        parser.error("--check only reports, so it cannot be combined with --prune, --dry-run or --create-mod-dir")
+    return args
 
+
+def _run(args: argparse.Namespace) -> int:
+    unreachable: List[Path] = []
+    emptied: List[Path] = []
     if args.workshop_dir:
         workshop_dirs = [absolute(d) for d in args.workshop_dir]
     else:
         roots = [absolute(d) for d in args.steam_dir] if args.steam_dir else default_steam_roots()
-        workshop_dirs = find_workshop_dirs(roots)
-    missing_dirs = [d for d in workshop_dirs if not d.is_dir()]
-    for d in missing_dirs:
-        print(f"Warning: workshop folder not found: {d}", file=sys.stderr)
+        found = discover(roots)
+        workshop_dirs, unreachable = found.workshop_dirs, found.unreachable_libraries
+        emptied = found.emptied_workshop_dirs
+    for d in workshop_dirs:
+        if not d.is_dir():
+            print(f"Warning: workshop folder not found: {d}", file=sys.stderr)
     workshop_dirs = [d for d in workshop_dirs if d.is_dir()]
     if not workshop_dirs:
         print(f"Could not find a HOI4 workshop folder (steamapps/workshop/content/{HOI4_APP_ID}).\n"
               "Pass it with --workshop-dir.", file=sys.stderr)
-        return 2
+        return EXIT_NO_WORKSHOP
 
     mod_dir = absolute(args.mod_dir) if args.mod_dir else default_mod_dir()
     print("Workshop folder(s):")
     for d in workshop_dirs:
         print(f"  {d}")
+    for lib in unreachable:
+        print(f"Warning: Steam library not reachable (drive disconnected?): {lib}\n"
+              "  ugc files for mods there are left alone.")
     print(f"Mod folder:\n  {mod_dir}")
-    if not mod_dir.is_dir():
-        print("  (does not exist yet)")
+    if mod_dir.exists() and not mod_dir.is_dir():
+        print("That mod folder path is a file, not a folder. Pass the right one with --mod-dir.",
+              file=sys.stderr)
+        return EXIT_FAILED
+    mod_dir_exists = mod_dir.is_dir()
+    if not mod_dir_exists:
+        print("  This folder does not exist yet. Usually that means the HOI4 launcher has never been\n"
+              "  started, or this is the wrong folder (use --mod-dir to choose another).")
 
-    results = scan(workshop_dirs, mod_dir)
-    print_report(results)
+    results = scan(workshop_dirs, mod_dir, emptied)
+    print_report(results, verbose=args.verbose, brief=args.brief)
     had_errors = any(r.status == "error" for r in results)
 
     if args.check:
+        if not mod_dir_exists:
+            return EXIT_NO_MOD_DIR
         needs_work = any(r.status in ("missing", "outdated") for r in results)
-        return 1 if (needs_work or had_errors) else 0
+        return EXIT_ATTENTION if (needs_work or had_errors) else EXIT_OK
 
     pending = [r for r in results if r.status in ("missing", "outdated") or (args.prune and r.status == "orphan")]
     if not pending:
         print("\nNothing to do - all downloaded mods have up-to-date ugc files.")
-        return 1 if had_errors else 0
+        return EXIT_ATTENTION if had_errors else EXIT_OK
+    if not mod_dir_exists and not args.create_mod_dir and not args.dry_run:
+        print("\nNot creating the mod folder. Start the HOI4 launcher once, or run again with "
+              "--create-mod-dir.", file=sys.stderr)
+        return EXIT_NO_MOD_DIR
     print("\nDry run - would:" if args.dry_run else "\nApplying:")
     failures = apply(results, mod_dir, prune=args.prune, dry_run=args.dry_run)
-    return 1 if (failures or had_errors) else 0
+    if failures:
+        print(f"\n{failures} file(s) could not be changed - see the messages above.", file=sys.stderr)
+    return EXIT_ATTENTION if (failures or had_errors) else EXIT_OK
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    _safe_console_output()
+    args = _parse_args(argv)
+    try:
+        return _run(args)
+    except OSError as exc:
+        print(f"\nStopped: a file or folder could not be read or written.\n  {describe_os_error(exc)}",
+              file=sys.stderr)
+        return EXIT_FAILED
+    except Exception as exc:  # never let a crash look like an ordinary exit code
+        print(f"\nStopped unexpectedly because of an internal error:\n  {describe_os_error(exc)}\n"
+              "  No further files were changed. Please report this with the messages above.",
+              file=sys.stderr)
+        return EXIT_FAILED
 
 
 if __name__ == "__main__":

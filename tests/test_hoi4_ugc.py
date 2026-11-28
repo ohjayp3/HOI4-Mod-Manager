@@ -3,9 +3,11 @@ import io
 import os
 import sys
 import tempfile
+import types
 import unittest
 import zipfile
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -15,8 +17,16 @@ import hoi4_ugc  # noqa: E402
 def run_main(args):
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        code = hoi4_ugc.main(args)
+        try:
+            code = hoi4_ugc.main(args)
+        except SystemExit as exc:  # argparse errors
+            code = exc.code
     return code, out.getvalue() + err.getvalue()
+
+
+def quiet(func, *args, **kwargs):
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        return func(*args, **kwargs)
 
 
 class Base(unittest.TestCase):
@@ -26,6 +36,7 @@ class Base(unittest.TestCase):
         self.workshop = self.root / "steamapps" / "workshop" / "content" / "394360"
         self.mod_dir = self.root / "game" / "mod"
         self.workshop.mkdir(parents=True)
+        self.mod_dir.mkdir(parents=True)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -37,56 +48,212 @@ class Base(unittest.TestCase):
         (folder / "descriptor.mod").write_bytes(data)
         return folder
 
+    def write_ugc(self, wid, text):
+        path = self.mod_dir / f"ugc_{wid}.mod"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def scan(self):
+        return {r.workshop_id: r for r in hoi4_ugc.scan([self.workshop], self.mod_dir)}
+
     def statuses(self):
-        return {r.workshop_id: r.status for r in hoi4_ugc.scan([self.workshop], self.mod_dir)}
+        return {wid: r.status for wid, r in self.scan().items()}
 
     def args(self, *extra):
         return ["--workshop-dir", str(self.workshop), "--mod-dir", str(self.mod_dir), *extra]
 
+    def backups(self):
+        return sorted(p.name for p in (self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME).rglob("*.bak"))
+
+
+# --------------------------------------------------------------------------
+# Parsing
+# --------------------------------------------------------------------------
+
+class ParserTests(unittest.TestCase):
+    def pairs(self, text):
+        pairs, problems = hoi4_ugc.parse_pairs(text)
+        return [(p.key, p.value) for p in pairs], problems
+
+    def test_basic_and_blocks(self):
+        pairs, problems = self.pairs('name="A"\ntags={\n\t"x"\n}\nversion=1\n')
+        self.assertEqual(pairs, [("name", "A"), ("tags", None), ("version", "1")])
+        self.assertEqual(problems, [])
+
+    def test_escaped_quotes(self):
+        pairs, problems = self.pairs('name="Mod \\"Ed\\" X"\npath="old"\n')
+        self.assertEqual(pairs, [("name", 'Mod "Ed" X'), ("path", "old")])
+        self.assertEqual(problems, [])
+
+    def test_backslashes_in_paths_are_kept(self):
+        pairs, _ = self.pairs('path="C:\\Users\\me\\mod"\n')
+        self.assertEqual(pairs, [("path", "C:\\Users\\me\\mod")])
+
+    def test_value_on_next_line(self):
+        self.assertEqual(self.pairs('path =\n  "old"\nname="N"')[0], [("path", "old"), ("name", "N")])
+
+    def test_equals_and_hash_inside_strings(self):
+        pairs, problems = self.pairs('name = "a = b # c"\n# comment with " and {\nversion="1"')
+        self.assertEqual(pairs, [("name", "a = b # c"), ("version", "1")])
+        self.assertEqual(problems, [])
+
+    def test_multiline_string(self):
+        self.assertEqual(self.pairs('name="line1\nline2"\n')[0], [("name", "line1\nline2")])
+
+    def test_unclosed_block_is_reported(self):
+        pairs, problems = self.pairs('name="N"\ntags={ "a"\npath="old"\n')
+        self.assertEqual(pairs, [("name", "N")])
+        self.assertTrue(any("never closed" in p for p in problems))
+
+    def test_unquoted_value_with_space_is_reported(self):
+        pairs, problems = self.pairs("name=N\npath=mod/My Mod\n")
+        self.assertEqual(pairs, [("name", "N"), ("path", "mod/My")])
+        self.assertTrue(problems)
+
+    def test_unclosed_quote_is_reported_and_repaired(self):
+        pairs, problems = self.pairs('name="N"\nversion="1\n')
+        self.assertEqual(pairs, [("name", "N"), ("version", "1")])
+        self.assertTrue(any("closing quote" in p for p in problems))
+
+    def test_unclosed_quote_does_not_swallow_next_lines(self):
+        pairs, problems = self.pairs('name="Foo\npath="x"\nversion="1"\n')
+        self.assertEqual(pairs, [("name", "Foo"), ("path", "x"), ("version", "1")])
+        self.assertTrue(problems)
+
+    def test_value_ending_in_backslash(self):
+        # picture="thumb\"  - the backslash eats the closing quote
+        pairs, problems = self.pairs('picture="thumb\\"\nversion="1"\nsupported_version="1.14.*"\n')
+        self.assertEqual([k for k, _ in pairs], ["picture", "version", "supported_version"])
+        self.assertEqual(pairs[0][1], "thumb")
+
+    def test_legit_multiline_string_is_not_treated_as_broken(self):
+        pairs, problems = self.pairs('name="A"\ndescription="first line\nsecond line"\n')
+        self.assertEqual(pairs[1], ("description", "first line\nsecond line"))
+        self.assertEqual(problems, [])
+
+    def test_utf16_with_and_without_bom(self):
+        text = 'name="Notepad Mod"\n'
+        self.assertEqual(hoi4_ugc.decode(text.encode("utf-16")), text)
+        self.assertEqual(hoi4_ugc.decode(text.encode("utf-16-le")), text)
+        self.assertEqual(hoi4_ugc.decode(text.encode("utf-16-be")), text)
+
+    def test_cp1252_and_utf8_bom(self):
+        self.assertEqual(hoi4_ugc.decode("Ö".encode("cp1252")), "Ö")
+        self.assertEqual(hoi4_ugc.decode(b"\xef\xbb\xbfa\r\nb"), "a\nb")
+
+
+# --------------------------------------------------------------------------
+# Descriptor generation
+# --------------------------------------------------------------------------
 
 class DescriptorTests(Base):
+    def build(self, wid, desc):
+        return hoi4_ugc.build_ugc_descriptor(self.add_mod(wid, desc), wid)
+
+    def location_values(self, text):
+        return [p.value for p in hoi4_ugc.parse_pairs(text)[0] if p.key.lower() in ("path", "archive")]
+
     def test_descriptor_gets_path_and_remote_id(self):
-        folder = self.add_mod("111", 'version="1.0"\nname="Test Mod"\npath="old/path"\n')
-        text = hoi4_ugc.build_ugc_descriptor(folder, "111")
+        text = self.build("111", 'version="1.0"\nname="Test Mod"\npath="old/path"\n')
         self.assertIn('name="Test Mod"', text)
         self.assertIn('remote_file_id="111"', text)
-        self.assertIn(f'path="{folder.as_posix()}"', text)
-        self.assertNotIn("old/path", text)
+        self.assertEqual(self.location_values(text), [(self.workshop / "111").as_posix()])
 
     def test_wrong_remote_id_is_replaced(self):
-        folder = self.add_mod("222", 'name="X"\nremote_file_id="999999"\n')
-        text = hoi4_ugc.build_ugc_descriptor(folder, "222")
+        text = self.build("222", 'name="X"\nremote_file_id="999999"\n')
+        self.assertEqual(hoi4_ugc.parse_descriptor(text)["remote_file_id"], "222")
         self.assertEqual(text.count("remote_file_id"), 1)
-        self.assertIn('remote_file_id="222"', text)
 
     def test_replace_path_and_block_contents_are_kept(self):
         desc = 'name="X"\n\treplace_path = "history/states"\npath_x="a"\ntags={\n\tpath="inside"\n\t"Gameplay"\n}\n'
-        text = hoi4_ugc.build_ugc_descriptor(self.add_mod("1", desc), "1")
-        self.assertIn('replace_path = "history/states"', text)
+        text = self.build("1", desc)
+        self.assertIn('replace_path="history/states"', text)
         self.assertIn('path_x="a"', text)
         self.assertIn('path="inside"', text)
-        self.assertEqual(text.count("\npath="), 1)
+        self.assertEqual(len(self.location_values(text)), 1)
 
     def test_single_line_descriptor(self):
-        text = hoi4_ugc.build_ugc_descriptor(self.add_mod("1", 'name="X" path="old" version="1"'), "1")
-        self.assertIn('name="X"', text)
-        self.assertIn('version="1"', text)
+        text = self.build("1", 'name="X" path="old" version="1"')
+        self.assertEqual(hoi4_ugc.parse_descriptor(text)["version"], "1")
         self.assertNotIn('"old"', text)
-        text = hoi4_ugc.build_ugc_descriptor(self.add_mod("2", 'path="old" name="Y"\n'), "2")
-        self.assertIn('name="Y"', text)
+        text = self.build("2", 'path="old" name="Y"\n')
+        self.assertEqual(hoi4_ugc.parse_descriptor(text)["name"], "Y")
         self.assertNotIn('"old"', text)
 
+    def test_escaped_quote_does_not_leave_stale_path(self):
+        text = self.build("1", 'name="Mod \\"Ed"\npath="old/place"\nversion="1"\n')
+        self.assertEqual(self.location_values(text), [(self.workshop / "1").as_posix()])
+        self.assertEqual(hoi4_ugc.parse_descriptor(text)["name"], 'Mod "Ed')
+
+    def test_malformed_descriptors_give_exactly_one_path(self):
+        cases = {
+            "1": 'name="N"\ntags={ "a"\npath="old"\n',      # unclosed block
+            "2": 'name="N"\npath =\n"old"\n',                # value on next line
+            "3": 'name="N"\npath=mod/My Mod\n',              # unquoted value with a space
+            "4": 'name="N"\nversion="1\npath="old"\n',       # unclosed quote
+        }
+        for wid, desc in cases.items():
+            with self.subTest(wid=wid):
+                text = self.build(wid, desc)
+                self.assertEqual(self.location_values(text), [(self.workshop / wid).as_posix()])
+                self.assertEqual(hoi4_ugc.parse_pairs(text)[1], [], text)
+
+    def test_malformed_descriptor_is_noted_in_report(self):
+        self.add_mod("1", 'name="N"\ntags={ "a"\n')
+        r = self.scan()["1"]
+        self.assertTrue(r.problems)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            hoi4_ugc.print_report([r])
+        self.assertIn("malformed", out.getvalue())
+
+    def test_utf16_descriptor(self):
+        text = self.build("1", 'name="Notepad Mod"\npath="old/x"\n'.encode("utf-16"))
+        self.assertEqual(hoi4_ugc.parse_descriptor(text)["name"], "Notepad Mod")
+        self.assertEqual(len(self.location_values(text)), 1)
+
     def test_crlf_and_bom_descriptor(self):
-        folder = self.add_mod("1", b'\xef\xbb\xbfname="D"\r\npath="x"\r\ntags={\r\n\t"a"\r\n}\r\n')
-        text = hoi4_ugc.build_ugc_descriptor(folder, "1")
+        text = self.build("1", b'\xef\xbb\xbfname="D"\r\npath="x"\r\ntags={\r\n\t"a"\r\n}\r\n')
         self.assertNotIn("\r", text)
         self.assertNotIn("\ufeff", text)
         self.assertTrue(text.startswith('name="D"'))
 
     def test_cp1252_descriptor_is_decoded_correctly(self):
-        folder = self.add_mod("1", 'name="Kaiserreich – Österreich"\n'.encode("cp1252"))
-        text = hoi4_ugc.build_ugc_descriptor(folder, "1")
+        text = self.build("1", 'name="Kaiserreich – Österreich"\n'.encode("cp1252"))
         self.assertIn("Kaiserreich – Österreich", text)
+
+    def test_swallowed_lines_produce_one_clean_path(self):
+        text = self.build("1", 'name="Foo\npath="x"\nversion="1"\n')
+        self.assertEqual(self.location_values(text), [(self.workshop / "1").as_posix()])
+        self.assertEqual([ln for ln in text.splitlines() if ln.lstrip().startswith("path")],
+                         [f'path="{(self.workshop / "1").as_posix()}"'])
+        self.assertEqual(hoi4_ugc.parse_descriptor(text)["version"], "1")
+        self.assertNotIn("\n", hoi4_ugc.parse_descriptor(text)["name"])
+
+    def test_blank_name_is_replaced_once(self):
+        for desc in ('name=""\nversion="1"\n', 'name="  "\n', 'name={ "x" }\n'):
+            with self.subTest(desc=desc):
+                wid = str(abs(hash(desc)) % 100000)
+                text = self.build(wid, desc)
+                self.assertEqual(text.count("name="), 1, text)
+                self.assertEqual(hoi4_ugc.parse_descriptor(text)["name"], wid)
+
+    def test_unreadable_zip_entries_do_not_crash(self):
+        import zlib
+        for i, exc in enumerate((RuntimeError("encrypted"), NotImplementedError("deflate64"),
+                                 zlib.error("corrupt"))):
+            with self.subTest(exc=type(exc).__name__):
+                folder = self.workshop / str(500 + i)
+                folder.mkdir()
+                with zipfile.ZipFile(folder / "mod.zip", "w") as zf:
+                    zf.writestr("descriptor.mod", 'name="Z"\n')
+                with mock.patch.object(zipfile.ZipFile, "read", side_effect=exc):
+                    text = hoi4_ugc.build_ugc_descriptor(folder, str(500 + i))
+                self.assertIn(f'name="{500 + i}"', text)
+                self.assertIn("archive=", text)
+
+    def test_missing_name_gets_id(self):
+        self.assertEqual(hoi4_ugc.parse_descriptor(self.build("7", 'version="1"\n'))["name"], "7")
 
     def test_zip_only_mod_reads_inner_descriptor(self):
         folder = self.workshop / "333"
@@ -118,27 +285,47 @@ class DescriptorTests(Base):
         text = (self.mod_dir / "ugc_1.mod").read_text(encoding="utf-8")
         self.assertIn(f'path="{(self.workshop / "1").as_posix()}"', text)
 
-    def test_windows_paths_use_forward_slashes(self):
-        self.assertEqual(PureWindowsPath(r"D:\SteamLibrary\steamapps").as_posix(), "D:/SteamLibrary/steamapps")
 
+# --------------------------------------------------------------------------
+# Status detection
+# --------------------------------------------------------------------------
 
 class StatusTests(Base):
     def test_sync_creates_then_reports_ok(self):
         self.add_mod("444", 'name="Alpha"\n')
-        self.assertEqual(run_main(self.args("--check"))[0], 1)
-        self.assertEqual(run_main(self.args())[0], 0)
+        self.assertEqual(run_main(self.args("--check"))[0], hoi4_ugc.EXIT_ATTENTION)
+        self.assertEqual(run_main(self.args())[0], hoi4_ugc.EXIT_OK)
         self.assertEqual(self.statuses(), {"444": "ok"})
-        self.assertEqual(run_main(self.args("--check"))[0], 0)
+        self.assertEqual(run_main(self.args("--check"))[0], hoi4_ugc.EXIT_OK)
 
     def test_outdated_detected(self):
         self.add_mod("555", 'name="Beta"\n')
-        self.mod_dir.mkdir(parents=True)
-        (self.mod_dir / "ugc_555.mod").write_text('name="Beta"\npath="wrong"\n', encoding="utf-8")
+        self.write_ugc("555", 'name="Beta"\npath="wrong"\n')
         self.assertEqual(self.statuses()["555"], "outdated")
 
+    def test_mod_update_changing_other_keys_is_outdated(self):
+        folder = self.add_mod("1", 'name="A"\nversion="1"\n')
+        self.write_ugc("1", hoi4_ugc.build_ugc_descriptor(folder, "1"))
+        self.assertEqual(self.statuses()["1"], "ok")
+        updates = [
+            'name="A"\nversion="1"\nreplace_path="history/states"\n',
+            'name="A"\nversion="1"\ndependencies={ "Other" }\n',
+            'name="A"\nversion="1"\ntags={ "Graphics" }\n',
+            'name="A"\nversion="1"\npicture="thumb.png"\n',
+        ]
+        for desc in updates:
+            with self.subTest(desc=desc):
+                (folder / "descriptor.mod").write_text(desc, encoding="utf-8")
+                self.assertEqual(self.statuses()["1"], "outdated")
+
+    def test_extra_replace_path_is_outdated(self):
+        folder = self.add_mod("1", 'name="A"\nreplace_path="x"\n')
+        self.write_ugc("1", hoi4_ugc.build_ugc_descriptor(folder, "1"))
+        (folder / "descriptor.mod").write_text('name="A"\nreplace_path="x"\nreplace_path="y"\n', encoding="utf-8")
+        self.assertEqual(self.statuses()["1"], "outdated")
+
     def test_formatting_differences_are_not_outdated(self):
-        folder = self.add_mod("1", 'name="A"\nversion="2"\ntags={\n\t"x"\n}\n')
-        self.mod_dir.mkdir(parents=True)
+        folder = self.add_mod("1", 'name="A"\nversion="2"\ntags={\n\t"x"\n}\n# comment\n')
         launcher_style = (
             f'version="2"\r\ntags={{ "x" }}\r\nname="A"\r\nremote_file_id="1"\r\npath="{folder.as_posix()}/"\r\n'
         )
@@ -147,17 +334,14 @@ class StatusTests(Base):
 
     def test_good_utf8_ugc_not_overwritten_by_cp1252_descriptor(self):
         folder = self.add_mod("2", 'name="Kaiserreich – Österreich"\n'.encode("cp1252"))
-        self.mod_dir.mkdir(parents=True)
-        good = f'name="Kaiserreich – Österreich"\nremote_file_id="2"\npath="{folder.as_posix()}"\n'
-        (self.mod_dir / "ugc_2.mod").write_text(good, encoding="utf-8")
+        self.write_ugc("2", f'name="Kaiserreich – Österreich"\nremote_file_id="2"\npath="{folder.as_posix()}"\n')
         self.assertEqual(self.statuses()["2"], "ok")
 
     def test_directory_named_like_ugc_file_does_not_crash(self):
         self.add_mod("1", 'name="A"\n')
-        (self.mod_dir / "ugc_5.mod").mkdir(parents=True)
+        (self.mod_dir / "ugc_5.mod").mkdir()
         (self.mod_dir / "ugc_1.mod").mkdir()
-        statuses = self.statuses()
-        self.assertEqual(statuses, {"1": "error"})
+        self.assertEqual(self.statuses(), {"1": "error"})
 
     def test_non_ascii_digits_ignored(self):
         (self.workshop / "١٢٣").mkdir()
@@ -165,55 +349,295 @@ class StatusTests(Base):
         self.assertEqual(self.statuses(), {})
 
     def test_unreadable_descriptor_is_reported_not_crash(self):
-        if hasattr(os, "geteuid") and os.geteuid() == 0:
-            self.skipTest("permissions are not enforced for root")
-        folder = self.add_mod("6", 'name="A"\n')
-        os.chmod(folder / "descriptor.mod", 0)
-        try:
-            self.assertEqual(self.statuses()["6"], "error")
-        finally:
-            os.chmod(folder / "descriptor.mod", 0o644)
+        self.add_mod("6", 'name="A"\n')
+        real = hoi4_ugc.read_text
 
+        def fake(path):
+            if path.name == "descriptor.mod":
+                raise PermissionError(13, "Permission denied", str(path))
+            return real(path)
+
+        with mock.patch.object(hoi4_ugc, "read_text", fake):
+            r = self.scan()["6"]
+        self.assertEqual(r.status, "error")
+        self.assertIn("Permission denied", r.detail)
+
+    def test_unexpected_error_in_one_mod_is_reported_for_that_mod(self):
+        self.add_mod("1", 'name="A"\n')
+        self.add_mod("2", 'name="B"\n')
+        real = hoi4_ugc.build_descriptor
+
+        def fake(folder, wid):
+            if wid == "1":
+                raise ValueError("something odd")
+            return real(folder, wid)
+
+        with mock.patch.object(hoi4_ugc, "build_descriptor", fake):
+            statuses = self.scan()
+        self.assertEqual(statuses["1"].status, "error")
+        self.assertIn("ValueError", statuses["1"].detail)
+        self.assertEqual(statuses["2"].status, "missing")
+
+    def test_summary_line(self):
+        self.add_mod("1", 'name="A"\n')
+        self.write_ugc("9", f'name="Gone"\npath="{(self.workshop / "9").as_posix()}"\n')
+        line = hoi4_ugc.summary_line(list(self.scan().values()))
+        self.assertEqual(line, "Summary: 0 OK, 1 missing, 1 orphaned (removed by P / --prune)")
+
+
+# --------------------------------------------------------------------------
+# Prune safety and backups
+# --------------------------------------------------------------------------
 
 class PruneTests(Base):
-    def test_prunes_only_when_target_is_gone(self):
+    def test_prunes_only_gone_mods_in_scanned_folders(self):
         self.add_mod("1", 'name="Here"\n')
         other_lib = self.root / "lib2" / "steamapps" / "workshop" / "content" / "394360"
         other = self.add_mod("3", 'name="Other library"\n', base=other_lib)
-        local = self.root / "game" / "mod" / "my_local_mod"
-        local.mkdir(parents=True)
-        (self.mod_dir / "ugc_3.mod").write_text(hoi4_ugc.build_ugc_descriptor(other, "3"), encoding="utf-8")
-        (self.mod_dir / "ugc_7.mod").write_text('name="Local"\npath="mod/my_local_mod"\n', encoding="utf-8")
-        (self.mod_dir / "ugc_8.mod").write_text('name="No path"\n', encoding="utf-8")
-        (self.mod_dir / "ugc_9.mod").write_text(
-            f'name="Gone"\npath="{(self.workshop / "9").as_posix()}"\n', encoding="utf-8")
+        (self.root / "game" / "mod" / "my_local_mod").mkdir()
+        self.write_ugc("3", hoi4_ugc.build_ugc_descriptor(other, "3"))
+        self.write_ugc("7", 'name="Local"\npath="mod/my_local_mod"\n')
+        self.write_ugc("8", 'name="No path"\n')
+        self.write_ugc("9", f'name="Gone"\npath="{(self.workshop / "9").as_posix()}"\n')
+        self.write_ugc("10", f'name="Gone zip"\narchive="{(self.workshop / "10" / "a.zip").as_posix()}"\n')
 
         statuses = self.statuses()
         self.assertEqual(statuses["3"], "kept")
         self.assertEqual(statuses["7"], "kept")
         self.assertEqual(statuses["8"], "kept")
         self.assertEqual(statuses["9"], "orphan")
+        self.assertEqual(statuses["10"], "orphan")
 
         self.assertEqual(run_main(self.args("--prune"))[0], 0)
-        self.assertTrue((self.mod_dir / "ugc_3.mod").exists())
-        self.assertTrue((self.mod_dir / "ugc_7.mod").exists())
-        self.assertTrue((self.mod_dir / "ugc_8.mod").exists())
+        for wid in ("3", "7", "8"):
+            self.assertTrue((self.mod_dir / f"ugc_{wid}.mod").exists(), wid)
         self.assertFalse((self.mod_dir / "ugc_9.mod").exists())
+        self.assertFalse((self.mod_dir / "ugc_10.mod").exists())
+        self.assertEqual(self.backups(), ["ugc_10.mod.bak", "ugc_9.mod.bak"])
+
+    def test_unplugged_library_is_never_pruned(self):
+        steam = self.root / "Steam"
+        (steam / "steamapps").mkdir(parents=True)
+        local_ws = steam / "steamapps" / "workshop" / "content" / "394360"
+        self.add_mod("1", 'name="On C"\n', base=local_ws)
+        usb = self.root / "USBDRIVE"  # listed in Steam's library list but not plugged in
+        vdf = f'"libraryfolders"\n{{\n "0" {{ "path" "{steam.as_posix()}" }}\n "1" {{ "path" "{usb.as_posix()}" }}\n}}\n'
+        (steam / "steamapps" / "libraryfolders.vdf").write_text(vdf, encoding="utf-8")
+        usb_mod = usb / "steamapps" / "workshop" / "content" / "394360" / "2"
+        self.write_ugc("2", f'name="On USB"\nremote_file_id="2"\npath="{usb_mod.as_posix()}"\n')
+
+        code, output = run_main(["--steam-dir", str(steam), "--mod-dir", str(self.mod_dir), "--prune"])
+        self.assertEqual(code, 0)
+        self.assertTrue((self.mod_dir / "ugc_2.mod").exists())
+        self.assertIn("Steam library not reachable", output)
+        self.assertIn(str(usb), output)
+
+    def test_emptied_library_orphans_can_be_pruned(self):
+        steam = self.root / "Steam"
+        (steam / "steamapps").mkdir(parents=True)
+        local_ws = steam / "steamapps" / "workshop" / "content" / "394360"
+        self.add_mod("1", 'name="On C"\n', base=local_ws)
+        lib2 = self.root / "Lib2"
+        (lib2 / "steamapps").mkdir(parents=True)  # connected, but its HOI4 workshop folder is gone
+        vdf = f'"libraryfolders"\n{{\n "0" {{ "path" "{steam.as_posix()}" }}\n "1" {{ "path" "{lib2.as_posix()}" }}\n}}\n'
+        (steam / "steamapps" / "libraryfolders.vdf").write_text(vdf, encoding="utf-8")
+        gone = lib2 / "steamapps" / "workshop" / "content" / "394360" / "2"
+        self.write_ugc("2", f'name="Gone"\npath="{gone.as_posix()}"\n')
+        code, output = run_main(["--steam-dir", str(steam), "--mod-dir", str(self.mod_dir), "--prune"])
+        self.assertEqual(code, 0)
+        self.assertFalse((self.mod_dir / "ugc_2.mod").exists())
+        self.assertNotIn("not reachable", output)
+
+    def test_backups_from_runs_in_the_same_second_are_all_kept(self):
+        folder = self.add_mod("1", 'name="v1"\n')
+        self.write_ugc("1", 'name="ORIGINAL"\npath="x"\n')
+        with mock.patch.object(hoi4_ugc.time, "strftime", return_value="20260101-000000"):
+            run_main(self.args())
+            (folder / "descriptor.mod").write_text('name="v2"\n', encoding="utf-8")
+            run_main(self.args())
+        contents = [p.read_text(encoding="utf-8")
+                    for p in (self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME).rglob("*.bak")]
+        self.assertEqual(len(contents), 2)
+        self.assertTrue(any("ORIGINAL" in c for c in contents))
+        self.assertTrue(any('name="v1"' in c for c in contents))
+
+    def test_backup_never_overwrites_within_a_folder(self):
+        src = self.write_ugc("1", "first")
+        b = hoi4_ugc.Backup(self.mod_dir, dry_run=False)
+        b.copy(src)
+        src.write_text("second", encoding="utf-8")
+        b.copy(src)
+        names = sorted(p.name for p in b.dir.iterdir())
+        self.assertEqual(names, ["ugc_1.mod.2.bak", "ugc_1.mod.bak"])
+
+    def test_interrupted_write_leaves_no_tmp_file(self):
+        target = self.mod_dir / "ugc_1.mod"
+        with mock.patch.object(hoi4_ugc.os, "replace", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                hoi4_ugc._write_atomic(target, "x")
+        self.assertEqual(list(self.mod_dir.iterdir()), [])
+
+    def test_other_files_in_mod_folder_are_never_touched(self):
+        self.add_mod("1", 'name="A"\n')
+        for name in ("ugc_abc.mod", "my_mod.mod", "ugc_12.txt", "ugc_.mod"):
+            (self.mod_dir / name).write_text('path="/nonexistent"\n', encoding="utf-8")
+        run_main(self.args("--prune"))
+        for name in ("ugc_abc.mod", "my_mod.mod", "ugc_12.txt", "ugc_.mod"):
+            self.assertTrue((self.mod_dir / name).exists(), name)
+
+    def test_exists_error_keeps_file(self):
+        self.add_mod("1", 'name="A"\n')
+        gone = self.workshop / "9"
+        self.write_ugc("9", f'name="Gone"\npath="{gone.as_posix()}"\n')
+        real_exists = Path.exists
+
+        def fake_exists(self_path):
+            if self_path == gone:
+                raise PermissionError(13, "Permission denied")
+            return real_exists(self_path)
+
+        with mock.patch.object(Path, "exists", fake_exists):
+            r = self.scan()["9"]
+        self.assertEqual(r.status, "kept")
+        self.assertIn("could not check", r.detail)
 
     def test_dry_run_writes_and_deletes_nothing(self):
         self.add_mod("1", 'name="A"\n')
-        self.mod_dir.mkdir(parents=True)
-        orphan = self.mod_dir / "ugc_9.mod"
-        orphan.write_text('name="Gone"\npath="/nonexistent/folder/9"\n', encoding="utf-8")
+        orphan = self.write_ugc("9", f'name="Gone"\npath="{(self.workshop / "9").as_posix()}"\n')
         code, output = run_main(self.args("--prune", "--dry-run"))
         self.assertEqual(code, 0)
         self.assertIn("create  ugc_1.mod", output)
         self.assertIn("remove  ugc_9.mod", output)
         self.assertFalse((self.mod_dir / "ugc_1.mod").exists())
         self.assertTrue(orphan.exists())
+        self.assertFalse((self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME).exists())
 
+    def test_update_keeps_backup_and_shows_location_change(self):
+        self.add_mod("1", 'name="A"\n')
+        self.write_ugc("1", 'name="A"\nremote_file_id="1"\npath="D:/dev/my_copy"\n')
+        code, output = run_main(self.args())
+        self.assertEqual(code, 0)
+        self.assertIn("D:/dev/my_copy", output)
+        self.assertEqual(self.backups(), ["ugc_1.mod.bak"])
+        backup = next((self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME).rglob("*.bak"))
+        self.assertIn("D:/dev/my_copy", backup.read_text(encoding="utf-8"))
+        self.assertEqual(self.statuses()["1"], "ok")
+
+    def test_failed_write_keeps_old_file_intact(self):
+        self.add_mod("1", 'name="A"\n')
+        original = 'name="A"\npath="old"\n'
+        ugc = self.write_ugc("1", original)
+
+        def broken_replace(src, dst):
+            raise OSError(28, "No space left on device")
+
+        with mock.patch.object(hoi4_ugc.os, "replace", broken_replace):
+            code, output = run_main(self.args())
+        self.assertEqual(code, hoi4_ugc.EXIT_ATTENTION)
+        self.assertIn("FAILED", output)
+        self.assertEqual(ugc.read_text(encoding="utf-8"), original)
+        self.assertEqual(list(self.mod_dir.glob("*.tmp")), [])
+
+    def test_backup_failure_skips_the_change(self):
+        self.add_mod("1", 'name="A"\n')
+        original = 'name="A"\npath="old"\n'
+        ugc = self.write_ugc("1", original)
+        with mock.patch.object(hoi4_ugc.shutil, "copy2", side_effect=OSError("disk full")):
+            code, _ = run_main(self.args())
+        self.assertEqual(code, hoi4_ugc.EXIT_ATTENTION)
+        self.assertEqual(ugc.read_text(encoding="utf-8"), original)
+
+
+# --------------------------------------------------------------------------
+# Command line
+# --------------------------------------------------------------------------
+
+class CliTests(Base):
+    def test_check_cannot_be_combined_with_changes(self):
+        for extra in ("--prune", "--dry-run", "--create-mod-dir"):
+            with self.subTest(extra=extra):
+                code, output = run_main(self.args("--check", extra))
+                self.assertEqual(code, hoi4_ugc.EXIT_USAGE)
+                self.assertIn("cannot be combined", output)
+
+    def test_unknown_option_is_usage_error(self):
+        self.assertEqual(run_main(self.args("--nonsense"))[0], hoi4_ugc.EXIT_USAGE)
+
+    def test_no_workshop_folder(self):
+        code, _ = run_main(["--workshop-dir", str(self.root / "nope"), "--mod-dir", str(self.mod_dir)])
+        self.assertEqual(code, hoi4_ugc.EXIT_NO_WORKSHOP)
+
+    def test_missing_mod_dir_is_not_created_silently(self):
+        self.add_mod("1", 'name="A"\n')
+        missing = self.root / "other" / "mod"
+        args = ["--workshop-dir", str(self.workshop), "--mod-dir", str(missing)]
+        code, output = run_main(args + ["--check"])
+        self.assertEqual(code, hoi4_ugc.EXIT_NO_MOD_DIR)
+        self.assertIn("does not exist yet", output)
+        self.assertEqual(run_main(args)[0], hoi4_ugc.EXIT_NO_MOD_DIR)
+        self.assertFalse(missing.exists())
+        self.assertEqual(run_main(args + ["--create-mod-dir"])[0], hoi4_ugc.EXIT_OK)
+        self.assertTrue((missing / "ugc_1.mod").exists())
+
+    def test_mod_dir_that_is_a_file(self):
+        self.add_mod("1", 'name="A"\n')
+        f = self.root / "afile"
+        f.write_text("x")
+        code, output = run_main(["--workshop-dir", str(self.workshop), "--mod-dir", str(f)])
+        self.assertEqual(code, hoi4_ugc.EXIT_FAILED)
+        self.assertNotIn("Traceback", output)
+
+    def test_unexpected_os_error_gives_message_not_traceback(self):
+        self.add_mod("1", 'name="A"\n')
+        with mock.patch.object(hoi4_ugc, "scan", side_effect=PermissionError(13, "Permission denied")):
+            code, output = run_main(self.args())
+        self.assertEqual(code, hoi4_ugc.EXIT_FAILED)
+        self.assertIn("Permission denied", output)
+
+    def test_unexpected_exception_is_exit_failed_not_1(self):
+        self.add_mod("1", 'name="A"\n')
+        with mock.patch.object(hoi4_ugc, "scan", side_effect=RuntimeError("boom")):
+            code, output = run_main(self.args())
+        self.assertEqual(code, hoi4_ugc.EXIT_FAILED)
+        self.assertIn("boom", output)
+        self.assertNotIn("Traceback", output)
+
+    def test_permission_hint_on_windows(self):
+        with mock.patch.object(hoi4_ugc.sys, "platform", "win32"):
+            msg = hoi4_ugc.describe_os_error(PermissionError(13, "Permission denied"))
+        self.assertIn("Controlled folder access", msg)
+
+    def test_ok_mods_listed_only_with_verbose(self):
+        self.add_mod("1", 'name="Quiet Mod"\n')
+        run_main(self.args())
+        self.assertNotIn("Quiet Mod", run_main(self.args("--check"))[1])
+        self.assertIn("Quiet Mod", run_main(self.args("--check", "--verbose"))[1])
+
+    def test_brief_prints_errors_notes_and_summary_only(self):
+        self.add_mod("1", 'name="A"\n')
+        self.add_mod("2", 'name="Bad"\ntags={ "x"\n')
+        (self.mod_dir / "ugc_3.mod").mkdir()
+        self.add_mod("3", 'name="C"\n')
+        code, output = run_main(self.args("--brief"))
+        self.assertEqual(code, hoi4_ugc.EXIT_ATTENTION)
+        self.assertIn("Summary: 0 OK, 2 missing, 1 errors", output)
+        self.assertNotIn("MISSING  (", output)
+        self.assertIn("ERROR", output)
+        self.assertIn("malformed", output)
+
+
+# --------------------------------------------------------------------------
+# Finding Steam and the mod folder
+# --------------------------------------------------------------------------
 
 class LocationTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
     def test_new_library_folders_format(self):
         vdf = (
             '"libraryfolders"\n{\n "0"\n {\n  "path"  "C:\\\\Program Files (x86)\\\\Steam"\n'
@@ -235,24 +659,99 @@ class LocationTests(unittest.TestCase):
             [Path("D:\\SteamLibrary"), Path("/mnt/games/steam")],
         )
 
-    def test_workshop_dirs_found_via_old_vdf(self):
-        with tempfile.TemporaryDirectory() as td:
-            steam = Path(td) / "Steam"
-            lib = Path(td) / "Lib2"
-            (steam / "steamapps").mkdir(parents=True)
-            (lib / "steamapps" / "workshop" / "content" / "394360").mkdir(parents=True)
-            vdf = f'"LibraryFolders"\n{{\n\t"1"\t\t"{lib.as_posix()}"\n}}\n'
-            (steam / "steamapps" / "libraryfolders.vdf").write_text(vdf, encoding="utf-8")
-            found = hoi4_ugc.find_workshop_dirs([steam])
-            self.assertEqual(found, [lib / "steamapps" / "workshop" / "content" / "394360"])
+    def test_workshop_dirs_found_via_old_vdf_and_unreachable_reported(self):
+        steam = self.root / "Steam"
+        lib = self.root / "Lib2"
+        gone = self.root / "Unplugged"
+        (steam / "steamapps").mkdir(parents=True)
+        (lib / "steamapps" / "workshop" / "content" / "394360").mkdir(parents=True)
+        vdf = f'"LibraryFolders"\n{{\n\t"1"\t\t"{lib.as_posix()}"\n\t"2"\t\t"{gone.as_posix()}"\n}}\n'
+        (steam / "steamapps" / "libraryfolders.vdf").write_text(vdf, encoding="utf-8")
+        found = hoi4_ugc.discover([steam])
+        self.assertEqual(found.workshop_dirs, [lib / "steamapps" / "workshop" / "content" / "394360"])
+        self.assertEqual(found.unreachable_libraries, [gone])
 
-    def test_default_mod_dir_linux(self):
-        if not sys.platform.startswith("linux"):
-            self.skipTest("linux only")
-        self.assertEqual(
-            hoi4_ugc.default_mod_dir(),
-            Path.home() / ".local" / "share" / "Paradox Interactive" / "Hearts of Iron IV" / "mod",
-        )
+    def fake_winreg(self, values):
+        class Key:
+            def __init__(self, path):
+                self.path = path
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def open_key(hive, subkey):
+            if (hive, subkey) not in {(h, s) for h, s, _ in values}:
+                raise OSError("no key")
+            return Key((hive, subkey))
+
+        def query(key, name):
+            for h, s, n, v in [(h, s, n, v) for (h, s, _), (n, v) in values.items()]:
+                if (h, s) == key.path and n == name:
+                    return v, 1
+            raise OSError("no value")
+
+        mod = types.ModuleType("winreg")
+        mod.HKEY_CURRENT_USER, mod.HKEY_LOCAL_MACHINE = 1, 2
+        mod.OpenKey, mod.QueryValueEx = open_key, query
+        return mod
+
+    def test_windows_registry_steam_path(self):
+        steam = self.root / "Steam"
+        steam.mkdir()
+        reg = self.fake_winreg({(1, r"Software\Valve\Steam", 0): ("SteamPath", str(steam))})
+        with mock.patch.dict(sys.modules, {"winreg": reg}):
+            self.assertEqual(hoi4_ugc._windows_registry_steam_path(), steam)
+        with mock.patch.dict(sys.modules, {"winreg": self.fake_winreg({})}):
+            self.assertIsNone(hoi4_ugc._windows_registry_steam_path())
+
+    def test_real_case_fixes_spelling(self):
+        (self.root / "Program Files (x86)" / "Steam").mkdir(parents=True)
+        lower = Path(str(self.root) + "/program files (x86)/steam")
+        self.assertEqual(hoi4_ugc.real_case(lower), self.root / "Program Files (x86)" / "Steam")
+        missing = self.root / "nope" / "Steam"
+        self.assertEqual(hoi4_ugc.real_case(missing), missing)
+
+    def test_real_case_does_not_follow_links(self):
+        target = self.root / "E_drive" / "Steam"
+        target.mkdir(parents=True)
+        link = self.root / "Steam"
+        try:
+            link.symlink_to(target, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks not available")
+        self.assertEqual(hoi4_ugc.real_case(self.root / "steam"), link)
+
+    def test_windows_steam_roots_put_registry_first(self):
+        with mock.patch.object(hoi4_ugc.sys, "platform", "win32"), \
+                mock.patch.object(hoi4_ugc, "_windows_registry_steam_path", return_value=Path("E:/Steam")), \
+                mock.patch.dict(os.environ, {"PROGRAMFILES(X86)": "C:/PF86", "PROGRAMFILES": "C:/PF"}):
+            roots = hoi4_ugc.default_steam_roots()
+        self.assertEqual(roots, [Path("E:/Steam"), Path("C:/PF86/Steam"), Path("C:/PF/Steam")])
+
+    def test_windows_documents_onedrive_fallback(self):
+        onedrive = self.root / "OneDrive"
+        (onedrive / "Documents" / "Paradox Interactive").mkdir(parents=True)
+        with mock.patch.dict(os.environ, {"OneDrive": str(onedrive)}):
+            self.assertEqual(hoi4_ugc._windows_documents_dir(), onedrive / "Documents")
+
+    def test_windows_default_mod_dir_uses_documents(self):
+        docs = self.root / "Docs"
+        with mock.patch.object(hoi4_ugc.sys, "platform", "win32"), \
+                mock.patch.object(hoi4_ugc, "_windows_documents_dir", return_value=docs):
+            self.assertEqual(hoi4_ugc.default_mod_dir(),
+                             docs / "Paradox Interactive" / "Hearts of Iron IV" / "mod")
+
+    def test_linux_default_mod_dir_prefers_existing_flatpak(self):
+        tail = Path("Paradox Interactive") / "Hearts of Iron IV"
+        flatpak = self.root / ".var" / "app" / "com.valvesoftware.Steam" / ".local" / "share" / tail
+        with mock.patch.object(hoi4_ugc.sys, "platform", "linux"), \
+                mock.patch.object(hoi4_ugc.Path, "home", return_value=self.root):
+            self.assertEqual(hoi4_ugc.default_mod_dir(), self.root / ".local" / "share" / tail / "mod")
+            flatpak.mkdir(parents=True)
+            self.assertEqual(hoi4_ugc.default_mod_dir(), flatpak / "mod")
 
 
 if __name__ == "__main__":
