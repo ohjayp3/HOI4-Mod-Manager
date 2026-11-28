@@ -21,8 +21,12 @@ function makeData() {
   const ws = path.join(base, "steamapps", "workshop", "content", "394360");
   const md = path.join(base, "Documents", "Paradox Interactive", "Hearts of Iron IV", "mod");
   fs.mkdirSync(ws, { recursive: true }); fs.mkdirSync(md, { recursive: true });
-  const mod = (id, name) => { fs.mkdirSync(path.join(ws, id)); fs.writeFileSync(path.join(ws, id, "descriptor.mod"), `name="${name}"\n`); };
-  mod("100", "Alpha Mod"); mod("200", "Beta <b>Mod</b>"); mod("300", "Gamma Mod");
+  const mod = (id, name, ver) => { fs.mkdirSync(path.join(ws, id)); fs.writeFileSync(path.join(ws, id, "descriptor.mod"), `name="${name}"\n` + (ver ? `supported_version="${ver}"\n` : "")); };
+  mod("100", "Alpha Mod", "1.14.*"); mod("200", "Beta <b>Mod</b>", "1.13.*"); mod("300", "Gamma Mod");
+  // The installed game, in the same Steam library, reports version 1.14.8.
+  const game = path.join(base, "steamapps", "common", "Hearts of Iron IV");
+  fs.mkdirSync(game, { recursive: true });
+  fs.writeFileSync(path.join(game, "launcher-settings.json"), JSON.stringify({ gameId: "hoi4", rawVersion: "v1.14.8", version: "v1.14.8.0 (Avalon)" }));
   execFileSync(PYTHON, ["-c", `import sys; sys.path.insert(0, ${JSON.stringify(ROOT)}); import hoi4_ugc as c, pathlib as p
 ws = p.Path(${JSON.stringify(ws)}); md = p.Path(${JSON.stringify(md)})
 (md / "ugc_300.mod").write_text(c.build_ugc_descriptor(ws / "300", "300"))`]);
@@ -95,6 +99,15 @@ function startServer(ws, md, base) {
     ok(await page.locator('.tile[data-s="fix"] .num').innerText() === "2", "need-fixing tile shows 2");
     ok(await page.locator(".mod .name", { hasText: "Beta <b>Mod</b>" }).count() === 1, "mod names are shown as text, not HTML");
     ok(await page.isVisible("#dock.show"), "action dock visible");
+    ok((await page.innerText("#game-chip")).includes("1.14.8"), "game version is shown");
+    ok(await page.locator('.mod:has-text("Alpha Mod") .ver.match').count() === 1, "matching mod shows a tick (1.14.* on 1.14.8)");
+    ok(await page.locator('.mod:has-text("Beta") .ver.older').count() === 1, "older mod shows a warning (1.13.* on 1.14.8)");
+    ok(await page.locator('.mod:has-text("Gamma Mod") .ver').count() === 0, "mod without a version shows no badge");
+    ok((await page.innerText("#version-filter")).includes("1 made for another game version"), "mismatch count shown");
+    await page.click("#version-filter");
+    ok(await page.locator(".mod").count() === 1, "version filter shows only mismatched mods");
+    await page.click("#version-filter");
+    ok(await page.locator(".mod").count() === 4, "clicking the filter again shows all mods");
     ok((await page.innerText("#fix")).includes("Fix 2 mods"), "fix button counts mods");
 
     await page.click('.tile[data-s="orphan"]');

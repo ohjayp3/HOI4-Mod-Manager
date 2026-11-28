@@ -109,7 +109,7 @@ def same_secret(given: Any, expected: str) -> bool:
     return secrets.compare_digest(given.encode("utf-8", "replace"), expected.encode("utf-8"))
 
 
-def mod_json(r: core.ModStatus) -> Dict[str, Any]:
+def mod_json(r: core.ModStatus, game_version: Optional[str] = None) -> Dict[str, Any]:
     if r.status == "orphan":
         details = f"The mod's folder is gone (usually an unsubscribed mod). {r.detail}."
     elif r.status == "kept":
@@ -126,6 +126,8 @@ def mod_json(r: core.ModStatus) -> Dict[str, Any]:
         "problems": list(r.problems),
         "file": r.ugc_path.name,
         "oldLocation": r.old_location,
+        "supportedVersion": r.supported_version,
+        "compat": core.version_compat(r.supported_version, game_version),
     }
 
 
@@ -157,10 +159,12 @@ class Session:
         if workshop_dirs is None:
             found = core.discover(core.default_steam_roots())
             self.auto_dirs = found.workshop_dirs
+            self.libraries = found.libraries
             self.emptied = found.emptied_workshop_dirs
             self.unreachable = found.unreachable_libraries
         else:
             self.auto_dirs, self.emptied, self.unreachable = list(workshop_dirs), [], []
+            self.libraries = []
         self.default_mod_dir = mod_dir if mod_dir is not None else core.default_mod_dir()
 
     # -- lifetime ------------------------------------------------------------
@@ -223,6 +227,17 @@ class Session:
             raise ApiError(400, "moddir", f"This is a file, not a folder: {mod_dir}")
         return [d for d in dirs if d is not None], mod_dir
 
+    def _game(self, dirs: List[Path]) -> Optional[Tuple[str, Path]]:
+        """The installed game's version: look in the libraries of the checked folders first."""
+        libraries: List[Path] = []
+        for d in dirs:
+            try:
+                libraries.append(core.library_of(d))
+            except IndexError:
+                pass
+        libraries += [lib for lib in self.libraries if lib not in libraries]
+        return core.detect_game_version(libraries)
+
     def _result(self, results: List[core.ModStatus], mod_dir: Path, dirs: List[Path],
                 emptied: List[Path]) -> Dict[str, Any]:
         self.check_id += 1
@@ -236,9 +251,11 @@ class Session:
         counts: Dict[str, int] = {}
         for r in results:
             counts[r.status] = counts.get(r.status, 0) + 1
+        game = self._game(dirs)
         return {
             "checkId": self.check_id,
-            "mods": [mod_json(r) for r in results],
+            "mods": [mod_json(r, game[0] if game else None) for r in results],
+            "game": {"version": game[0], "folder": str(game[1])} if game else None,
             "counts": counts,
             "modDir": str(mod_dir),
             "modDirExists": mod_dir.is_dir(),

@@ -189,6 +189,19 @@ class ApiTests(ServerTestCase):
         self.assertEqual({m["name"]: m["status"] for m in result["mods"]}, {"Alpha": "missing", "Gone": "orphan"})
         self.assertTrue(all(m["details"] for m in result["mods"]))
 
+    def test_game_version_and_mod_compatibility(self):
+        self.add_mod("1", 'name="New"\nsupported_version="1.14.*"\n')
+        self.add_mod("2", 'name="Old"\nsupported_version="1.13.*"\n')
+        self.add_mod("3", 'name="None"\n')
+        self.assertIsNone(self.check()["game"])  # no game installed yet
+        game = core.library_of(self.workshop) / "steamapps" / "common" / "Hearts of Iron IV"
+        game.mkdir(parents=True)
+        (game / "launcher-settings.json").write_text('{"rawVersion": "v1.14.8"}', encoding="utf-8")
+        result = self.check()
+        self.assertEqual(result["game"]["version"], "1.14.8")
+        compat = {m["name"]: (m["supportedVersion"], m["compat"]) for m in result["mods"]}
+        self.assertEqual(compat, {"New": ("1.14.*", "match"), "Old": ("1.13.*", "older"), "None": (None, "unknown")})
+
     def test_non_ascii_names(self):
         self.add_mod("1", 'name="Kaiserreich – Österreich 🎖"\n')
         self.assertEqual(self.check()["mods"][0]["name"], "Kaiserreich – Österreich 🎖")

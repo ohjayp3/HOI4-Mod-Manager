@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
@@ -769,6 +770,70 @@ class LocationTests(unittest.TestCase):
             self.assertEqual(hoi4_ugc.default_mod_dir(), self.root / ".local" / "share" / tail / "mod")
             flatpak.mkdir(parents=True)
             self.assertEqual(hoi4_ugc.default_mod_dir(), flatpak / "mod")
+
+
+
+# --------------------------------------------------------------------------
+# Game version compatibility
+# --------------------------------------------------------------------------
+
+class VersionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.lib = Path(self.tmp.name) / "SteamLibrary"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def install_game(self, settings, folder="Hearts of Iron IV"):
+        game = self.lib / "steamapps" / "common" / folder
+        game.mkdir(parents=True)
+        (game / "launcher-settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        return game
+
+    def test_version_compat(self):
+        cases = {
+            ("1.14.*", "1.14.8"): "match", ("v1.14.*", "1.14.8"): "match", ("1.14", "1.14.8"): "match",
+            ("1.14.8", "1.14.8"): "match", ("1.*", "1.14.8"): "match", ("1.14.x", "1.14.8"): "match",
+            ("1.13.*", "1.14.8"): "older", ("1.9.*", "1.14.8"): "older", ("1.14.7", "1.14.8"): "older",
+            ("1.15.*", "1.14.8"): "newer", ("2.0.*", "1.14.8"): "newer",
+            (None, "1.14.8"): "unknown", ("1.14.*", None): "unknown", ("abc", "1.14.8"): "unknown",
+        }
+        for (supported, game), expected in cases.items():
+            with self.subTest(supported=supported, game=game):
+                self.assertEqual(hoi4_ugc.version_compat(supported, game), expected)
+
+    def test_read_game_version(self):
+        game = self.install_game({"gameId": "hoi4", "rawVersion": "v1.14.8", "version": "v1.14.8.0 (Avalon)"})
+        self.assertEqual(hoi4_ugc.read_game_version(game), "1.14.8")
+        (game / "launcher-settings.json").write_text(json.dumps({"version": "Avalon v1.15.2.1 (abcd)"}))
+        self.assertEqual(hoi4_ugc.read_game_version(game), "1.15.2.1")
+        (game / "launcher-settings.json").write_text("not json")
+        self.assertIsNone(hoi4_ugc.read_game_version(game))
+
+    def test_detect_game_version_uses_steam_install_folder(self):
+        self.install_game({"rawVersion": "v1.14.8"}, folder="HOI4 Custom Folder")
+        (self.lib / "steamapps" / "appmanifest_394360.acf").write_text(
+            '"AppState"\n{\n\t"appid"\t\t"394360"\n\t"installdir"\t\t"HOI4 Custom Folder"\n}\n', encoding="utf-8")
+        found = hoi4_ugc.detect_game_version([Path(self.tmp.name) / "missing", self.lib])
+        self.assertEqual(found[0], "1.14.8")
+        self.assertEqual(found[1].name, "HOI4 Custom Folder")
+        self.assertIsNone(hoi4_ugc.detect_game_version([Path(self.tmp.name) / "missing"]))
+
+    def test_library_of_workshop_dir(self):
+        ws = self.lib / "steamapps" / "workshop" / "content" / "394360"
+        self.assertEqual(hoi4_ugc.library_of(ws), hoi4_ugc.absolute(self.lib))
+
+    def test_scan_records_supported_version(self):
+        ws = self.lib / "steamapps" / "workshop" / "content" / "394360"
+        md = Path(self.tmp.name) / "mod"
+        (ws / "1").mkdir(parents=True)
+        md.mkdir()
+        (ws / "1" / "descriptor.mod").write_text('name="A"\nsupported_version="1.13.*"\n', encoding="utf-8")
+        (md / "ugc_9.mod").write_text(f'name="Gone"\nsupported_version="1.12.*"\npath="{(ws / "9").as_posix()}"\n',
+                                       encoding="utf-8")
+        versions = {r.workshop_id: r.supported_version for r in hoi4_ugc.scan([ws], md)}
+        self.assertEqual(versions, {"1": "1.13.*", "9": "1.12.*"})
 
 
 if __name__ == "__main__":

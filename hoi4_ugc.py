@@ -15,6 +15,7 @@ Only the Python standard library is used.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -353,6 +354,8 @@ class Discovery:
     unreachable_libraries: List[Path] = field(default_factory=list)
     # Reachable libraries whose HOI4 workshop folder is gone (every mod there unsubscribed).
     emptied_workshop_dirs: List[Path] = field(default_factory=list)
+    # Every reachable Steam library (used to find the game itself).
+    libraries: List[Path] = field(default_factory=list)
 
 
 def discover(steam_roots: Iterable[Path]) -> Discovery:
@@ -390,6 +393,9 @@ def discover(steam_roots: Iterable[Path]) -> Discovery:
         if key not in seen:
             seen.add(key)
             result.workshop_dirs.append(candidate)
+    for lib in libraries:
+        if lib not in result.libraries and lib not in result.unreachable_libraries and _exists(lib):
+            result.libraries.append(lib)
     return result
 
 
@@ -436,6 +442,90 @@ def default_mod_dir() -> Path:
     if sys.platform.startswith("win"):
         docs = _windows_documents_dir() or docs
     return docs / tail
+
+
+# --------------------------------------------------------------------------
+# Game version
+# --------------------------------------------------------------------------
+
+_VERSION_NUMBERS = re.compile(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.(\d+))?")
+_ACF_INSTALLDIR = re.compile(r'"installdir"\s+"((?:[^"\\]|\\.)*)"', re.IGNORECASE)
+
+
+def library_of(workshop_dir: Path) -> Path:
+    """The Steam library folder that contains a ``steamapps/workshop/content/394360`` folder."""
+    return absolute(workshop_dir).parents[3]
+
+
+def find_game_dirs(libraries: Iterable[Path]) -> List[Path]:
+    """Hearts of Iron IV install folders in the given Steam libraries."""
+    found: List[Path] = []
+    for lib in libraries:
+        steamapps = lib / "steamapps"
+        names = ["Hearts of Iron IV"]
+        try:
+            manifest = steamapps / f"appmanifest_{HOI4_APP_ID}.acf"
+            if manifest.is_file():
+                m = _ACF_INSTALLDIR.search(read_text(manifest))
+                if m:
+                    names.insert(0, m.group(1))
+        except OSError:
+            pass
+        for name in names:
+            game = steamapps / "common" / name
+            if _exists(game / "launcher-settings.json") and game not in found:
+                found.append(game)
+                break
+    return found
+
+
+def read_game_version(game_dir: Path) -> Optional[str]:
+    """The game version from the launcher's own settings file, e.g. ``"1.14.8"``."""
+    try:
+        data = json.loads(read_text(game_dir / "launcher-settings.json"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    for key in ("rawVersion", "version"):
+        value = data.get(key)
+        if isinstance(value, str):
+            m = _VERSION_NUMBERS.search(value)
+            if m:
+                return ".".join(g for g in m.groups() if g is not None)
+    return None
+
+
+def detect_game_version(libraries: Iterable[Path]) -> Optional[Tuple[str, Path]]:
+    """``(version, game folder)`` for the first HOI4 install found, or None."""
+    for game in find_game_dirs(libraries):
+        version = read_game_version(game)
+        if version:
+            return version, game
+    return None
+
+
+def version_compat(supported: Optional[str], game: Optional[str]) -> str:
+    """Compare a mod's ``supported_version`` with the game version.
+
+    Returns ``"match"``, ``"older"`` (made for an older game), ``"newer"``
+    (needs a newer game) or ``"unknown"``. ``*`` and ``x`` match anything,
+    so ``1.14.*`` matches ``1.14.8``.
+    """
+    if not supported or not game:
+        return "unknown"
+    wanted = re.findall(r"\d+|\*|x", supported.lower().lstrip("v"))
+    have = [int(n) for n in re.findall(r"\d+", game)]
+    if not wanted or not have:
+        return "unknown"
+    for i, part in enumerate(wanted):
+        if part in ("*", "x") or i >= len(have):
+            return "match"
+        if int(part) < have[i]:
+            return "older"
+        if int(part) > have[i]:
+            return "newer"
+    return "match"
 
 
 # --------------------------------------------------------------------------
@@ -537,6 +627,7 @@ class ModStatus:
     detail: str = ""
     problems: List[str] = field(default_factory=list)
     old_location: Optional[str] = None
+    supported_version: Optional[str] = None   # the game version the mod says it is made for
 
 
 def _orphan_status(ugc: Path, wid: str, game_dir: Path, scanned: List[str]) -> ModStatus:
@@ -637,6 +728,16 @@ def scan(workshop_dirs: Iterable[Path], mod_dir: Path,
                 is_file = False
             if _DIGITS.fullmatch(wid) and wid not in downloaded and is_file:
                 results.append(_orphan_status(ugc, wid, game_dir, scanned))
+    # Which game version each mod says it is made for.
+    for r in results:
+        text = r.expected
+        if text is None and r.status in ("orphan", "kept"):
+            try:
+                text = read_text(r.ugc_path)
+            except OSError:
+                text = None
+        if text:
+            r.supported_version = parse_descriptor(text).get("supported_version")
     return results
 
 
