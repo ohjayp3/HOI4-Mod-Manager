@@ -69,6 +69,7 @@ class _Tok:
     text: str
     start: int
     end: int
+    repaired: bool = False  # a string whose closing quote was missing
 
 
 @dataclass
@@ -90,20 +91,39 @@ def _canon_token(tok: _Tok) -> str:
     return '"' + _unescape(tok.text) + '"' if tok.kind == "str" else tok.text
 
 
-def _tokenize(text: str) -> Tuple[List[_Tok], Optional[str]]:
-    """Return the significant tokens, plus a problem message if lexing stopped early."""
+# A quoted string that runs onto a line starting with "key=" almost certainly
+# lost its closing quote (e.g. name="Foo  or  picture="thumb\").
+_SWALLOWED_KEY = re.compile(r"\n[ \t]*[A-Za-z_][\w.]*[ \t]*=")
+
+
+def _tokenize(text: str) -> Tuple[List[_Tok], List[str]]:
+    """Return the significant tokens, plus problems found while lexing."""
     tokens: List[_Tok] = []
+    problems: List[str] = []
     pos = 0
     while pos < len(text):
         m = _TOKEN.match(text, pos)
-        if not m:
-            snippet = text[pos:pos + 20].split("\n")[0]
-            return tokens, f"unreadable text starting at '{snippet}' (unclosed quote?)"
-        kind = m.lastgroup or ""
+        kind = m.lastgroup if m else None
+        if m is None or (kind == "str" and _SWALLOWED_KEY.search(m.group())):
+            if text[pos] != '"':
+                snippet = text[pos:pos + 20].split("\n")[0]
+                problems.append(f"unreadable text starting at '{snippet}'")
+                break
+            # Unclosed quote: end the string at the end of its line and carry on.
+            eol = text.find("\n", pos)
+            eol = len(text) if eol == -1 else eol
+            value = text[pos + 1:eol].rstrip()
+            if value.endswith('"'):
+                value = value[:-1]
+            value = value.rstrip("\\").replace('"', "'")
+            problems.append(f"missing closing quote in \"{value[:30]}\"")
+            tokens.append(_Tok("str", f'"{value}"', pos, eol, repaired=True))
+            pos = eol
+            continue
         if kind not in ("ws", "comment"):
-            tokens.append(_Tok(kind, m.group(), m.start(), m.end()))
+            tokens.append(_Tok(kind or "", m.group(), m.start(), m.end()))
         pos = m.end()
-    return tokens, None
+    return tokens, problems
 
 
 def parse_pairs(text: str) -> Tuple[List[Pair], List[str]]:
@@ -112,8 +132,7 @@ def parse_pairs(text: str) -> Tuple[List[Pair], List[str]]:
     Returns the pairs that could be read and a list of problems for anything
     that could not (unclosed blocks or quotes, stray words, ...).
     """
-    toks, lex_problem = _tokenize(text)
-    problems: List[str] = [lex_problem] if lex_problem else []
+    toks, problems = _tokenize(text)
     pairs: List[Pair] = []
     i = 0
     while i < len(toks):
@@ -147,8 +166,12 @@ def parse_pairs(text: str) -> Tuple[List[Pair], List[str]]:
             if j >= len(toks):
                 problems.append(f"the '{key}' block is never closed")
                 break
-            raw = text[v.start:toks[j].end]
-            canon = " ".join(_canon_token(x) for x in toks[i + 2:j + 1])
+            block = toks[i + 2:j + 1]
+            if any(x.repaired for x in block):
+                raw = " ".join(x.text for x in block)  # source text has a broken quote
+            else:
+                raw = text[v.start:toks[j].end]
+            canon = " ".join(_canon_token(x) for x in block)
             pairs.append(Pair(key, None, raw, canon))
             i = j + 1
             continue
@@ -171,7 +194,9 @@ def decode(data: bytes) -> str:
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         text = data.decode("utf-16", errors="replace")
     elif len(data) >= 4 and data[1:2] == b"\x00" and data[3:4] == b"\x00" and data[0:1] != b"\x00":
-        text = data.decode("utf-16-le", errors="replace")  # UTF-16 without a BOM
+        text = data.decode("utf-16-le", errors="replace")  # UTF-16 LE without a BOM
+    elif len(data) >= 4 and data[0:1] == b"\x00" and data[2:3] == b"\x00" and data[1:2] != b"\x00":
+        text = data.decode("utf-16-be", errors="replace")  # UTF-16 BE without a BOM
     else:
         try:
             text = data.decode("utf-8-sig")
@@ -222,8 +247,8 @@ def _exists(path: Path) -> Optional[bool]:
         return None
 
 
-def describe_os_error(exc: OSError) -> str:
-    msg = str(exc)
+def describe_os_error(exc: BaseException) -> str:
+    msg = str(exc) if isinstance(exc, OSError) else f"{type(exc).__name__}: {exc}"
     if isinstance(exc, PermissionError) and sys.platform.startswith("win"):
         msg += (
             "\n    Windows blocked this. If 'Controlled folder access' (ransomware protection) is on in"
@@ -252,14 +277,33 @@ def _windows_registry_steam_path() -> Optional[Path]:
         except OSError:
             continue
         if value:
-            path = Path(value)
-            try:
-                # SteamPath is usually all lower-case; resolve() gives the real spelling.
-                path = path.resolve() if path.exists() else path
-            except OSError:
-                pass
-            return path
+            # SteamPath is usually all lower-case; restore the real spelling.
+            return real_case(Path(value))
     return None
+
+
+def real_case(path: Path) -> Path:
+    """The on-disk spelling of each part of ``path``.
+
+    Unlike ``resolve()`` this never follows junctions or symlinks and never
+    turns a mapped drive into a network path. Parts that can't be listed are
+    kept as given.
+    """
+    parts = path.parts
+    if not parts:
+        return path
+    current = Path(parts[0])
+    for part in parts[1:]:
+        try:
+            names = os.listdir(str(current))
+        except OSError:
+            names = []
+        if part not in names:
+            matches = [n for n in names if n.lower() == part.lower()]
+            if len(matches) == 1:
+                part = matches[0]
+        current = current / part
+    return current
 
 
 def default_steam_roots() -> List[Path]:
@@ -307,6 +351,8 @@ def parse_library_folders(vdf_text: str) -> List[Path]:
 class Discovery:
     workshop_dirs: List[Path] = field(default_factory=list)
     unreachable_libraries: List[Path] = field(default_factory=list)
+    # Reachable libraries whose HOI4 workshop folder is gone (every mod there unsubscribed).
+    emptied_workshop_dirs: List[Path] = field(default_factory=list)
 
 
 def discover(steam_roots: Iterable[Path]) -> Discovery:
@@ -333,6 +379,8 @@ def discover(steam_roots: Iterable[Path]) -> Discovery:
                 continue
             candidate = lib / "steamapps" / "workshop" / "content" / HOI4_APP_ID
             if not candidate.is_dir():
+                if (lib / "steamapps").is_dir() and candidate not in result.emptied_workshop_dirs:
+                    result.emptied_workshop_dirs.append(candidate)
                 continue
             key = os.path.normcase(str(candidate.resolve()))
         except OSError:
@@ -400,7 +448,7 @@ def _descriptor_from_zip(zip_path: Path) -> Optional[str]:
             for info in zf.infolist():
                 if info.filename.replace("\\", "/").rsplit("/", 1)[-1].lower() == "descriptor.mod":
                     return decode(zf.read(info))
-    except (zipfile.BadZipFile, OSError, KeyError):
+    except Exception:  # encrypted entries, unsupported compression, corrupt data, ...
         pass
     return None
 
@@ -433,8 +481,15 @@ def build_descriptor(mod_folder: Path, workshop_id: str) -> Optional[Tuple[str, 
         location_line = f'archive="{chosen.as_posix()}"'
 
     pairs, problems = parse_pairs(body)
-    lines = [f"{p.key}={p.raw}" for p in pairs if p.key.lower() not in _OWNED_KEYS]
-    if not any(p.key.lower() == "name" and p.value for p in pairs):
+    def keep(p: Pair) -> bool:
+        key = p.key.lower()
+        if key in _OWNED_KEYS:
+            return False
+        return key != "name" or bool(p.value and p.value.strip())  # drop blank/block names
+
+    kept = [p for p in pairs if keep(p)]
+    lines = [f"{p.key}={p.raw}" for p in kept]
+    if not any(p.key.lower() == "name" for p in kept):
         lines.insert(0, f'name="{workshop_id}"')
     lines += [f'remote_file_id="{workshop_id}"', location_line]
     return "\n".join(lines) + "\n", problems
@@ -511,7 +566,13 @@ def _orphan_status(ugc: Path, wid: str, game_dir: Path, scanned: List[str]) -> M
     return ModStatus(wid, name, "orphan", ugc, detail=f"{location} no longer exists")
 
 
-def scan(workshop_dirs: Iterable[Path], mod_dir: Path) -> List[ModStatus]:
+def scan(workshop_dirs: Iterable[Path], mod_dir: Path,
+         emptied_dirs: Iterable[Path] = ()) -> List[ModStatus]:
+    """Check every downloaded mod and every ugc file.
+
+    ``emptied_dirs`` are workshop folders of reachable libraries that no longer
+    exist; ugc files pointing into them may also be reported as ORPHAN.
+    """
     mod_dir = absolute(mod_dir)
     game_dir = mod_dir.parent  # relative ugc paths are relative to the game's user folder
     results: List[ModStatus] = []
@@ -556,8 +617,12 @@ def scan(workshop_dirs: Iterable[Path], mod_dir: Path) -> List[ModStatus]:
                         old_location = info.get("path") or info.get("archive")
                 results.append(ModStatus(wid, name, status, ugc_path, expected,
                                          problems=problems, old_location=old_location))
-            except OSError as exc:
+            except Exception as exc:  # one odd mod must never stop the whole run
                 results.append(ModStatus(wid, wid, "error", ugc_path, detail=describe_os_error(exc)))
+
+    for d in emptied_dirs:
+        if _exists(absolute(d)) is False:
+            scanned.append(os.path.normcase(os.path.normpath(str(absolute(d)))))
 
     if mod_dir.is_dir():
         try:
@@ -579,15 +644,37 @@ class Backup:
     """Keeps a copy of every ugc file before it is overwritten or removed."""
 
     def __init__(self, mod_dir: Path, dry_run: bool):
-        self.dir = mod_dir / BACKUP_DIR_NAME / time.strftime("%Y%m%d-%H%M%S")
+        self.root = mod_dir / BACKUP_DIR_NAME
+        self.stamp = time.strftime("%Y%m%d-%H%M%S")
+        self.dir: Optional[Path] = None
         self.dry_run = dry_run
         self.used = False
 
+    def _folder(self) -> Path:
+        """This run's own backup folder; never shared with another run."""
+        if self.dir is None:
+            self.root.mkdir(parents=True, exist_ok=True)
+            n = 1
+            while True:
+                candidate = self.root / (self.stamp if n == 1 else f"{self.stamp}-{n}")
+                try:
+                    candidate.mkdir()
+                    break
+                except FileExistsError:
+                    n += 1
+            self.dir = candidate
+        return self.dir
+
     def _target(self, path: Path) -> Path:
-        self.dir.mkdir(parents=True, exist_ok=True)
+        folder = self._folder()
         self.used = True
         # ".bak" so the launcher never mistakes a backup for a real mod descriptor.
-        return self.dir / (path.name + ".bak")
+        target = folder / (path.name + ".bak")
+        n = 2
+        while target.exists():  # never overwrite an existing backup
+            target = folder / f"{path.name}.{n}.bak"
+            n += 1
+        return target
 
     def copy(self, path: Path) -> None:
         if not self.dry_run:
@@ -605,7 +692,7 @@ def _write_atomic(path: Path, text: str) -> None:
         with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
         os.replace(str(tmp), str(path))
-    except OSError:
+    except BaseException:  # also Ctrl+C: never leave a .tmp file behind
         try:
             tmp.unlink()
         except OSError:
@@ -669,14 +756,15 @@ def summary_line(results: List[ModStatus]) -> str:
     return "Summary: " + ", ".join(parts)
 
 
-def print_report(results: List[ModStatus], verbose: bool = False) -> None:
+def print_report(results: List[ModStatus], verbose: bool = False, brief: bool = False) -> None:
+    """Full report, or with ``brief`` only errors, notes and the summary."""
     ok = [r for r in results if r.status == "ok"]
-    if ok:
+    if ok and not brief:
         print(f"\nOK: {len(ok)}" + ("" if verbose else "  (use --verbose to list them)"))
         if verbose:
             for r in ok:
                 print(f"  {r.workshop_id:>12}  {r.name}")
-    for key in ("broken", "kept", "error", "missing", "outdated", "orphan"):
+    for key in (("error",) if brief else ("broken", "kept", "error", "missing", "outdated", "orphan")):
         group = [r for r in results if r.status == key]
         if not group:
             continue
@@ -725,7 +813,8 @@ def _parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
     parser.add_argument("--create-mod-dir", action="store_true",
                         help="Create the HOI4 mod folder if it does not exist yet.")
     parser.add_argument("--verbose", action="store_true", help="Also list every mod that is OK.")
-    parser.add_argument("--brief", action="store_true", help="Print only the summary, not the full report.")
+    parser.add_argument("--brief", action="store_true",
+                        help="Print only errors, notes and the summary, not the full report.")
     args = parser.parse_args(argv)
     if args.check and (args.prune or args.dry_run or args.create_mod_dir):
         parser.error("--check only reports, so it cannot be combined with --prune, --dry-run or --create-mod-dir")
@@ -734,12 +823,14 @@ def _parse_args(argv: Optional[List[str]]) -> argparse.Namespace:
 
 def _run(args: argparse.Namespace) -> int:
     unreachable: List[Path] = []
+    emptied: List[Path] = []
     if args.workshop_dir:
         workshop_dirs = [absolute(d) for d in args.workshop_dir]
     else:
         roots = [absolute(d) for d in args.steam_dir] if args.steam_dir else default_steam_roots()
         found = discover(roots)
         workshop_dirs, unreachable = found.workshop_dirs, found.unreachable_libraries
+        emptied = found.emptied_workshop_dirs
     for d in workshop_dirs:
         if not d.is_dir():
             print(f"Warning: workshop folder not found: {d}", file=sys.stderr)
@@ -766,11 +857,8 @@ def _run(args: argparse.Namespace) -> int:
         print("  This folder does not exist yet. Usually that means the HOI4 launcher has never been\n"
               "  started, or this is the wrong folder (use --mod-dir to choose another).")
 
-    results = scan(workshop_dirs, mod_dir)
-    if args.brief:
-        print("\n" + summary_line(results))
-    else:
-        print_report(results, verbose=args.verbose)
+    results = scan(workshop_dirs, mod_dir, emptied)
+    print_report(results, verbose=args.verbose, brief=args.brief)
     had_errors = any(r.status == "error" for r in results)
 
     if args.check:
@@ -801,6 +889,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _run(args)
     except OSError as exc:
         print(f"\nStopped: a file or folder could not be read or written.\n  {describe_os_error(exc)}",
+              file=sys.stderr)
+        return EXIT_FAILED
+    except Exception as exc:  # never let a crash look like an ordinary exit code
+        print(f"\nStopped unexpectedly because of an internal error:\n  {describe_os_error(exc)}\n"
+              "  No further files were changed. Please report this with the messages above.",
               file=sys.stderr)
         return EXIT_FAILED
 

@@ -94,7 +94,8 @@ goto end
 
 :failed
 echo.
-echo Something went wrong reading or writing files - see the message above.
+echo The checker stopped before finishing - see the message above.
+echo No files were changed after that point.
 goto end
 
 :nofolder

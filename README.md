@@ -24,6 +24,8 @@ Windows may show a blue "Windows protected your PC" box the first time, because 
 
 To use custom folders with the `.bat`, make a shortcut to it and add the options to the end of the shortcut's **Target**, for example `--workshop-dir "D:\SteamLibrary\steamapps\workshop\content\394360"`.
 
+Only `--workshop-dir`, `--steam-dir`, `--mod-dir` and `--verbose` make sense in a shortcut. The `.bat` asks about pruning and creating the mod folder itself, so `--prune`, `--dry-run` and `--create-mod-dir` are rejected there.
+
 ## Usage from the command line
 
 ```bash
@@ -58,7 +60,7 @@ python hoi4_ugc.py \
 | `--dry-run` | Show what would change without writing anything. |
 | `--create-mod-dir` | Create the HOI4 mod folder if it doesn't exist yet. Without this, the script won't create it. |
 | `--verbose` | Also list every mod that is OK (by default only the count is shown). |
-| `--brief` | Print only the one-line summary instead of the full report. |
+| `--brief` | Print only errors, malformed-descriptor notes and the one-line summary instead of the full report. |
 
 ### Exit codes
 
@@ -73,7 +75,7 @@ python hoi4_ugc.py \
 
 ### Backups
 
-Before any ugc file is overwritten or removed, the old version is saved in `mod/ugc_backups/<date-time>/` with a `.bak` ending, so the launcher never mistakes it for a mod. To undo a change, copy a file back into the `mod` folder and remove the `.bak` ending. New files are written to a temporary file first and then swapped in, so a crash or full disk never leaves a half-written file.
+Before any ugc file is overwritten or removed, the old version is saved in `mod/ugc_backups/<date-time>/` (each run gets its own folder, and backups are never overwritten) with a `.bak` ending, so the launcher never mistakes it for a mod. To undo a change, copy a file back into the `mod` folder and remove the `.bak` ending. New files are written to a temporary file first and then swapped in, so a crash or full disk never leaves a half-written file.
 
 ### Statuses
 
@@ -83,7 +85,7 @@ The report lists every status except OK in full, and ends with a one-line summar
 - **MISSING**: the mod is downloaded but has no ugc file.
 - **OUTDATED**: the ugc file says something different from the workshop mod's `descriptor.mod`: any setting, including `replace_path`, `dependencies`, `tags` and `picture`, or the location. Formatting differences (key order, spacing, line endings, comments, a trailing slash) are ignored.
 - **ORPHAN**: the ugc file points into one of the workshop folders that was scanned, but that mod's folder is gone, usually because you unsubscribed. `--prune` removes these.
-- **KEPT**: the ugc file is for a mod outside the scanned workshop folders, or its location couldn't be checked, or it has no location. Examples: a Steam library on a drive that's unplugged or offline, a library you didn't pass with `--workshop-dir`, or a local mod. These are never removed. If a library is listed in Steam's settings but can't be reached, the script says so at the top.
+- **KEPT**: the ugc file is for a mod outside the scanned workshop folders, or its location couldn't be checked, or it has no location. Examples: a Steam library on a drive that's unplugged or offline, a library you didn't pass with `--workshop-dir`, or a local mod. (If a library's drive is connected but its whole HOI4 workshop folder is gone, its ugc files count as ORPHAN.) These are never removed. If a library is listed in Steam's settings but can't be reached, the script says so at the top.
 - **BROKEN**: the workshop folder has no `descriptor.mod` and no `.zip`. Usually Steam hasn't finished downloading it.
 - **ERROR**: a file or folder couldn't be read or written (for example a permissions problem). The rest of the mods are still processed.
 
