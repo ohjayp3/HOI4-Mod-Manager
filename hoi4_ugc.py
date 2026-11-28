@@ -722,6 +722,8 @@ def apply(results: Iterable[ModStatus], mod_dir: Path, prune: bool, dry_run: boo
                     if r.old_location and r.old_location != new_location:
                         print(f"          location: {r.old_location}")
                         print(f"                 -> {new_location}")
+                if r.ugc_path.exists():
+                    # Also for "missing": the file may have appeared since the scan.
                     backup.copy(r.ugc_path)
                 if not dry_run:
                     _write_atomic(r.ugc_path, r.expected)
