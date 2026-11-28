@@ -523,6 +523,15 @@ class PruneTests(Base):
         self.assertIn("D:/dev/my_copy", backup.read_text(encoding="utf-8"))
         self.assertEqual(self.statuses()["1"], "ok")
 
+    def test_file_appearing_after_scan_is_backed_up_before_overwrite(self):
+        self.add_mod("1", 'name="A"\n')
+        results = hoi4_ugc.scan([self.workshop], self.mod_dir)
+        self.assertEqual(results[0].status, "missing")
+        self.write_ugc("1", 'name="Made by the launcher meanwhile"\n')
+        quiet(hoi4_ugc.apply, results, self.mod_dir, prune=False, dry_run=False)
+        backup = next((self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME).rglob("ugc_1.mod.bak"))
+        self.assertIn("launcher meanwhile", backup.read_text(encoding="utf-8"))
+
     def test_failed_write_keeps_old_file_intact(self):
         self.add_mod("1", 'name="A"\n')
         original = 'name="A"\npath="old"\n'

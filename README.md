@@ -8,7 +8,20 @@ Steam downloads workshop mods to `steamapps/workshop/content/394360/<id>/`. The 
 
 Python 3.8 or newer. No third-party packages.
 
-## Windows: double-click to run
+## Windows: the checker window (easiest)
+
+Double-click **`hoi4_ugc_gui.pyw`** to open a window:
+
+1. The workshop folder and HOI4 mod folder are filled in for you. Use **Browse...** to choose different ones.
+2. Click **Check mods**. Every mod appears in a table, problems first, with a colour for each status. Nothing is changed yet. Click a mod to see its full details.
+3. Click **Create / update files** to fix missing and outdated files. **Create / update + remove orphaned** also removes files for mods whose folder is gone, after showing you the list and asking first.
+4. The log at the bottom shows every change and where the backups were saved.
+
+Keep `hoi4_ugc_gui.pyw` in the same folder as `hoi4_ugc.py`. It needs Python 3.8 or newer from python.org, which includes everything the window needs. If double-clicking opens it in an editor instead, right-click it, choose **Open with**, and pick **Python**.
+
+## Windows: double-click the .bat file
+
+The same thing without a window, in a command prompt:
 
 1. Download this repository (green **Code** button, then **Download ZIP**) and extract it.
 2. Double-click **`Run HOI4 Workshop Checker.bat`**.
@@ -109,3 +122,5 @@ The report lists every status except OK in full, and ends with a one-line summar
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+The window tests need tkinter and a display; they are skipped otherwise. On Linux without a screen, run them under Xvfb: `xvfb-run python -m unittest discover -s tests`.
