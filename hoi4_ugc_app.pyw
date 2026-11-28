@@ -1,0 +1,632 @@
+#!/usr/bin/env python3
+"""HOI4 Workshop Checker - the app window.
+
+Double-click this file. It opens the checker in its own app-style window
+(Microsoft Edge or Google Chrome in "app" mode, or your normal browser if
+neither works). Behind the window runs a tiny web server that:
+
+* listens only on this computer (127.0.0.1), never on the network,
+* is opened with a one-time link that is swapped for a private cookie on
+  first load, and refuses every request without that cookie,
+* uses the same code as ``hoi4_ugc.py``, so backups and the safe-removal
+  rules are exactly the same,
+* stays running while the window is open (even minimised or hidden) and
+  stops a few seconds after it is closed.
+
+Only the Python standard library is used.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import glob
+import hashlib
+import io
+import json
+import os
+import re
+import secrets
+import select
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import webbrowser
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.parse import parse_qs, urlparse
+
+APP_FILE = Path(__file__).resolve()
+HERE = APP_FILE.parent
+FROZEN = bool(getattr(sys, "frozen", False))          # running as a packaged .exe
+RESOURCES = Path(getattr(sys, "_MEIPASS", HERE))       # where ui/ lives
+sys.path.insert(0, str(HERE))
+
+import hoi4_ugc as core  # noqa: E402
+
+UI_FILE = RESOURCES / "ui" / "index.html"
+PROFILE_PREFIX = "hoi4-workshop-checker-"
+LAUNCH_TIMEOUT = 30      # seconds for the app window to load before using the default browser
+STARTUP_TIMEOUT = 300    # give up if no window ever connects
+PRESENCE_GRACE = 10      # seconds with no open window (e.g. during a reload) before quitting
+PRESENCE_ROUND = 50      # each presence request is answered after this long, then renewed
+MAX_BODY = 1_000_000
+CUSTOM_HEADER = "X-HOI4-Checker"   # forces a CORS preflight for any cross-site request
+
+DETAILS = {
+    "missing": "No ugc file yet. It will be created.",
+    "outdated": "The ugc file differs from the workshop mod. It will be updated.",
+    "broken": "The workshop folder has no descriptor.mod or zip. Steam may still be downloading it.",
+    "ok": "Up to date.",
+}
+
+
+# --------------------------------------------------------------------------
+# Session state
+# --------------------------------------------------------------------------
+
+def full_path(text: Any) -> Optional[Path]:
+    """An absolute path from user input, or None if it is empty or not a full path."""
+    if not isinstance(text, str):
+        return None
+    text = text.strip().strip('"')
+    if not text:
+        return None
+    p = Path(os.path.expanduser(text))
+    return core.absolute(p) if p.is_absolute() else None
+
+
+def same_secret(given: Any, expected: str) -> bool:
+    if not isinstance(given, str) or not given:
+        return False
+    return secrets.compare_digest(given.encode("utf-8", "replace"), expected.encode("utf-8"))
+
+
+def mod_json(r: core.ModStatus) -> Dict[str, Any]:
+    if r.status == "orphan":
+        details = f"The mod's folder is gone (usually an unsubscribed mod). {r.detail}."
+    elif r.status == "kept":
+        details = f"Left alone: {r.detail}."
+    elif r.status == "error":
+        details = f"Could not be checked: {r.detail}"
+    else:
+        details = DETAILS.get(r.status, r.detail)
+    return {
+        "id": r.workshop_id,
+        "name": r.name,
+        "status": r.status,
+        "details": details,
+        "problems": list(r.problems),
+        "file": r.ugc_path.name,
+        "oldLocation": r.old_location,
+    }
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+
+
+class Session:
+    """Everything one window needs. Checks and changes run one at a time."""
+
+    def __init__(self, workshop_dirs: Optional[List[Path]] = None, mod_dir: Optional[Path] = None):
+        self.launch_code = secrets.token_urlsafe(32)   # one-time, travels in the start-up URL
+        self.cookie_value = secrets.token_urlsafe(32)  # the real key, kept in an HttpOnly cookie
+        self.cookie_name = "hoi4checker"
+        self.code_used = False
+        self.work_lock = threading.Lock()
+        self.state_lock = threading.Lock()
+        self.stopping = threading.Event()
+        self.check_id = 0
+        self.checked: Optional[Dict[str, Any]] = None
+        self.started = time.monotonic()
+        self.presence = 0
+        self.ever_present = False
+        self.last_absent = time.monotonic()
+        self.pickers: Set[subprocess.Popen] = set()
+
+        if workshop_dirs is None:
+            found = core.discover(core.default_steam_roots())
+            self.auto_dirs = found.workshop_dirs
+            self.emptied = found.emptied_workshop_dirs
+            self.unreachable = found.unreachable_libraries
+        else:
+            self.auto_dirs, self.emptied, self.unreachable = list(workshop_dirs), [], []
+        self.default_mod_dir = mod_dir if mod_dir is not None else core.default_mod_dir()
+
+    # -- lifetime ------------------------------------------------------------
+
+    def window_opened(self) -> None:
+        with self.state_lock:
+            self.presence += 1
+            self.ever_present = True
+
+    def window_closed(self) -> None:
+        with self.state_lock:
+            self.presence -= 1
+            if self.presence <= 0:
+                self.presence = 0
+                self.last_absent = time.monotonic()
+
+    def should_quit(self) -> bool:
+        now = time.monotonic()
+        if self.work_lock.locked():
+            return False  # never quit in the middle of writing files
+        with self.state_lock:
+            if self.presence > 0:
+                return False
+            if not self.ever_present:
+                return now - self.started > STARTUP_TIMEOUT
+            return now - self.last_absent > PRESENCE_GRACE
+
+    def close_pickers(self) -> None:
+        for p in list(self.pickers):
+            try:
+                p.terminate()
+            except OSError:
+                pass
+
+    # -- API ------------------------------------------------------------------
+
+    def state(self) -> Dict[str, Any]:
+        return {
+            "workshopDirs": [str(d) for d in self.auto_dirs],
+            "modDir": str(self.default_mod_dir),
+            "modDirExists": self.default_mod_dir.is_dir(),
+            "unreachable": [str(d) for d in self.unreachable],
+        }
+
+    def _folders(self, body: Dict[str, Any]) -> Tuple[List[Path], Path]:
+        raw_dirs = body.get("workshopDirs")
+        if not isinstance(raw_dirs, list) or not raw_dirs:
+            raise ApiError(400, "workshop", "Choose your workshop folder first. "
+                           "It ends in steamapps\\workshop\\content\\394360.")
+        dirs = [full_path(d) for d in raw_dirs]
+        if any(d is None for d in dirs):
+            raise ApiError(400, "workshop", "Enter the full path of the workshop folder, or use Browse.")
+        missing = [str(d) for d in dirs if d is not None and not d.is_dir()]
+        if missing:
+            raise ApiError(400, "workshop", "This workshop folder was not found: " + " | ".join(missing))
+        mod_dir = full_path(body.get("modDir"))
+        if mod_dir is None:
+            raise ApiError(400, "moddir", "Enter the full path of your HOI4 mod folder, or use Browse. "
+                           "It is usually Documents\\Paradox Interactive\\Hearts of Iron IV\\mod.")
+        if mod_dir.exists() and not mod_dir.is_dir():
+            raise ApiError(400, "moddir", f"This is a file, not a folder: {mod_dir}")
+        return [d for d in dirs if d is not None], mod_dir
+
+    def _result(self, results: List[core.ModStatus], mod_dir: Path, dirs: List[Path],
+                emptied: List[Path]) -> Dict[str, Any]:
+        self.check_id += 1
+        self.checked = {
+            "id": self.check_id,
+            "dirs": dirs,
+            "modDir": mod_dir,
+            "emptied": emptied,
+            "agreed": {str(r.ugc_path): (r.status, r.expected) for r in results},
+        }
+        counts: Dict[str, int] = {}
+        for r in results:
+            counts[r.status] = counts.get(r.status, 0) + 1
+        return {
+            "checkId": self.check_id,
+            "mods": [mod_json(r) for r in results],
+            "counts": counts,
+            "modDir": str(mod_dir),
+            "modDirExists": mod_dir.is_dir(),
+        }
+
+    def check(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        dirs, mod_dir = self._folders(body)
+        auto = [str(d) for d in self.auto_dirs]
+        emptied = self.emptied if [str(d) for d in dirs] == auto else []
+        with self.work_lock:
+            results = core.scan(dirs, mod_dir, emptied)
+            return self._result(results, mod_dir, dirs, emptied)
+
+    def apply(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        dirs, mod_dir = self._folders(body)
+        prune = bool(body.get("prune"))
+        with self.work_lock:
+            checked = self.checked
+            if checked is None or body.get("checkId") != checked["id"]:
+                raise ApiError(409, "stale", "Something changed since that check. Press Check mods again.")
+            if dirs != checked["dirs"] or mod_dir != checked["modDir"]:
+                raise ApiError(409, "stale", "The folders changed since the check. Press Check mods again.")
+            if not mod_dir.is_dir() and not body.get("createModDir"):
+                raise ApiError(409, "needModDir", f"Your HOI4 mod folder does not exist yet: {mod_dir}")
+            out = io.StringIO()
+            failures, skipped = core.apply_if_unchanged(
+                checked["agreed"], dirs, mod_dir, checked["emptied"], prune=prune, out=out)
+            results = core.scan(dirs, mod_dir, checked["emptied"])
+            result = self._result(results, mod_dir, dirs, checked["emptied"])
+        result.update({"failures": failures, "skipped": [r.name for r in skipped], "log": out.getvalue()})
+        return result
+
+    def browse(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        title = ("Choose steamapps/workshop/content/394360" if body.get("kind") == "workshop"
+                 else "Choose the Hearts of Iron IV 'mod' folder")
+        start = full_path(body.get("current"))
+        initial = str(start) if start is not None and start.is_dir() else ""
+        return {"path": pick_folder(title, initial, self)}
+
+    def open_folder(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        folder = full_path(body.get("path"))
+        if folder is None or not folder.is_dir():
+            raise ApiError(400, "nofolder", "That folder does not exist yet.")
+        open_in_file_manager(folder)
+        return {"ok": True}
+
+
+# --------------------------------------------------------------------------
+# Desktop helpers
+# --------------------------------------------------------------------------
+
+def run_folder_picker(title: str, initial: str, result_file: str) -> int:
+    """Runs in its own process: show the system folder picker, write the choice to a file."""
+    import tkinter as tk
+    from tkinter import filedialog
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        root.attributes("-topmost", True)
+        root.lift()
+        root.focus_force()
+    except tk.TclError:
+        pass
+    chosen = filedialog.askdirectory(parent=root, title=title, initialdir=initial or None, mustexist=True)
+    Path(result_file).write_text(chosen or "", encoding="utf-8")
+    root.destroy()
+    return 0
+
+
+def picker_command(title: str, initial: str, result_file: str) -> List[str]:
+    if FROZEN:  # the .exe runs itself in picker mode
+        return [sys.executable, "--pick-folder", title, initial, result_file]
+    # -I: isolated mode, so nothing in the current folder can be imported by mistake
+    return [sys.executable, "-I", str(APP_FILE), "--pick-folder", title, initial, result_file]
+
+
+def pick_folder(title: str, initial: str, session: Optional[Session] = None) -> Optional[str]:
+    """Show the system folder picker in a separate process and return the chosen path."""
+    fd, result_file = tempfile.mkstemp(prefix=PROFILE_PREFIX + "pick-", suffix=".txt")
+    os.close(fd)
+    try:
+        try:
+            proc = subprocess.Popen(picker_command(title, initial, result_file),
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            raise ApiError(500, "picker", f"The folder picker could not be opened ({exc}). Type the path instead.")
+        if session is not None:
+            session.pickers.add(proc)
+        try:
+            code = proc.wait()
+        finally:
+            if session is not None:
+                session.pickers.discard(proc)
+        if code != 0:
+            raise ApiError(500, "picker", "The folder picker could not be opened. Type the path instead.")
+        chosen = Path(result_file).read_text(encoding="utf-8").strip()
+        return str(Path(chosen)) if chosen else None
+    finally:
+        try:
+            os.unlink(result_file)
+        except OSError:
+            pass
+
+
+def open_in_file_manager(folder: Path) -> None:
+    try:
+        if sys.platform.startswith("win"):
+            os.startfile(str(folder))  # type: ignore[attr-defined]
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(folder)])
+    except Exception as exc:
+        raise ApiError(500, "open", f"Could not open the folder: {exc}")
+
+
+def find_app_browser() -> Optional[str]:
+    """A Chromium-based browser that supports --app windows (Edge first, then Chrome)."""
+    candidates: List[Optional[str]] = []
+    if sys.platform.startswith("win"):
+        for var in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"):
+            base = os.environ.get(var)
+            if base:
+                candidates.append(os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"))
+        for var in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            base = os.environ.get(var)
+            if base:
+                candidates.append(os.path.join(base, "Google", "Chrome", "Application", "chrome.exe"))
+    elif sys.platform == "darwin":
+        candidates += ["/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+    for name in ("msedge", "microsoft-edge", "microsoft-edge-stable", "google-chrome",
+                 "google-chrome-stable", "chromium", "chromium-browser"):
+        candidates.append(shutil.which(name))
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return c
+    return None
+
+
+def open_window(url: str) -> Tuple[Optional[subprocess.Popen], Optional[str]]:
+    """Open the app window. Returns (browser process, temporary profile folder) when app mode is used."""
+    exe = find_app_browser()
+    if exe:
+        profile = tempfile.mkdtemp(prefix=PROFILE_PREFIX)
+        try:
+            proc = subprocess.Popen(
+                [exe, f"--app={url}", f"--user-data-dir={profile}", "--window-size=1180,860",
+                 "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+                 "--disable-sync", "--hide-crash-restore-bubble"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return proc, profile
+        except OSError:
+            remove_profile(profile)
+    webbrowser.open(url)
+    return None, None
+
+
+def remove_profile(profile: str, attempts: int = 5) -> None:
+    for _ in range(attempts):
+        shutil.rmtree(profile, ignore_errors=True)
+        if not os.path.exists(profile):
+            return
+        time.sleep(1)  # Windows: the browser may still hold some files
+
+
+def clean_old_profiles(max_age: float = 24 * 3600) -> None:
+    """Remove temporary browser profiles left behind by earlier runs."""
+    now = time.time()
+    for path in glob.glob(os.path.join(tempfile.gettempdir(), PROFILE_PREFIX + "*")):
+        try:
+            if now - os.path.getmtime(path) > max_age:
+                if os.path.isdir(path):
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    os.unlink(path)
+        except OSError:
+            pass
+
+
+# --------------------------------------------------------------------------
+# HTTP server
+# --------------------------------------------------------------------------
+
+_SCRIPT_RE = re.compile(rb"<script>(.*?)</script>", re.DOTALL)
+_GONE_PAGE = (b"<!doctype html><meta charset=utf-8><title>Workshop Checker</title>"
+              b"<body style='font:16px system-ui;padding:40px;background:#0b1020;color:#eef'>"
+              b"<h1>This window has expired</h1><p>Close it and start the Workshop Checker again.</p>")
+
+
+def page_and_csp() -> Tuple[bytes, str]:
+    page = UI_FILE.read_bytes()
+    hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(m.group(1)).digest()).decode() + "'"
+                      for m in _SCRIPT_RE.finditer(page))
+    csp = (f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src data:; "
+           "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+    return page, csp
+
+
+def make_handler(session: Session):
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "HOI4WorkshopChecker"
+        sys_version = ""
+        timeout = 30  # seconds to receive a request; stops half-open connections piling up
+
+        def log_message(self, *_args) -> None:  # keep the console quiet
+            pass
+
+        def handle_one_request(self) -> None:
+            try:
+                super().handle_one_request()
+            except (ConnectionError, TimeoutError, OSError):
+                self.close_connection = True
+
+        def _host_ok(self) -> bool:
+            port = self.server.server_address[1]
+            return self.headers.get("Host", "") in (f"127.0.0.1:{port}", f"localhost:{port}")
+
+        def _cookie_ok(self) -> bool:
+            jar = SimpleCookie()
+            try:
+                jar.load(self.headers.get("Cookie", ""))
+            except Exception:
+                return False
+            morsel = jar.get(session.cookie_name)
+            return morsel is not None and same_secret(morsel.value, session.cookie_value)
+
+        def _send(self, status: int, body: bytes, content_type: str,
+                  extra: Optional[Dict[str, str]] = None) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, status: int, data: Dict[str, Any]) -> None:
+            self._send(status, json.dumps(data).encode("utf-8"), "application/json; charset=utf-8")
+
+        def do_GET(self) -> None:  # noqa: N802
+            url = urlparse(self.path)
+            if not self._host_ok() or url.path != "/":
+                self._send(404 if self._host_ok() else 403, b"Not found", "text/plain; charset=utf-8")
+                return
+            code = parse_qs(url.query).get("t", [""])[0]
+            if code:
+                with session.state_lock:
+                    fresh = not session.code_used and same_secret(code, session.launch_code)
+                    if fresh:
+                        session.code_used = True
+                if fresh or self._cookie_ok():
+                    # Swap the one-time link for a private cookie and drop the code from the address.
+                    cookie = (f"{session.cookie_name}={session.cookie_value}; HttpOnly; SameSite=Strict; "
+                              "Path=/")
+                    self._send(303, b"", "text/plain; charset=utf-8", {"Location": "/", "Set-Cookie": cookie})
+                else:
+                    self._send(403, _GONE_PAGE, "text/html; charset=utf-8")
+                return
+            if not self._cookie_ok():
+                self._send(403, _GONE_PAGE, "text/html; charset=utf-8")
+                return
+            try:
+                page, csp = page_and_csp()
+            except OSError:
+                self._send(500, b"The ui/index.html file is missing. Keep the ui folder next to "
+                                b"hoi4_ugc_app.pyw.", "text/plain; charset=utf-8")
+                return
+            self._send(200, page, "text/html; charset=utf-8", {"Content-Security-Policy": csp})
+
+        def _read_json(self) -> Dict[str, Any]:
+            if self.headers.get("Content-Type", "").split(";")[0].strip() != "application/json":
+                raise ApiError(415, "type", "JSON expected")
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                raise ApiError(411, "length", "Content-Length required")
+            if length < 0 or length > MAX_BODY:
+                raise ApiError(413, "length", "Request too large")
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+            except ValueError:
+                raise ApiError(400, "json", "Bad request")
+            if not isinstance(body, dict):
+                raise ApiError(400, "json", "Bad request")
+            return body
+
+        def _hold_presence(self) -> None:
+            """Keep this request open while the window is open; notice when it closes."""
+            session.window_opened()
+            try:
+                deadline = time.monotonic() + PRESENCE_ROUND
+                while not session.stopping.is_set() and time.monotonic() < deadline:
+                    readable, _, _ = select.select([self.connection], [], [], 0.5)
+                    if readable:
+                        try:
+                            if not self.connection.recv(1, socket.MSG_PEEK):
+                                return  # the window went away
+                        except OSError:
+                            return
+                self._json(200, {"bye": session.stopping.is_set()})
+            finally:
+                session.window_closed()
+
+        def do_POST(self) -> None:  # noqa: N802
+            url = urlparse(self.path)
+            if not self._host_ok() or not self._cookie_ok() or self.headers.get(CUSTOM_HEADER) != "1":
+                self._json(403, {"error": "forbidden", "message": "Forbidden"})
+                return
+            try:
+                body = self._read_json()
+            except ApiError as exc:
+                self._json(exc.status, {"error": exc.code, "message": exc.message})
+                return
+            if url.path == "/api/presence":
+                self._hold_presence()
+                return
+            routes = {
+                "/api/state": lambda b: session.state(),
+                "/api/check": session.check,
+                "/api/apply": session.apply,
+                "/api/browse": session.browse,
+                "/api/open-folder": session.open_folder,
+            }
+            handler = routes.get(url.path)
+            if handler is None:
+                self._json(404, {"error": "notfound", "message": "Not found"})
+                return
+            try:
+                self._json(200, handler(body))
+            except ApiError as exc:
+                self._json(exc.status, {"error": exc.code, "message": exc.message})
+            except OSError as exc:
+                self._json(500, {"error": "os", "message": core.describe_os_error(exc)})
+            except Exception as exc:  # never crash the server; tell the window
+                self._json(500, {"error": "internal",
+                                 "message": f"Unexpected error: {type(exc).__name__}: {exc}"})
+
+    return Handler
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        pass  # never print tracebacks (there is no console, and they could end up in logs)
+
+
+def start_server(session: Session, port: int = 0) -> ThreadingHTTPServer:
+    server = _Server(("127.0.0.1", port), make_handler(session))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description="Open the HOI4 Workshop Checker window.")
+    parser.add_argument("--workshop-dir", type=Path, action="append", help="Workshop folder (repeatable).")
+    parser.add_argument("--mod-dir", type=Path, help="HOI4 mod folder.")
+    parser.add_argument("--port", type=int, default=0, help="Port to listen on (default: any free port).")
+    parser.add_argument("--no-window", action="store_true",
+                        help="Don't open a window; print the address instead (for testing).")
+    parser.add_argument("--url-file", type=Path, help="Also write the start-up address to this file.")
+    parser.add_argument("--pick-folder", nargs=3, metavar=("TITLE", "INITIAL", "RESULT_FILE"),
+                        help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    if args.pick_folder:
+        return run_folder_picker(*args.pick_folder)
+
+    clean_old_profiles()
+    session = Session([core.absolute(d) for d in args.workshop_dir] if args.workshop_dir else None,
+                      core.absolute(args.mod_dir) if args.mod_dir else None)
+    server = start_server(session, args.port)
+    url = f"http://127.0.0.1:{server.server_address[1]}/?t={session.launch_code}"
+    if args.url_file:
+        args.url_file.write_text(url, encoding="utf-8")
+    proc: Optional[subprocess.Popen] = None
+    profile: Optional[str] = None
+    if args.no_window:
+        if sys.stdout is not None:
+            print(url, flush=True)
+    else:
+        proc, profile = open_window(url)
+    launched = time.monotonic()
+    fell_back = proc is None
+    try:
+        while not session.should_quit():
+            if not fell_back and not session.code_used and (
+                    proc.poll() is not None or time.monotonic() - launched > LAUNCH_TIMEOUT):
+                webbrowser.open(url)  # the app window didn't appear; use the normal browser
+                fell_back = True
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        session.stopping.set()
+        session.close_pickers()
+        server.shutdown()
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.wait(timeout=15)  # the window is closing; let the browser finish
+            except subprocess.TimeoutExpired:
+                pass
+        if profile and (proc is None or proc.poll() is not None):
+            remove_profile(profile)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -8,16 +8,21 @@ Steam downloads workshop mods to `steamapps/workshop/content/394360/<id>/`. The 
 
 Python 3.8 or newer. No third-party packages.
 
-## Windows: the checker window (easiest)
+## Windows: the checker app (easiest)
 
-Double-click **`hoi4_ugc_gui.pyw`** to open a window:
+Double-click **`hoi4_ugc_app.pyw`**. The checker opens in its own window with a frosted-glass design (it follows Windows' light or dark mode).
 
-1. The workshop folder and HOI4 mod folder are filled in for you. Use **Browse...** to choose different ones.
-2. Click **Check mods**. Every mod appears in a table, problems first, with a colour for each status. Nothing is changed yet. Click a mod to see its full details.
-3. Click **Create / update files** to fix missing and outdated files. **Create / update + remove orphaned** also removes files for mods whose folder is gone, after showing you the list and asking first.
-4. The log at the bottom shows every change and where the backups were saved.
+1. **Folders**: your workshop folder and HOI4 mod folder are filled in for you. Use **Browse…** only if they look wrong.
+2. **Check**: press **Check mods**. Every mod is listed with a coloured status, problems first. Click the tiles at the top to filter, use the search box, and click a mod to see its details. Checking changes nothing.
+3. **Fix**: press **Fix N mods** to create and update files. **Remove N orphaned…** cleans up files for mods whose folder is gone; it shows you the list and asks first.
 
-Keep `hoi4_ugc_gui.pyw` in the same folder as `hoi4_ugc.py`. It needs Python 3.8 or newer from python.org, which includes everything the window needs. If double-clicking opens it in an editor instead, right-click it, choose **Open with**, and pick **Python**.
+After every change a summary shows what was created, updated or removed, and where the backups were saved. The **Activity** panel at the bottom keeps a log.
+
+How it works: the window is a small web page shown by Microsoft Edge in "app mode" (no address bar or tabs). Edge comes with Windows 10 and 11; if it's missing, Google Chrome is used, and otherwise your normal browser opens it in a tab. Behind it runs a tiny server that only accepts connections from your own PC. It is opened with a one-time link that is swapped for a private key on first load, so nothing else on the PC can use it. It uses exactly the same code as the command-line version, so the same safety rules and backups apply. It keeps running while the window is open, even minimised, and stops a few seconds after you close the window.
+
+To check several workshop folders at once, separate them with ` | `.
+
+Keep `hoi4_ugc_app.pyw`, the `ui` folder and `hoi4_ugc.py` together. You need Python 3.8 or newer from python.org. If double-clicking opens the file in an editor instead, right-click it, choose **Open with**, and pick **Python**.
 
 ## Windows: double-click the .bat file
 
@@ -123,4 +128,4 @@ The report lists every status except OK in full, and ends with a one-line summar
 python -m unittest discover -s tests -v
 ```
 
-The window tests need tkinter and a display; they are skipped otherwise. On Linux without a screen, run them under Xvfb: `xvfb-run python -m unittest discover -s tests`.
+There is also an optional end-to-end test that drives the app window in a real browser. It needs Node.js and Playwright (`npm i playwright`): `node tests/ui_e2e.js`.

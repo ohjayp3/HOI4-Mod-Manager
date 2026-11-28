@@ -1,0 +1,470 @@
+"""Tests for the app window's local server (hoi4_ugc_app.pyw)."""
+
+import base64
+import hashlib
+import http.client
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import hoi4_ugc as core  # noqa: E402
+
+_loader = importlib.machinery.SourceFileLoader("hoi4_ugc_app", str(ROOT / "hoi4_ugc_app.pyw"))
+_spec = importlib.util.spec_from_loader("hoi4_ugc_app", _loader)
+app = importlib.util.module_from_spec(_spec)
+_loader.exec_module(app)
+
+
+class ServerTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.workshop = root / "steamapps" / "workshop" / "content" / "394360"
+        self.mod_dir = root / "game" / "mod"
+        self.workshop.mkdir(parents=True)
+        self.mod_dir.mkdir(parents=True)
+        self.session = app.Session([self.workshop], self.mod_dir)
+        self.server = app.start_server(self.session)
+        self.port = self.server.server_address[1]
+        self.cookie = f"{self.session.cookie_name}={self.session.cookie_value}"
+
+    def tearDown(self):
+        self.session.stopping.set()
+        self.server.shutdown()
+        self.server.server_close()
+        self.tmp.cleanup()
+
+    def add_mod(self, wid, descriptor):
+        folder = self.workshop / wid
+        folder.mkdir()
+        (folder / "descriptor.mod").write_text(descriptor, encoding="utf-8")
+        return folder
+
+    def request(self, method, path, body=None, cookie=True, host=None, content_type="application/json",
+                custom=True, raw_body=None, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        h = {"Host": host or f"127.0.0.1:{self.port}"}
+        data = raw_body
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+        if data is not None:
+            h["Content-Type"] = content_type
+        if cookie:
+            h["Cookie"] = self.cookie if cookie is True else cookie
+        if custom:
+            h[app.CUSTOM_HEADER] = "1"
+        h.update(headers or {})
+        conn.request(method, path, body=data, headers=h)
+        res = conn.getresponse()
+        raw = res.read()
+        conn.close()
+        try:
+            payload = json.loads(raw)
+        except ValueError:
+            payload = raw
+        return res.status, payload, res
+
+    def post(self, path, body=None, **kw):
+        status, payload, _ = self.request("POST", path, body if body is not None else {}, **kw)
+        return status, payload
+
+    def folders(self, **extra):
+        return {"workshopDirs": [str(self.workshop)], "modDir": str(self.mod_dir), **extra}
+
+    def check(self):
+        status, result = self.post("/api/check", self.folders())
+        self.assertEqual(status, 200, result)
+        return result
+
+
+class SecurityTests(ServerTestCase):
+    def test_launch_code_works_once_and_becomes_a_cookie(self):
+        status, _, res = self.request("GET", f"/?t={self.session.launch_code}", cookie=False, custom=False)
+        self.assertEqual(status, 303)
+        self.assertEqual(res.getheader("Location"), "/")
+        set_cookie = res.getheader("Set-Cookie")
+        self.assertIn(self.session.cookie_value, set_cookie)
+        self.assertIn("HttpOnly", set_cookie)
+        self.assertIn("SameSite=Strict", set_cookie)
+        # Used up: someone who copied the start-up link gets nothing.
+        status, page, _ = self.request("GET", f"/?t={self.session.launch_code}", cookie=False, custom=False)
+        self.assertEqual(status, 403)
+        self.assertIn(b"expired", page)
+        # The window itself (with its cookie) can still reload.
+        status, _, _ = self.request("GET", f"/?t={self.session.launch_code}", custom=False)
+        self.assertEqual(status, 303)
+
+    def test_page_needs_cookie_and_has_strict_csp(self):
+        self.assertEqual(self.request("GET", "/", cookie=False, custom=False)[0], 403)
+        self.assertEqual(self.request("GET", "/?t=wrong", cookie=False, custom=False)[0], 403)
+        status, page, res = self.request("GET", "/", custom=False)
+        self.assertEqual(status, 200)
+        csp = res.getheader("Content-Security-Policy")
+        script = re.search(rb"<script>(.*?)</script>", page, re.DOTALL).group(1)
+        digest = base64.b64encode(hashlib.sha256(script).digest()).decode()
+        self.assertIn(f"script-src 'sha256-{digest}'", csp)
+        self.assertNotIn("unsafe-inline';", csp.split("script-src")[1].split(";")[0] + ";")
+        self.assertEqual(res.getheader("Cache-Control"), "no-store")
+
+    def test_api_needs_cookie_and_custom_header(self):
+        self.assertEqual(self.post("/api/state", cookie=False)[0], 403)
+        self.assertEqual(self.post("/api/state", cookie=f"{self.session.cookie_name}=wrong")[0], 403)
+        self.assertEqual(self.post("/api/state", custom=False)[0], 403)
+        self.assertEqual(self.post("/api/state")[0], 200)
+
+    def test_launch_code_is_not_accepted_for_api_calls(self):
+        status, _ = self.post(f"/api/state?t={self.session.launch_code}", cookie=False)
+        self.assertEqual(status, 403)
+
+    def test_foreign_host_header_is_rejected(self):
+        self.assertEqual(self.post("/api/state", host="evil.example:80")[0], 403)
+        self.assertEqual(self.request("GET", "/", host="evil.example", custom=False)[0], 403)
+
+    def test_bad_requests(self):
+        self.assertEqual(self.post("/api/check", self.folders(), content_type="text/plain")[0], 415)
+        self.assertEqual(self.request("POST", "/api/state", raw_body=b"{}",
+                                      headers={"Content-Length": "-1"})[0], 413)
+        self.assertEqual(self.request("POST", "/api/state", raw_body=b"[1]")[0], 400)
+        self.assertEqual(self.request("POST", "/api/state", raw_body=b"not json")[0], 400)
+
+    def test_odd_cookie_values_do_not_crash(self):
+        for value in (f"{self.session.cookie_name}=éé", "garbage;;==", "a" * 5000):
+            with self.subTest(value=value[:20]):
+                self.assertEqual(self.post("/api/state", cookie=value.encode("utf-8").decode("latin-1"))[0], 403)
+        self.assertEqual(self.post("/api/state")[0], 200)
+
+    def test_stalled_connection_does_not_block_others(self):
+        stalled = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        stalled.sendall(b"POST /api/state HTTP/1.1\r\nHost: x\r\nContent-Length: 50\r\n")  # never finishes
+        try:
+            self.assertEqual(self.post("/api/state")[0], 200)
+        finally:
+            stalled.close()
+        self.assertLessEqual(app.make_handler(self.session).timeout, 60)  # and it is dropped eventually
+
+    def test_server_listens_only_on_this_computer(self):
+        self.assertEqual(self.server.server_address[0], "127.0.0.1")
+
+
+class ApiTests(ServerTestCase):
+    def test_state(self):
+        status, s = self.post("/api/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(s["workshopDirs"], [str(self.workshop)])
+        self.assertEqual(s["modDir"], str(self.mod_dir))
+
+    def test_check_reports_mods(self):
+        self.add_mod("1", 'name="Alpha"\n')
+        (self.mod_dir / "ugc_9.mod").write_text(f'name="Gone"\npath="{(self.workshop / "9").as_posix()}"\n',
+                                                encoding="utf-8")
+        result = self.check()
+        self.assertEqual(result["counts"], {"missing": 1, "orphan": 1})
+        self.assertEqual({m["name"]: m["status"] for m in result["mods"]}, {"Alpha": "missing", "Gone": "orphan"})
+        self.assertTrue(all(m["details"] for m in result["mods"]))
+
+    def test_non_ascii_names(self):
+        self.add_mod("1", 'name="Kaiserreich – Österreich 🎖"\n')
+        self.assertEqual(self.check()["mods"][0]["name"], "Kaiserreich – Österreich 🎖")
+
+    def test_bad_folders_give_clear_messages(self):
+        cases = [
+            ({"workshopDirs": [], "modDir": str(self.mod_dir)}, "workshop"),
+            ({"workshopDirs": ["relative/path"], "modDir": str(self.mod_dir)}, "workshop"),
+            ({"workshopDirs": [str(self.workshop / "nope")], "modDir": str(self.mod_dir)}, "workshop"),
+            ({"workshopDirs": [str(self.workshop)], "modDir": ""}, "moddir"),
+            ({"workshopDirs": [str(self.workshop)], "modDir": "mod"}, "moddir"),
+            ({"workshopDirs": [str(self.workshop)], "modDir": 5}, "moddir"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                status, payload = self.post("/api/check", body)
+                self.assertEqual(status, 400)
+                self.assertEqual(payload["error"], code)
+
+    def test_apply_creates_files_and_returns_new_state(self):
+        self.add_mod("1", 'name="Alpha"\n')
+        check = self.check()
+        status, result = self.post("/api/apply", self.folders(checkId=check["checkId"]))
+        self.assertEqual(status, 200, result)
+        self.assertTrue((self.mod_dir / "ugc_1.mod").is_file())
+        self.assertEqual(result["counts"], {"ok": 1})
+        self.assertIn("create  ugc_1.mod", result["log"])
+
+    def test_apply_log_is_not_mixed_with_other_output(self):
+        self.add_mod("1", 'name="Alpha"\n')
+        check = self.check()
+        with mock.patch.object(sys, "stdout") as stdout:
+            status, result = self.post("/api/apply", self.folders(checkId=check["checkId"]))
+        self.assertEqual(status, 200)
+        self.assertIn("create  ugc_1.mod", result["log"])
+        stdout.write.assert_not_called()  # nothing printed to the process-wide output
+
+    def test_apply_with_old_check_id_is_refused(self):
+        self.add_mod("1", 'name="Alpha"\n')
+        first = self.check()
+        self.check()
+        status, payload = self.post("/api/apply", self.folders(checkId=first["checkId"]))
+        self.assertEqual((status, payload["error"]), (409, "stale"))
+        self.assertFalse((self.mod_dir / "ugc_1.mod").exists())
+
+    def test_apply_with_different_folders_is_refused(self):
+        self.add_mod("1", 'name="Alpha"\n')
+        check = self.check()
+        other = Path(self.tmp.name) / "other"
+        other.mkdir()
+        status, _ = self.post("/api/apply", {"workshopDirs": [str(self.workshop)], "modDir": str(other),
+                                             "checkId": check["checkId"]})
+        self.assertEqual(status, 409)
+        self.assertEqual(list(other.iterdir()), [])
+        self.assertEqual(list(self.mod_dir.iterdir()), [])
+
+    def test_missing_mod_folder_needs_confirmation(self):
+        self.add_mod("1", 'name="Alpha"\n')
+        missing = Path(self.tmp.name) / "new" / "mod"
+        body = {"workshopDirs": [str(self.workshop)], "modDir": str(missing)}
+        status, check = self.post("/api/check", body)
+        self.assertFalse(check["modDirExists"])
+        status, payload = self.post("/api/apply", {**body, "checkId": check["checkId"]})
+        self.assertEqual((status, payload["error"]), (409, "needModDir"))
+        self.assertFalse(missing.exists())
+        status, _ = self.post("/api/apply", {**body, "checkId": check["checkId"], "createModDir": True})
+        self.assertEqual(status, 200)
+        self.assertTrue((missing / "ugc_1.mod").is_file())
+
+    def test_mod_changed_since_check_is_skipped(self):
+        self.add_mod("1", 'name="Alpha"\n')
+        self.add_mod("2", 'name="Beta"\n')
+        check = self.check()
+        launcher = self.mod_dir / "ugc_1.mod"
+        launcher.write_text('name="Written meanwhile"\npath="x"\n', encoding="utf-8")
+        status, result = self.post("/api/apply", self.folders(checkId=check["checkId"]))
+        self.assertEqual(result["skipped"], ["Alpha"])
+        self.assertIn("meanwhile", launcher.read_text(encoding="utf-8"))
+        self.assertTrue((self.mod_dir / "ugc_2.mod").exists())
+
+    def test_prune_only_when_asked_and_keeps_backup(self):
+        self.add_mod("1", 'name="Alpha"\n')
+        gone = self.mod_dir / "ugc_9.mod"
+        gone.write_text(f'name="Gone"\npath="{(self.workshop / "9").as_posix()}"\n', encoding="utf-8")
+        check = self.check()
+        self.post("/api/apply", self.folders(checkId=check["checkId"]))
+        self.assertTrue(gone.exists())
+        check = self.check()
+        status, result = self.post("/api/apply", self.folders(checkId=check["checkId"], prune=True))
+        self.assertEqual(status, 200)
+        self.assertFalse(gone.exists())
+        self.assertEqual(len(list((self.mod_dir / core.BACKUP_DIR_NAME).rglob("ugc_9.mod.bak"))), 1)
+
+    def test_unexpected_error_is_reported_as_json(self):
+        with mock.patch.object(core, "scan", side_effect=RuntimeError("boom")):
+            status, payload = self.post("/api/check", self.folders())
+        self.assertEqual(status, 500)
+        self.assertIn("boom", payload["message"])
+        self.assertNotIn("Traceback", payload["message"])
+        self.assertEqual(self.post("/api/state")[0], 200)
+
+    def test_browse_and_open_folder(self):
+        with mock.patch.object(app, "pick_folder", return_value="/chosen/folder") as pick:
+            status, payload = self.post("/api/browse", {"kind": "workshop", "current": str(self.workshop)})
+        self.assertEqual((status, payload["path"]), (200, "/chosen/folder"))
+        self.assertEqual(pick.call_args[0][1], str(self.workshop))
+        with mock.patch.object(app, "open_in_file_manager") as opener:
+            self.assertEqual(self.post("/api/open-folder", {"path": str(self.mod_dir)})[0], 200)
+        opener.assert_called_once()
+        self.assertEqual(self.post("/api/open-folder", {"path": str(self.mod_dir / "nope")})[0], 400)
+
+
+class PresenceTests(ServerTestCase):
+    def open_presence(self):
+        sock = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        body = b"{}"
+        sock.sendall((f"POST /api/presence HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\n"
+                      f"Cookie: {self.cookie}\r\n{app.CUSTOM_HEADER}: 1\r\n"
+                      f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n\r\n").encode() + body)
+        return sock
+
+    @staticmethod
+    def read_reply(sock):
+        data = b""
+        while b"}" not in data:  # the JSON body may arrive after the headers
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            data += chunk
+        return data
+
+    def wait_for(self, condition, timeout=5):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if condition():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_open_window_keeps_app_alive_and_closing_it_starts_the_countdown(self):
+        sock = self.open_presence()
+        self.assertTrue(self.wait_for(lambda: self.session.presence == 1))
+        far_future = time.monotonic() + 3600
+        with mock.patch.object(app.time, "monotonic", return_value=far_future):
+            self.assertFalse(self.session.should_quit())  # window open (even if hidden for an hour)
+        sock.close()
+        self.assertTrue(self.wait_for(lambda: self.session.presence == 0))
+        self.assertFalse(self.session.should_quit())  # grace period, e.g. for a reload
+        with mock.patch.object(app.time, "monotonic", return_value=time.monotonic() + app.PRESENCE_GRACE + 1):
+            self.assertTrue(self.session.should_quit())
+            with self.session.work_lock:
+                self.assertFalse(self.session.should_quit())  # never while writing files
+
+    def test_presence_is_renewed_and_says_bye_on_stop(self):
+        with mock.patch.object(app, "PRESENCE_ROUND", 0.3):
+            sock = self.open_presence()
+            self.assertIn(b'"bye": false', self.read_reply(sock))
+            sock.close()
+        sock = self.open_presence()
+        self.assertTrue(self.wait_for(lambda: self.session.presence == 1))
+        self.session.stopping.set()
+        self.assertIn(b'"bye": true', self.read_reply(sock))
+        sock.close()
+
+    def test_never_opened_window_times_out(self):
+        s = self.session
+        with mock.patch.object(app.time, "monotonic", return_value=s.started + app.STARTUP_TIMEOUT + 1):
+            self.assertTrue(s.should_quit())
+
+    def test_presence_needs_cookie(self):
+        self.assertEqual(self.post("/api/presence", cookie=False)[0], 403)
+
+
+class HelperTests(unittest.TestCase):
+    def test_full_path(self):
+        self.assertIsNone(app.full_path(""))
+        self.assertIsNone(app.full_path("relative"))
+        self.assertIsNone(app.full_path(None))
+        self.assertEqual(app.full_path('"/a/b"'), Path("/a/b"))
+
+    def test_same_secret(self):
+        self.assertTrue(app.same_secret("abc", "abc"))
+        self.assertFalse(app.same_secret("é", "abc"))
+        self.assertFalse(app.same_secret("", "abc"))
+        self.assertFalse(app.same_secret(None, "abc"))
+
+    def test_picker_command(self):
+        cmd = app.picker_command("T", "/start", "/tmp/out")
+        self.assertIn("-I", cmd)
+        self.assertEqual(cmd[-4:], ["--pick-folder", "T", "/start", "/tmp/out"])
+        with mock.patch.object(app, "FROZEN", True):
+            self.assertEqual(app.picker_command("T", "", "/o")[1:], ["--pick-folder", "T", "", "/o"])
+
+    def test_pick_folder_reads_result_file(self):
+        script = "import sys, pathlib; pathlib.Path(sys.argv[-1]).write_text('/picked/here')"
+        with mock.patch.object(app, "picker_command",
+                               lambda t, i, f: [sys.executable, "-c", script, t, i, f]):
+            self.assertEqual(app.pick_folder("T", ""), str(Path("/picked/here")))
+        with mock.patch.object(app, "picker_command",
+                               lambda t, i, f: [sys.executable, "-c", "pass", t, i, f]):
+            self.assertIsNone(app.pick_folder("T", ""))  # cancelled
+        with mock.patch.object(app, "picker_command",
+                               lambda t, i, f: [sys.executable, "-c", "raise SystemExit(3)"]):
+            with self.assertRaises(app.ApiError):
+                app.pick_folder("T", "")
+
+    def test_clean_old_profiles(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(app.tempfile, "gettempdir", return_value=td):
+            old = Path(td) / (app.PROFILE_PREFIX + "old")
+            new = Path(td) / (app.PROFILE_PREFIX + "new")
+            other = Path(td) / "someone-elses"
+            for d in (old, new, other):
+                d.mkdir()
+            os.utime(old, (time.time() - 3 * 86400,) * 2)
+            os.utime(other, (time.time() - 3 * 86400,) * 2)
+            app.clean_old_profiles()
+            self.assertFalse(old.exists())
+            self.assertTrue(new.exists())
+            self.assertTrue(other.exists())
+
+    def test_find_app_browser_prefers_edge(self):
+        with tempfile.TemporaryDirectory() as td:
+            edge = Path(td) / "msedge"
+            edge.write_text("")
+            chrome = Path(td) / "google-chrome"
+            chrome.write_text("")
+            which = {"msedge": str(edge), "google-chrome": str(chrome)}.get
+            with mock.patch.object(app.shutil, "which", which), mock.patch.object(app.sys, "platform", "linux"):
+                self.assertEqual(app.find_app_browser(), str(edge))
+
+    def test_open_window(self):
+        with mock.patch.object(app, "find_app_browser", return_value=None), \
+                mock.patch.object(app.webbrowser, "open") as opener:
+            self.assertEqual(app.open_window("http://127.0.0.1:1/?t=x"), (None, None))
+        opener.assert_called_once()
+        with mock.patch.object(app, "find_app_browser", return_value="/usr/bin/msedge"), \
+                mock.patch.object(app.subprocess, "Popen") as popen:
+            proc, profile = app.open_window("http://127.0.0.1:1/?t=x")
+        try:
+            args = popen.call_args[0][0]
+            self.assertIn("--app=http://127.0.0.1:1/?t=x", args)
+            self.assertIn(f"--user-data-dir={profile}", args)
+        finally:
+            app.remove_profile(profile, attempts=1)
+
+
+class LifecycleTests(unittest.TestCase):
+    """Runs the real app (without a browser) from start to stop."""
+
+    def test_app_stops_after_window_closes(self):
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            md = Path(td) / "mod"
+            ws.mkdir()
+            md.mkdir()
+            url_file = Path(td) / "url.txt"
+            proc = subprocess.Popen([sys.executable, str(ROOT / "hoi4_ugc_app.pyw"), "--no-window",
+                                     "--workshop-dir", str(ws), "--mod-dir", str(md), "--url-file", str(url_file)],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            try:
+                deadline = time.time() + 10
+                while not (url_file.exists() and url_file.read_text()) and time.time() < deadline:
+                    time.sleep(0.05)
+                url = url_file.read_text()
+                port = int(url.split(":")[2].split("/")[0])
+                code = url.split("t=")[1]
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                conn.request("GET", f"/?t={code}")
+                res = conn.getresponse()
+                res.read()
+                cookie = res.getheader("Set-Cookie").split(";")[0]
+                conn.close()
+                sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+                sock.sendall((f"POST /api/presence HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\n"
+                              f"{app.CUSTOM_HEADER}: 1\r\nContent-Type: application/json\r\n"
+                              "Content-Length: 2\r\n\r\n{}").encode())
+                time.sleep(1)
+                self.assertIsNone(proc.poll(), "app must keep running while the window is open")
+                sock.close()  # the window closes
+                closed = time.time()
+                proc.wait(timeout=app.PRESENCE_GRACE + 10)
+                self.assertGreaterEqual(time.time() - closed, app.PRESENCE_GRACE - 1)
+                self.assertEqual(proc.returncode, 0)
+                self.assertEqual(proc.stderr.read(), b"")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                proc.stderr.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
