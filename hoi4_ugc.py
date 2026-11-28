@@ -19,12 +19,13 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import time
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, TextIO, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, TextIO, Tuple
 
 HOI4_APP_ID = "394360"
 UGC_PREFIX = "ugc_"
@@ -662,6 +663,17 @@ def _descriptor_from_zip(zip_path: Path) -> Optional[str]:
     return None
 
 
+def choose_zip(mod_folder: Path) -> Optional[Tuple[Path, Optional[str]]]:
+    """For a mod shipped as a zip (older uploads): the zip the game is pointed at, and its
+    descriptor text. That is the first zip, by name, with a descriptor.mod inside, else the first zip."""
+    zips = sorted(p for p in mod_folder.glob("*.zip") if p.is_file())
+    for z in zips:
+        inner = _descriptor_from_zip(z)
+        if inner is not None:
+            return z, inner
+    return (zips[0], None) if zips else None
+
+
 def build_descriptor(mod_folder: Path, workshop_id: str) -> Optional[Tuple[str, List[str]]]:
     """Build the contents of ``ugc_<id>.mod`` for one downloaded workshop mod.
 
@@ -676,17 +688,11 @@ def build_descriptor(mod_folder: Path, workshop_id: str) -> Optional[Tuple[str, 
         body = read_text(descriptor)
         location_line = f'path="{mod_folder.as_posix()}"'
     else:
-        zips = sorted(p for p in mod_folder.glob("*.zip") if p.is_file())
-        if not zips:
+        found = choose_zip(mod_folder)
+        if found is None:
             return None
-        # Older workshop uploads ship as a zip; use the descriptor inside it if any.
-        body = ""
-        chosen = zips[0]
-        for z in zips:
-            inner = _descriptor_from_zip(z)
-            if inner is not None:
-                body, chosen = inner, z
-                break
+        chosen, inner = found
+        body = inner or ""
         location_line = f'archive="{chosen.as_posix()}"'
 
     pairs, problems = parse_pairs(body)
@@ -747,6 +753,7 @@ class ModStatus:
     problems: List[str] = field(default_factory=list)
     old_location: Optional[str] = None
     supported_version: Optional[str] = None   # the game version the mod says it is made for
+    mod_folder: Optional[Path] = None         # the downloaded workshop folder, for workshop mods
 
 
 def _orphan_status(ugc: Path, wid: str, game_dir: Path, scanned: List[str]) -> ModStatus:
@@ -826,7 +833,7 @@ def scan(workshop_dirs: Iterable[Path], mod_dir: Path,
                         info = parse_descriptor(existing)
                         old_location = info.get("path") or info.get("archive")
                 results.append(ModStatus(wid, name, status, ugc_path, expected,
-                                         problems=problems, old_location=old_location))
+                                         problems=problems, old_location=old_location, mod_folder=folder))
             except Exception as exc:  # one odd mod must never stop the whole run
                 results.append(ModStatus(wid, wid, "error", ugc_path, detail=describe_os_error(exc)))
 
@@ -860,15 +867,23 @@ def scan(workshop_dirs: Iterable[Path], mod_dir: Path,
     return results
 
 
-class Backup:
-    """Keeps a copy of every ugc file before it is overwritten or removed."""
+MANIFEST_NAME = "changes.json"
+_RUN_ID = re.compile(r"(\d{8})-(\d{6})(?:-(\d+))?")
+_UGC_NAME = re.compile(r"ugc_[0-9]+\.mod")
 
-    def __init__(self, mod_dir: Path, dry_run: bool):
+
+class Backup:
+    """Keeps a copy of every ugc file before it is overwritten or removed, and a
+    record (``changes.json``) of what the run did, so it can be undone later."""
+
+    def __init__(self, mod_dir: Path, dry_run: bool, restore_of: Optional[str] = None):
         self.root = mod_dir / BACKUP_DIR_NAME
         self.stamp = time.strftime("%Y%m%d-%H%M%S")
         self.dir: Optional[Path] = None
         self.dry_run = dry_run
         self.used = False
+        self.restore_of = restore_of
+        self.records: List[Dict[str, Any]] = []
 
     def _folder(self) -> Path:
         """This run's own backup folder; never shared with another run."""
@@ -896,13 +911,36 @@ class Backup:
             n += 1
         return target
 
-    def copy(self, path: Path) -> None:
-        if not self.dry_run:
-            shutil.copy2(str(path), str(self._target(path)))
+    def copy(self, path: Path) -> Optional[Path]:
+        if self.dry_run:
+            return None
+        target = self._target(path)
+        shutil.copy2(str(path), str(target))
+        return target
 
-    def move(self, path: Path) -> None:
+    def move(self, path: Path) -> Optional[Path]:
+        if self.dry_run:
+            return None
+        target = self._target(path)
+        shutil.move(str(path), str(target))
+        return target
+
+    def record(self, action: str, path: Path, name: str, backup: Optional[Path]) -> None:
+        """Note one change that has been made (``create``, ``update`` or ``remove``)."""
         if not self.dry_run:
-            shutil.move(str(path), str(self._target(path)))
+            self.records.append({"file": path.name, "name": name, "action": action,
+                                 "backup": backup.name if backup is not None else None})
+
+    def finish(self) -> None:
+        """Write this run's record next to its backups. Written whenever the run made a
+        backup or a change, so a run folder is never mistaken for an older-style one."""
+        if self.dry_run or (not self.records and not self.used):
+            return
+        folder = self._folder()
+        data = {"version": 1, "time": time.strftime("%Y-%m-%dT%H:%M:%S"), "changes": self.records}
+        if self.restore_of:
+            data["restoreOf"] = self.restore_of
+        _write_atomic(folder / MANIFEST_NAME, json.dumps(data, indent=2, ensure_ascii=False))
 
 
 def _write_atomic(path: Path, text: str) -> None:
@@ -913,6 +951,19 @@ def _write_atomic(path: Path, text: str) -> None:
             fh.write(text)
         os.replace(str(tmp), str(path))
     except BaseException:  # also Ctrl+C: never leave a .tmp file behind
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _write_bytes_atomic(path: Path, data: bytes) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(str(tmp), str(path))
+    except BaseException:
         try:
             tmp.unlink()
         except OSError:
@@ -938,6 +989,21 @@ def apply(results: Iterable[ModStatus], mod_dir: Path, prune: bool, dry_run: boo
         except OSError as exc:
             say(f"  FAILED  could not create {mod_dir}: {describe_os_error(exc)}", error=True)
             return 1
+    try:
+        failures += _apply_changes(results, backup, prune, dry_run, say)
+    finally:  # even on Ctrl+C: record what was already changed, so it can be undone
+        try:
+            backup.finish()
+        except OSError as exc:
+            failures += 1
+            say(f"  FAILED  could not write the history record: {describe_os_error(exc)}", error=True)
+    if backup.used:
+        say(f"\nPrevious versions of changed or removed files were saved in:\n  {backup.dir}")
+    return failures
+
+
+def _apply_changes(results: Iterable[ModStatus], backup: "Backup", prune: bool, dry_run: bool, say) -> int:
+    failures = 0
     for r in results:
         try:
             if r.status in ("missing", "outdated") and r.expected is not None:
@@ -949,20 +1015,615 @@ def apply(results: Iterable[ModStatus], mod_dir: Path, prune: bool, dry_run: boo
                     if r.old_location and r.old_location != new_location:
                         say(f"          location: {r.old_location}")
                         say(f"                 -> {new_location}")
+                saved = None
                 if r.ugc_path.exists():
                     # Also for "missing": the file may have appeared since the scan.
-                    backup.copy(r.ugc_path)
+                    saved = backup.copy(r.ugc_path)
                 if not dry_run:
                     _write_atomic(r.ugc_path, r.expected)
+                    backup.record("update" if saved is not None else "create", r.ugc_path, r.name, saved)
             elif r.status == "orphan" and prune:
                 say(f"  remove  {r.ugc_path.name}  ({r.name})")
-                backup.move(r.ugc_path)
+                saved = backup.move(r.ugc_path)
+                if saved is not None:
+                    backup.record("remove", r.ugc_path, r.name, saved)
         except OSError as exc:
             failures += 1
             say(f"  FAILED  {r.ugc_path.name}: {describe_os_error(exc)}", error=True)
-    if backup.used:
-        say(f"\nPrevious versions of changed or removed files were saved in:\n  {backup.dir}")
     return failures
+
+
+@dataclass
+class HistoryChange:
+    file: str                 # ugc_<id>.mod
+    name: str                 # mod name (or the file name for older backups)
+    action: str               # create | update | remove | changed (older backups: unknown kind of change)
+    backup: Optional[str]     # backup file name inside the run folder, if any
+
+
+@dataclass
+class HistoryRun:
+    id: str                   # backup folder name, e.g. 20261128-131944 or 20261128-131944-2
+    time: str                 # e.g. 2026-11-28T13:19:44
+    changes: List[HistoryChange]
+    restore_of: Optional[str] = None
+    legacy: bool = False      # made before runs kept a record (only backups, no created files)
+
+
+def _run_sort_key(run_id: str) -> Tuple[str, int]:
+    m = _RUN_ID.fullmatch(run_id)
+    return (m.group(1) + m.group(2), int(m.group(3) or 1)) if m else ("", 0)
+
+
+def _really_in(path: Path, parent: str) -> bool:
+    """``path`` is directly inside the real folder ``parent``, not reached through a link or junction."""
+    try:
+        return not path.is_symlink() and os.path.dirname(os.path.realpath(path)) == parent
+    except (OSError, ValueError):
+        return False
+
+
+def _real_backup_root(root: Path) -> bool:
+    """``ugc_backups`` is a real folder in the mod folder, not a link or junction to somewhere else."""
+    return _really_in(root, os.path.realpath(root.parent))
+
+
+def _read_run(folder: Path) -> Optional[HistoryRun]:
+    m = _RUN_ID.fullmatch(folder.name)
+    if not m or not folder.is_dir() or not _really_in(folder, os.path.realpath(folder.parent)):
+        return None
+    real = os.path.realpath(folder)
+    d, t = m.group(1), m.group(2)
+    when = f"{d[:4]}-{d[4:6]}-{d[6:]}T{t[:2]}:{t[2:4]}:{t[4:]}"
+    manifest = folder / MANIFEST_NAME
+    changes: List[HistoryChange] = []
+    try:
+        data = json.loads(read_text(manifest)) if manifest.is_file() else None
+    except (OSError, ValueError):
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("changes"), list):
+        seen: Set[str] = set()
+        for c in data["changes"]:
+            if not isinstance(c, dict):
+                continue
+            file, action, bak = c.get("file"), c.get("action"), c.get("backup")
+            if not (isinstance(file, str) and _UGC_NAME.fullmatch(file)) or action not in ("create", "update", "remove"):
+                continue
+            if file in seen:
+                continue  # the first entry for a file holds what was there before the run
+            seen.add(file)
+            if bak is not None and not (isinstance(bak, str) and Path(bak).name == bak and (folder / bak).is_file()
+                                        and _really_in(folder / bak, real)):
+                bak = None
+            if action != "create" and bak is None:
+                continue  # its "before" backup is gone; a later one would be the wrong version
+            name = c.get("name") if isinstance(c.get("name"), str) else file
+            changes.append(HistoryChange(file, name, action, bak))
+        restore_of = data.get("restoreOf") if isinstance(data.get("restoreOf"), str) else None
+        return HistoryRun(folder.name, when, changes, restore_of)
+    # Older run (v1.0/v1.1): only backups, no record of what happened.
+    # name.bak is the first backup of a file in a run (what was there before); name.2.bak etc. came later.
+    try:
+        baks = [p.name for p in folder.iterdir() if p.name.endswith(".bak") and p.is_file() and _really_in(p, real)]
+    except OSError:
+        baks = []
+    first: Dict[str, Tuple[int, str]] = {}
+    for bak in baks:
+        m2 = re.fullmatch(r"(ugc_[0-9]+\.mod)(?:\.(\d+))?\.bak", bak)
+        if m2:
+            n = int(m2.group(2) or 1)
+            if m2.group(1) not in first or n < first[m2.group(1)][0]:
+                first[m2.group(1)] = (n, bak)
+    for file in sorted(first):
+        changes.append(HistoryChange(file, file, "changed", first[file][1]))
+    return HistoryRun(folder.name, when, changes, legacy=True)
+
+
+def list_history(mod_dir: Path) -> List[HistoryRun]:
+    """Every run that changed files in ``mod_dir``, newest first."""
+    root = absolute(mod_dir) / BACKUP_DIR_NAME
+    if not _real_backup_root(root):
+        return []
+    try:
+        folders = [p for p in root.iterdir() if _RUN_ID.fullmatch(p.name)]
+    except OSError:
+        return []
+    runs = [run for run in (_read_run(f) for f in folders) if run is not None and run.changes]
+    return sorted(runs, key=lambda r: _run_sort_key(r.id), reverse=True)
+
+
+def restore(mod_dir: Path, run_id: str, files: Optional[Iterable[str]] = None,
+            out: Optional[TextIO] = None) -> Tuple[int, List[str], Optional[Path]]:
+    """Undo a run (or just some of its files): put back what was there before it.
+
+    Files the run updated or removed get their backed-up version back; files it
+    created are moved away. The current files are backed up first, as a new run,
+    so a restore can itself be undone. Returns ``(failures, restored files,
+    folder of the new backups)``. Raises ``ValueError`` for an unknown run.
+    """
+    def say(text: str) -> None:
+        print(text, file=out if out is not None else sys.stdout)
+
+    mod_dir = absolute(mod_dir)
+    if not _RUN_ID.fullmatch(run_id or ""):
+        raise ValueError("unknown history entry")
+    folder = mod_dir / BACKUP_DIR_NAME / run_id
+    run = _read_run(folder) if _real_backup_root(folder.parent) else None
+    if run is None:
+        raise ValueError("unknown history entry")
+    wanted = None if files is None else set(files)
+    chosen = [c for c in run.changes if wanted is None or c.file in wanted]
+    backup = Backup(mod_dir, dry_run=False, restore_of=run_id)
+    failures = 0
+    restored: List[str] = []
+    try:
+        failures = _restore_changes(chosen, folder, mod_dir, backup, restored, say)
+    finally:  # even on Ctrl+C: record what was already restored, so it can be undone
+        try:
+            backup.finish()
+        except OSError as exc:
+            failures += 1
+            say(f"  FAILED  could not write the history record: {describe_os_error(exc)}")
+    return failures, restored, backup.dir
+
+
+def _restore_changes(chosen: List[HistoryChange], folder: Path, mod_dir: Path, backup: "Backup",
+                     restored: List[str], say) -> int:
+    failures = 0
+    for c in chosen:
+        target = mod_dir / c.file
+        try:
+            if c.action == "create":
+                if target.exists():
+                    saved = backup.move(target)
+                    backup.record("remove", target, c.name, saved)
+                    say(f"  remove  {c.file}  ({c.name}): it was created by that run")
+                    restored.append(c.file)
+            else:
+                data = (folder / c.backup).read_bytes()  # type: ignore[operator]
+                if target.is_file() and target.read_bytes() == data:
+                    say(f"  ok      {c.file}  ({c.name}): already as it was")
+                    continue
+                saved = backup.copy(target) if target.exists() else None
+                _write_bytes_atomic(target, data)
+                backup.record("update" if saved is not None else "create", target, c.name, saved)
+                say(f"  restore {c.file}  ({c.name})")
+                restored.append(c.file)
+        except OSError as exc:
+            failures += 1
+            say(f"  FAILED  {c.file}: {describe_os_error(exc)}")
+    return failures
+
+
+# --------------------------------------------------------------------------
+# Mod details: size, date, thumbnail, conflicts
+# --------------------------------------------------------------------------
+
+THUMBNAIL_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+                   ".gif": "image/gif"}
+THUMBNAIL_MAX_BYTES = 5 * 1024 * 1024
+MAX_CONFLICT_FILES = 500_000  # above this many game files in total, conflicts aren't worked out
+MAX_CONFLICT_WORK = 5_000_000  # nor when comparing them would take more steps than this
+_LINK_TAGS = (0xA000000C, 0xA0000003)  # Windows reparse tags of symlinks and junctions (mount points)
+
+
+@dataclass
+class ModFiles:
+    size: int = 0                  # bytes on disk (files in the mod folder, the zip included)
+    count: int = 0                 # number of files (for a zip mod: the files inside the zip)
+    newest: Optional[float] = None  # newest file time (roughly: when it was downloaded or updated)
+    game_files: Set[str] = field(default_factory=set)  # paths the game loads, lower-case, "/"-separated
+    replaces: List[str] = field(default_factory=list)  # replace_path folders, lower-case
+    dependencies: List[str] = field(default_factory=list)  # names of mods it's made for, lower-case
+    too_many: bool = False         # more game files than MAX_CONFLICT_FILES; game_files is left empty
+    error: Optional[str] = None    # parts of the mod that couldn't be read
+
+
+def _game_path(rel: str) -> Optional[str]:
+    """Normalised path of a file the game would load, or None for files at the top of the mod
+    (descriptor.mod, thumbnail, readme, ...), which the game doesn't load as content."""
+    rel = rel.replace("\\", "/").strip("/")
+    return rel.lower() if "/" in rel else None
+
+
+def _long_path(path: str) -> str:
+    """On Windows, the \\\\?\\ form of a path, so folders deeper than 260 characters can be read."""
+    if os.name != "nt" or path.startswith("\\\\?\\"):
+        return path
+    path = os.path.abspath(path)
+    return "\\\\?\\UNC\\" + path[2:] if path.startswith("\\\\") else "\\\\?\\" + path
+
+
+def _block_names(raw: str) -> List[str]:
+    """The names listed in a ``{ "A" "B" }`` block, lower-case."""
+    toks, _ = _tokenize(raw.strip()[1:-1]) if raw.strip().startswith("{") and raw.strip().endswith("}") else ([], [])
+    names = [(_unescape(t.text) if t.kind == "str" else t.text).strip().lower() for t in toks
+             if t.kind in ("str", "word")]
+    return [n for n in names if n]
+
+
+def mod_files(folder: Path, max_game_files: int = MAX_CONFLICT_FILES) -> ModFiles:
+    """Size, newest file time and game files of one downloaded workshop mod (folder or zip).
+
+    Links and junctions inside the mod are not followed. Folders that can't be read are
+    skipped and noted in ``error``; the rest is still counted.
+    """
+    info = ModFiles()
+    problems: List[str] = []
+    descriptor = folder / "descriptor.mod"
+    text: Optional[str] = None
+    archive: Optional[Path] = None
+    try:
+        if descriptor.is_file():
+            text = read_text(descriptor)
+        else:
+            found = choose_zip(folder)
+            if found is not None:
+                archive, text = found
+    except OSError as exc:
+        problems.append(f"descriptor.mod: {describe_os_error(exc)}")
+    latest_ok = time.time() + 2 * 86400  # ignore file times far in the future (a wrong clock)
+
+    unreadable = 0
+    first_error: Optional[OSError] = None
+    stack = [(_long_path(str(folder)), "")]
+    while stack:
+        path, rel = stack.pop()
+        try:
+            with os.scandir(path) as it:
+                entries = list(it)
+        except OSError as exc:
+            unreadable += 1
+            first_error = first_error or exc
+            continue
+        for entry in entries:
+            sub = f"{rel}/{entry.name}" if rel else entry.name
+            try:
+                st = entry.stat(follow_symlinks=False)  # from the folder listing on Windows: no file opened
+            except OSError as exc:
+                unreadable += 1
+                first_error = first_error or exc
+                continue
+            if getattr(st, "st_reparse_tag", 0) in _LINK_TAGS or stat.S_ISLNK(st.st_mode):
+                continue  # (other reparse points, e.g. OneDrive placeholders, are ordinary files here)
+            if stat.S_ISDIR(st.st_mode):
+                stack.append((entry.path, sub))
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            info.size += st.st_size
+            if archive is None:
+                info.count += 1
+            if 0 < st.st_mtime < latest_ok:
+                info.newest = st.st_mtime if info.newest is None else max(info.newest, st.st_mtime)
+            if archive is None and not info.too_many:
+                game = _game_path(sub)
+                if game:
+                    info.game_files.add(game)
+                    if len(info.game_files) > max_game_files:
+                        info.too_many = True
+                        info.game_files = set()
+    if unreadable:
+        problems.append(f"{unreadable} file(s) or folder(s) couldn't be read"
+                        + (f" ({describe_os_error(first_error)})" if first_error else ""))
+
+    if archive is not None:
+        try:
+            with zipfile.ZipFile(archive) as zf:
+                for n in zf.namelist():
+                    if n.endswith("/"):
+                        continue
+                    info.count += 1
+                    game = _game_path(n)
+                    if game and not info.too_many:
+                        info.game_files.add(game)
+                        if len(info.game_files) > max_game_files:
+                            info.too_many = True
+                            info.game_files = set()
+        except Exception as exc:  # corrupt or unsupported zip
+            problems.append(f"{archive.name} couldn't be read ({exc.__class__.__name__})")
+
+    if text:
+        for p in parse_pairs(text)[0]:
+            key = p.key.lower()
+            if key == "replace_path" and p.value:
+                folder_path = p.value.replace("\\", "/").strip("/").lower()
+                if folder_path and folder_path not in info.replaces:
+                    info.replaces.append(folder_path)
+            elif key == "dependencies" and p.value is None:
+                info.dependencies += [n for n in _block_names(p.raw) if n not in info.dependencies]
+    info.error = "; ".join(problems) or None
+    return info
+
+
+@dataclass
+class Conflict:
+    other: str                     # the other mod's workshop id
+    files: int                     # how many files both change
+    examples: List[str]            # a few of them
+    replaced: List[str] = field(default_factory=list)  # folders the other mod replaces (replace_path)
+    replacing: List[str] = field(default_factory=list)  # folders this mod replaces that the other changes
+    intended: bool = False         # one of the two lists the other as a dependency (a submod or patch)
+
+
+def find_conflicts(mods: Dict[str, ModFiles], names: Optional[Dict[str, str]] = None,
+                   examples: int = 3) -> Optional[Dict[str, List[Conflict]]]:
+    """Mods that change the same game files, or replace a folder another mod has files in.
+
+    Returns, for each mod id with conflicts, one entry per other mod; or None when
+    there are too many files to compare in reasonable time. ``names`` (mod id ->
+    name) lets a submod or patch that lists the other mod in ``dependencies`` be
+    marked ``intended``.
+    """
+    if any(m.too_many for m in mods.values()) or sum(len(m.game_files) for m in mods.values()) > MAX_CONFLICT_FILES:
+        return None
+    owners: Dict[str, List[str]] = {}
+    for wid in sorted(mods):
+        for f in mods[wid].game_files:
+            owners.setdefault(f, []).append(wid)
+    # Files with the same set of owners are handled together, so 100 mods sharing the
+    # same 3,000 files is one group (10,000 pairs), not 3,000 x 10,000 steps.
+    groups: Dict[Tuple[str, ...], List[str]] = {}
+    for f, ids in owners.items():
+        if len(ids) > 1:
+            groups.setdefault(tuple(ids), []).append(f)
+    if sum(len(ids) * len(ids) for ids in groups) > MAX_CONFLICT_WORK:
+        return None
+    counts: Dict[Tuple[str, str], int] = {}
+    samples: Dict[Tuple[str, str], List[str]] = {}
+    for ids in sorted(groups):
+        files = groups[ids]
+        few = sorted(files)[:examples]
+        for a in ids:
+            for b in ids:
+                if a != b:
+                    counts[(a, b)] = counts.get((a, b), 0) + len(files)
+                    got = samples.setdefault((a, b), [])
+                    if len(got) < examples:  # groups come in sorted order, so these are the first few
+                        got.extend(few[:examples - len(got)])
+    # replace_path empties one folder of the game (not its subfolders) before the mod's files load.
+    folders_of = {wid: {f.rsplit("/", 1)[0] for f in m.game_files} for wid, m in mods.items()}
+    replacing: Dict[Tuple[str, str], List[str]] = {}
+    for a, ma in mods.items():
+        for folder in ma.replaces:
+            for b in mods:
+                if a != b and folder in folders_of[b]:
+                    replacing.setdefault((a, b), []).append(folder)
+    named = {wid: (names or {}).get(wid, "").strip().lower() for wid in mods}
+
+    def made_for(a: str, b: str) -> bool:
+        return bool(named[b]) and named[b] in mods[a].dependencies
+
+    result: Dict[str, List[Conflict]] = {}
+    for a, b in sorted(set(counts) | set(replacing) | {(b, a) for a, b in replacing}):
+        result.setdefault(a, []).append(Conflict(
+            other=b, files=counts.get((a, b), 0), examples=sorted(samples.get((a, b), []))[:examples],
+            replaced=sorted(replacing.get((b, a), [])), replacing=sorted(replacing.get((a, b), [])),
+            intended=made_for(a, b) or made_for(b, a)))
+    return result
+
+
+def find_thumbnail(folder: Path) -> Optional[Path]:
+    """The mod's preview picture (its descriptor's ``picture``, else thumbnail.png), if safe to show."""
+    names: List[str] = []
+    try:
+        descriptor = folder / "descriptor.mod"
+        if descriptor.is_file():
+            picture = parse_descriptor(read_text(descriptor)).get("picture")
+            if picture:
+                names.append(picture)
+    except OSError:
+        pass
+    names.append("thumbnail.png")
+    for name in names:
+        if Path(name).name != name or "\\" in name or ":" in name:
+            continue  # only a plain file name right inside the mod folder
+        path = folder / name
+        try:
+            if (path.suffix.lower() in THUMBNAIL_TYPES and path.is_file() and not path.is_symlink()
+                    and 0 < path.stat().st_size <= THUMBNAIL_MAX_BYTES):
+                return path
+        except OSError:
+            continue
+    return None
+
+
+_IMAGE_MAGIC = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"),
+                (b"GIF87a", "image/gif"), (b"GIF89a", "image/gif"))
+
+
+def image_type(data: bytes) -> Optional[str]:
+    """The image type from the file's first bytes (not its name), or None if it isn't a known image."""
+    for magic, kind in _IMAGE_MAGIC:
+        if data.startswith(magic):
+            return kind
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+# --------------------------------------------------------------------------
+# Optional online checks (only when switched on in the app)
+# --------------------------------------------------------------------------
+
+STEAM_DETAILS_URL = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/"
+REPO = "ohjayp3/Hearts-of-Iron-Steam-Workshop-Checker"
+GITHUB_LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
+RELEASES_PAGE = f"https://github.com/{REPO}/releases"
+WORKSHOP_PAGE = "https://steamcommunity.com/sharedfiles/filedetails/?id="
+ONLINE_TIMEOUT = 15            # seconds per request
+ONLINE_MAX_BYTES = 5_000_000   # largest reply read
+STEAM_BATCH = 100              # workshop ids per request
+
+
+class OnlineError(Exception):
+    """A plain-English reason an online check didn't work (``status``: the HTTP error code, if any)."""
+
+    def __init__(self, message: str, status: Optional[int] = None):
+        super().__init__(message)
+        self.status = status
+
+
+def _test_url(env: str, default: str) -> str:
+    """Tests may point the online checks at a local fake server, never anywhere else."""
+    from urllib.parse import urlsplit
+    value = os.environ.get(env, "")
+    try:
+        parts = urlsplit(value)
+        local = (parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost") and parts.port
+                 and "@" not in parts.netloc)
+    except ValueError:
+        local = False
+    return value if local else default
+
+
+def _fetch_json(url: str, data: Optional[bytes] = None) -> Any:
+    import http.client
+    import urllib.error
+    import urllib.request
+    request = urllib.request.Request(url, data=data, headers={
+        "User-Agent": "HOI4WorkshopChecker", "Accept": "application/json",
+        **({"Content-Type": "application/x-www-form-urlencoded"} if data is not None else {})})
+    try:
+        with urllib.request.urlopen(request, timeout=ONLINE_TIMEOUT) as res:
+            body = res.read(ONLINE_MAX_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        raise OnlineError(f"the server answered with error {exc.code}", exc.code)
+    except (urllib.error.URLError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise OnlineError(f"couldn't connect ({reason})")
+    except (http.client.HTTPException, ValueError) as exc:  # a broken or cut-off answer (proxy, captive portal, ...)
+        raise OnlineError(f"the connection broke off ({exc.__class__.__name__})")
+    if len(body) > ONLINE_MAX_BYTES:
+        raise OnlineError("the answer was unexpectedly large")
+    try:
+        return json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise OnlineError("the answer wasn't in the expected format")
+
+
+def fetch_workshop_details(ids: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+    """Steam's public Workshop details for these mods: ``{id: {"result", "time_updated", "title"}}``.
+
+    Only the workshop ids are sent. ``result`` 1 means the item exists; anything
+    else means it was removed or made private. Raises ``OnlineError``.
+    """
+    from urllib.parse import urlencode
+    wanted = [i for i in dict.fromkeys(ids) if _DIGITS.fullmatch(i)]
+    url = _test_url("HOI4_CHECKER_STEAM_API", STEAM_DETAILS_URL)
+    found: Dict[str, Dict[str, Any]] = {}
+    for start in range(0, len(wanted), STEAM_BATCH):
+        batch = wanted[start:start + STEAM_BATCH]
+        form = [("itemcount", str(len(batch)))] + [(f"publishedfileids[{n}]", wid) for n, wid in enumerate(batch)]
+        data = _fetch_json(url, urlencode(form).encode("ascii"))
+        items = data.get("response", {}).get("publishedfiledetails") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            raise OnlineError("Steam's answer wasn't in the expected format")
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            wid = str(item.get("publishedfileid", ""))
+            if wid not in batch:
+                continue
+            updated = item.get("time_updated")
+            found[wid] = {
+                "result": item.get("result") if isinstance(item.get("result"), int) else 0,
+                "time_updated": updated if isinstance(updated, int) and updated > 0 else None,
+                "title": item.get("title") if isinstance(item.get("title"), str) else None,
+            }
+    return found
+
+
+_ACF_ITEM_TIME = re.compile(r'"(\d+)"\s*\{[^{}]*?"timeupdated"\s*"(\d+)"', re.IGNORECASE)
+
+
+def read_workshop_acf(library: Path) -> Dict[str, int]:
+    """When Steam last updated each installed workshop item (from Steam's own record), if available."""
+    path = library / "steamapps" / "workshop" / f"appworkshop_{HOI4_APP_ID}.acf"
+    try:
+        text = read_text(path)
+    except OSError:
+        return {}
+    start = text.lower().find('"workshopitemsinstalled"')
+    if start < 0:
+        return {}
+    depth, begin, end = 0, -1, -1
+    for i in range(start, len(text)):
+        if text[i] == "{":
+            depth += 1
+            if begin < 0:
+                begin = i
+        elif text[i] == "}":
+            depth -= 1
+            if depth == 0 and begin >= 0:
+                end = i
+                break
+    section = text[begin:end] if begin >= 0 and end > begin else ""
+    return {m.group(1): int(m.group(2)) for m in _ACF_ITEM_TIME.finditer(section)}
+
+
+def update_state(remote: Optional[Dict[str, Any]], steam_time: Optional[int],
+                 file_time: Optional[float]) -> Tuple[str, Optional[float], str]:
+    """``(state, local time, source)``: state is update / maybe / current / gone / unknown.
+
+    Steam's own record of the installed version is used when there is one. Otherwise
+    the newest file time in the mod folder stands in for "when it was downloaded";
+    that isn't reliable (downloaders and unpacked zips can keep the author's file
+    times), so a newer Workshop version then only counts as "maybe".
+    """
+    if remote is None:
+        return "unknown", None, ""
+    if remote["result"] != 1:
+        return "gone", None, ""
+    published = remote["time_updated"]
+    if published is None:
+        return "unknown", None, ""
+    if steam_time:
+        return ("update" if published > steam_time else "current"), float(steam_time), "steam"
+    if file_time is not None:
+        # A minute's leeway for clocks and for files being written during a download.
+        return ("maybe" if published > file_time + 60 else "current"), file_time, "files"
+    return "unknown", None, ""
+
+
+def version_numbers(text: str) -> Tuple[int, ...]:
+    """(1, 2) for "v1.2" or "1.2.0"; for a pre-release like "1.2-rc1", the release it leads to: (1, 2)."""
+    text = re.split(r"[-+ ]", (text or "").strip(), maxsplit=1)[0]
+    numbers = [int(n) for n in re.findall(r"\d+", text)]
+    while numbers and numbers[-1] == 0:
+        numbers.pop()  # 1.1 == 1.1.0
+    return tuple(numbers)
+
+
+def is_newer_version(candidate: str, current: str) -> bool:
+    """Is ``candidate`` a later version than ``current``? A pre-release comes just before its release."""
+    a, b = version_numbers(candidate), version_numbers(current)
+    if not a or not b:
+        return False
+
+    def final(text: str) -> int:
+        # "-rc1" marks a pre-release; "+build" info (even with a "-" in it) and spaces don't.
+        return 0 if re.search(r"\d-", (text or "").strip().split("+", 1)[0]) else 1
+
+    return (a, final(candidate)) > (b, final(current))
+
+
+def fetch_latest_release() -> Dict[str, str]:
+    """The newest published release of this checker: ``{"version", "url"}``. Raises ``OnlineError``."""
+    try:
+        data = _fetch_json(_test_url("HOI4_CHECKER_GITHUB_API", GITHUB_LATEST_URL))
+    except OnlineError as exc:
+        if exc.status == 404:  # GitHub says this for private projects and for ones with no release yet
+            raise OnlineError("GitHub has no public release of the checker to compare with "
+                              "(its project page may be private)", 404)
+        raise
+    if not isinstance(data, dict):
+        raise OnlineError("GitHub's answer wasn't in the expected format")
+    tag = data.get("tag_name")
+    if not isinstance(tag, str) or not re.fullmatch(r"[vV]?\d+(\.\d+)*", tag) or not version_numbers(tag):
+        raise OnlineError("GitHub's answer wasn't in the expected format")
+    # The link is built here, not taken from the answer: only ever this project's own release page.
+    return {"version": tag, "url": f"{RELEASES_PAGE}/tag/{tag}"}
 
 
 def apply_if_unchanged(agreed: Dict[str, Tuple[str, Optional[str]]], workshop_dirs: Iterable[Path],

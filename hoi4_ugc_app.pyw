@@ -51,12 +51,27 @@ sys.path.insert(0, str(HERE))
 import hoi4_ugc as core  # noqa: E402
 
 UI_FILE = RESOURCES / "ui" / "index.html"
+
+
+def _app_version() -> str:
+    """The release this .exe was built for; "source" when running the script."""
+    try:
+        version = json.loads((RESOURCES / "app_version.json").read_text(encoding="utf-8")).get("version")
+        if isinstance(version, str) and core.version_numbers(version):
+            return version  # "0.0.0" (a test build, not a release) counts as no version
+    except (OSError, ValueError, AttributeError):
+        pass
+    return os.environ.get("HOI4_CHECKER_VERSION", "source")
+
+
+APP_VERSION = _app_version()
 PROFILE_PREFIX = "hoi4-workshop-checker-"
 LAUNCH_TIMEOUT = 30      # seconds for the app window to load before using the default browser
 STARTUP_TIMEOUT = 300    # give up if no window ever connects
 PRESENCE_GRACE = 10      # seconds with no open window (e.g. during a reload) before quitting
 PRESENCE_ROUND = 50      # each presence request is answered after this long, then renewed
 MAX_BODY = 1_000_000
+MAX_HISTORY = 200        # history entries shown
 CUSTOM_HEADER = "X-HOI4-Checker"   # forces a CORS preflight for any cross-site request
 
 DETAILS = {
@@ -109,6 +124,25 @@ def same_secret(given: Any, expected: str) -> bool:
     return secrets.compare_digest(given.encode("utf-8", "replace"), expected.encode("utf-8"))
 
 
+def local_iso(when: Optional[float]) -> Optional[str]:
+    """A file time as local "YYYY-MM-DDTHH:MM:SS", or None if it's missing or can't be shown."""
+    if not when:
+        return None
+    try:
+        return time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(when))
+    except (OSError, OverflowError, ValueError):  # e.g. a negative time or a far-future year on Windows
+        return None
+
+
+def picture_version(folder: Path) -> Optional[str]:
+    """For a mod with a picture: its file time in nanoseconds (part of the picture's address)."""
+    path = core.find_thumbnail(folder)
+    try:
+        return str(max(path.stat().st_mtime_ns, 0)) if path is not None else None
+    except OSError:
+        return None
+
+
 def mod_json(r: core.ModStatus, game_version: Optional[str] = None) -> Dict[str, Any]:
     if r.status == "orphan":
         details = f"The mod's folder is gone (usually an unsubscribed mod). {r.detail}."
@@ -152,16 +186,23 @@ def load_settings(path: Optional[Path]) -> Dict[str, Any]:
         return {}
 
 
-def save_settings(path: Optional[Path], data: Dict[str, Any]) -> None:
+def save_settings(path: Optional[Path], data: Dict[str, Any]) -> Optional[str]:
+    """Write the settings; returns why it couldn't, or None when saved (or nothing to save to)."""
     if path is None:
-        return
+        return None
+    tmp = path.with_name(f"{path.name}.{os.getpid()}-{threading.get_ident()}.tmp")  # one per writer
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
         tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
         os.replace(str(tmp), str(path))
+        return None
     except OSError as exc:
         log(f"could not save settings: {exc}")
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        return core.describe_os_error(exc)
 
 
 class ApiError(Exception):
@@ -192,6 +233,19 @@ class Session:
         self.settings_file = settings_file
         self.explicit_folders = workshop_dirs is not None or mod_dir is not None
         self.prefs: Dict[str, Any] = load_settings(settings_file)  # also used when nothing is saved to disk
+        self.settings_lock = threading.Lock()  # so two changes at once can't undo each other
+        self.details_cache: Optional[Dict[str, Any]] = None
+        self.details_lock = threading.Lock()  # one details computation at a time; others reuse it
+        # Workshop folder -> ModFiles, reused by the re-check after Fix or Undo (which don't touch
+        # workshop folders). Emptied by every Check, so a mod Steam updated is always read again.
+        self.files_cache: Dict[str, core.ModFiles] = {}
+        self.picture_folders: Dict[str, Path] = {}  # mod id -> workshop folder, from the latest check
+        self.updates_cache: Optional[Dict[str, Any]] = None
+        self.updates_lock = threading.Lock()  # one Steam request per check, not one per click
+        # Steam's answer, reused after Fix or Undo (same mods); asked again on every Check.
+        self.remote_cache: Optional[Tuple[Set[str], Dict[str, Dict[str, Any]]]] = None
+        self.latest_release: Optional[Dict[str, str]] = None
+        self.release_lock = threading.Lock()
 
         if workshop_dirs is None:
             found = core.discover(core.default_steam_roots())
@@ -264,6 +318,7 @@ class Session:
             "gameDir": game_dir,
             "remembered": remembered,
             "launcher": launcher,
+            "online": self._online(),
             "unreachable": [str(d) for d in self.unreachable],
         }
 
@@ -272,11 +327,15 @@ class Session:
     def _settings(self) -> Dict[str, Any]:
         return dict(load_settings(self.settings_file) if self.settings_file else self.prefs)
 
-    def _save(self, **updates: Any) -> None:
-        merged = self._settings()
-        merged.update(updates)
-        self.prefs = merged
-        save_settings(self.settings_file, merged)
+    def _save(self, **updates: Any) -> Optional[str]:
+        """Change some settings (read, merge and write as one step). Returns why saving failed, if it did."""
+        with self.settings_lock:
+            merged = self._settings()
+            merged.update(updates)
+            problem = save_settings(self.settings_file, merged)
+            if problem is None:
+                self.prefs = merged  # only what was really saved
+            return problem
 
     # -- "keep the launcher set to GOG" -----------------------------------------
 
@@ -322,12 +381,27 @@ class Session:
         found = core.detect_game_version(libraries)
         return found[1] if found else None
 
+    def _online(self) -> Dict[str, Any]:
+        prefs = self._settings()
+        return {"modUpdates": bool(prefs.get("checkModUpdates")), "appUpdates": bool(prefs.get("checkAppUpdates")),
+                "version": APP_VERSION}
+
     def settings(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        for key, pref in (("modUpdates", "checkModUpdates"), ("appUpdates", "checkAppUpdates")):
+            if key in body:
+                problem = self._save(**{pref: bool(body.get(key))})
+                if key == "modUpdates":
+                    self.updates_cache = None
+                if problem:
+                    raise ApiError(500, "settings", f"Couldn't save that setting ({problem}). "
+                                                    "Check that your user folder isn't full or read-only.")
+        if "keepGog" not in body and "gameDir" not in body:
+            return {"online": self._online()}
         if "keepGog" in body:
             self._save(keepGog=bool(body.get("keepGog")))
         game_dir = self._game_dir(body) or self._known_game_dir()
         with self.work_lock:
-            return {"launcher": self._launcher(game_dir)}
+            return {"launcher": self._launcher(game_dir), "online": self._online()}
 
     def _game_dir(self, body: Dict[str, Any]) -> Optional[Path]:
         """The game folder the user chose, if any (only used for the version check)."""
@@ -384,7 +458,11 @@ class Session:
             "emptied": emptied,
             "gameDir": game_dir,
             "agreed": {str(r.ugc_path): (r.status, r.expected) for r in results},
+            # Workshop folders of this check: the only places details and thumbnails are read from.
+            "folders": {r.workshop_id: r.mod_folder for r in results if r.mod_folder is not None},
+            "names": {r.workshop_id: r.name for r in results},
         }
+        self.picture_folders = dict(self.checked["folders"])
         counts: Dict[str, int] = {}
         for r in results:
             counts[r.status] = counts.get(r.status, 0) + 1
@@ -405,6 +483,8 @@ class Session:
         emptied = self.emptied if [str(d) for d in dirs] == auto else []
         with self.work_lock:
             results = core.scan(dirs, mod_dir, emptied)
+            self.files_cache = {}  # read every workshop folder afresh after a Check
+            self.remote_cache = None
             result = self._result(results, mod_dir, dirs, emptied, game_dir)
             found = Path(result["game"]["folder"]) if result["game"] else game_dir
             result["launcher"] = self._launcher(found)
@@ -440,6 +520,211 @@ class Session:
         start = full_path(body.get("current"))
         initial = str(start) if start is not None and start.is_dir() else ""
         return {"path": pick_folder(title, initial, self)}
+
+    # -- mod details --------------------------------------------------------------------
+
+    def details(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        with self.details_lock:  # a second request for the same check waits for the first one's answer
+            checked = self.checked
+            if checked is None or body.get("checkId") != checked["id"]:
+                raise ApiError(409, "stale", "Press Check mods again.")
+            cached = self.details_cache
+            if cached is not None and cached["checkId"] == checked["id"]:
+                return cached
+            files = self._mod_files(checked)
+            steam_times = self._steam_times(checked)
+            conflicts = core.find_conflicts(files, checked["names"])
+            if conflicts is None:  # too many to compare: don't keep millions of paths around until the next Check
+                for info in files.values():
+                    if info.game_files:
+                        info.game_files = set()
+                        info.too_many = True
+            mods: Dict[str, Any] = {}
+            for wid, info in files.items():
+                updated = steam_times.get(wid) or info.newest  # Steam's own record first
+                mods[wid] = {
+                    "size": info.size,
+                    "files": info.count,
+                    "updated": local_iso(updated),
+                    "updatedFrom": "steam" if steam_times.get(wid) else "files",
+                    "thumb": picture_version(checked["folders"][wid]),
+                    "error": info.error,
+                    "conflicts": [{"id": c.other, "name": checked["names"].get(c.other, c.other), "files": c.files,
+                                   "examples": c.examples, "replaced": c.replaced, "replacing": c.replacing,
+                                   "intended": c.intended}
+                                  for c in (conflicts or {}).get(wid, [])],
+                }
+            result = {"checkId": checked["id"], "mods": mods, "conflictsSkipped": conflicts is None}
+            self.details_cache = result
+            return result
+
+    def _mod_files(self, checked: Dict[str, Any]) -> Dict[str, core.ModFiles]:
+        """Size, files and times of each mod of a check (call with details_lock held)."""
+        cache = self.files_cache  # a Check replaces it; results read before that mustn't go in the new one
+        files: Dict[str, core.ModFiles] = {}
+        budget = core.MAX_CONFLICT_FILES  # game file paths kept for the whole library, not per mod
+        for wid, folder in sorted(checked["folders"].items()):
+            if self.checked is not checked:
+                raise ApiError(409, "stale", "Press Check mods again.")  # a newer check started
+            key = str(folder)
+            info = cache.get(key)
+            if info is None:
+                info = core.mod_files(folder, max_game_files=max(budget, 0))
+                if self.checked is checked:
+                    cache[key] = info
+            budget -= len(info.game_files)
+            files[wid] = info
+        if self.checked is not checked:
+            raise ApiError(409, "stale", "Press Check mods again.")
+        return files
+
+    @staticmethod
+    def _steam_times(checked: Dict[str, Any]) -> Dict[str, int]:
+        """When Steam installed each mod's current version, from Steam's own records (no internet)."""
+        times: Dict[str, int] = {}
+        for d in checked["dirs"]:
+            try:
+                times.update(core.read_workshop_acf(core.library_of(d)))
+            except IndexError:
+                pass
+        return times
+
+    def thumbnail(self, wid: str) -> Optional[Tuple[bytes, str]]:
+        """A mod's picture as (bytes, type), only for mods from the latest check."""
+        folder = self.picture_folders.get(wid)
+        path = core.find_thumbnail(folder) if folder is not None else None
+        if path is None:
+            return None
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read(core.THUMBNAIL_MAX_BYTES + 1)
+        except OSError:
+            return None
+        kind = core.image_type(data)
+        if kind is None or len(data) > core.THUMBNAIL_MAX_BYTES:
+            return None
+        return data, kind
+
+    # -- optional online checks -------------------------------------------------------
+
+    def updates(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Ask Steam's public Workshop service which mods have a newer version (opt-in)."""
+        if not self._settings().get("checkModUpdates"):
+            raise ApiError(409, "off", "Checking for mod updates is switched off.")
+        with self.updates_lock:
+            checked = self.checked
+            if checked is None or body.get("checkId") != checked["id"]:
+                raise ApiError(409, "stale", "Press Check mods again.")
+            cached = self.updates_cache
+            if cached is not None and cached["checkId"] == checked["id"]:
+                return cached
+            folders: Dict[str, Path] = checked["folders"]
+            steam_times = self._steam_times(checked)
+            ids = set(folders)
+            if self.remote_cache is not None and self.remote_cache[0] == ids:
+                remote = self.remote_cache[1]
+            else:
+                try:
+                    remote = core.fetch_workshop_details(sorted(ids))  # sends only the workshop ids
+                except core.OnlineError as exc:
+                    raise ApiError(502, "online", f"Couldn't check the Steam Workshop: {exc}. Try again later.")
+                if self.checked is checked:  # a Check started meanwhile wants a fresh answer
+                    self.remote_cache = (ids, remote)
+            missing = [wid for wid in folders if wid not in steam_times]
+            files: Dict[str, core.ModFiles] = {}
+            if missing:
+                with self.details_lock:
+                    files = self._mod_files(checked)
+            mods: Dict[str, Any] = {}
+            for wid in folders:
+                file_time = files[wid].newest if wid in files else None
+                state, local, source = core.update_state(remote.get(wid), steam_times.get(wid), file_time)
+                published = remote.get(wid, {}).get("time_updated")
+                mods[wid] = {"state": state, "source": source, "remote": local_iso(published), "local": local_iso(local)}
+            log(f"workshop update check: {sum(1 for m in mods.values() if m['state'] == 'update')} update(s), "
+                f"{sum(1 for m in mods.values() if m['state'] == 'maybe')} possible")
+            result = {"checkId": checked["id"], "mods": mods}
+            if self.checked is checked and self._settings().get("checkModUpdates"):
+                self.updates_cache = result
+            return result
+
+    def app_update(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Is a newer release of this checker out? (opt-in; asks GitHub once per run)"""
+        if not self._settings().get("checkAppUpdates"):
+            return {"update": None, "current": APP_VERSION}
+        with self.release_lock:  # asks GitHub at most once per run
+            if self.latest_release is None:
+                try:
+                    self.latest_release = core.fetch_latest_release()
+                except core.OnlineError as exc:
+                    log(f"app update check failed: {exc}")
+                    return {"update": None, "current": APP_VERSION, "error": str(exc)}
+            latest = self.latest_release
+        newer = core.is_newer_version(latest["version"], APP_VERSION)
+        return {"update": latest if newer else None, "current": APP_VERSION}
+
+    def open_url(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Open a Workshop page or this project's release page in the normal browser. Nothing else."""
+        kind = body.get("kind")
+        if kind == "workshop" and isinstance(body.get("id"), str) and core._DIGITS.fullmatch(body["id"]):
+            url = core.WORKSHOP_PAGE + body["id"]
+        elif kind == "release":
+            url = self.latest_release["url"] if self.latest_release else core.RELEASES_PAGE
+        else:
+            raise ApiError(400, "url", "Bad request")
+        webbrowser.open(url)
+        return {"ok": True}
+
+    # -- history and undo -------------------------------------------------------------
+
+    def _history_mod_dir(self, body: Dict[str, Any]) -> Path:
+        mod_dir = full_path(body.get("modDir"))
+        if mod_dir is None:
+            raise ApiError(400, "moddir", "Enter the full path of your HOI4 mod folder first.")
+        return mod_dir
+
+    def history(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        mod_dir = self._history_mod_dir(body)
+        runs = core.list_history(mod_dir)[:MAX_HISTORY]
+        launcher = []
+        pattern = re.compile(r"launcher-settings\.(\d{8})-(\d{6})(?:-(\d+))?\.json\.bak")
+
+        def newest_first(path: Path) -> Tuple[str, int]:
+            m = pattern.fullmatch(path.name)
+            return (m.group(1) + m.group(2), int(m.group(3) or 1)) if m else ("", 0)
+
+        for path in sorted(self._backup_dir().glob("launcher-settings.*.json.bak"), key=newest_first,
+                           reverse=True)[:MAX_HISTORY]:
+            m = pattern.fullmatch(path.name)
+            if m and not path.is_symlink():
+                d, t = m.group(1), m.group(2)
+                launcher.append({"time": f"{d[:4]}-{d[4:6]}-{d[6:]}T{t[:2]}:{t[2:4]}:{t[4:]}", "backup": str(path)})
+        return {
+            "runs": [{"id": r.id, "time": r.time, "restoreOf": r.restore_of, "legacy": r.legacy,
+                      "changes": [{"file": c.file, "name": c.name, "action": c.action} for c in r.changes]}
+                     for r in runs],
+            "launcher": launcher,
+            "backupDir": str(mod_dir / core.BACKUP_DIR_NAME),
+        }
+
+    def restore(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        mod_dir = self._history_mod_dir(body)
+        run_id = body.get("runId")
+        files = body.get("files")
+        if files is not None and not (isinstance(files, list) and all(isinstance(f, str) for f in files)):
+            raise ApiError(400, "files", "Bad request")
+        if not isinstance(run_id, str):
+            raise ApiError(400, "history", "Bad request")
+        with self.work_lock:
+            out = io.StringIO()
+            try:
+                failures, restored, folder = core.restore(mod_dir, run_id, files, out=out)
+            except ValueError:
+                raise ApiError(404, "history", "That history entry no longer exists. Open History again.")
+            self.checked = None  # any earlier check is out of date now
+        log(f"restored {len(restored)} file(s) from {run_id} ({failures} failed)")
+        return {"failures": failures, "restored": restored, "log": out.getvalue(),
+                "backupDir": str(folder) if folder else None}
 
     def open_folder(self, body: Dict[str, Any]) -> Dict[str, Any]:
         folder = full_path(body.get("path"))
@@ -612,7 +897,7 @@ def page_and_csp() -> Tuple[bytes, str]:
     page = UI_FILE.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
     hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(m.group(1)).digest()).decode() + "'"
                       for m in _SCRIPT_RE.finditer(page))
-    csp = (f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src data:; "
+    csp = (f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src 'self' data:; "
            "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
     return page, csp
 
@@ -647,13 +932,12 @@ def make_handler(session: Session):
 
         def _send(self, status: int, body: bytes, content_type: str,
                   extra: Optional[Dict[str, str]] = None) -> None:
+            headers = {"Content-Type": content_type, "Content-Length": str(len(body)),
+                       "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                       "Referrer-Policy": "no-referrer"}
+            headers.update(extra or {})  # e.g. thumbnails may be cached
             self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
-            for k, v in (extra or {}).items():
+            for k, v in headers.items():
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
@@ -661,8 +945,27 @@ def make_handler(session: Session):
         def _json(self, status: int, data: Dict[str, Any]) -> None:
             self._send(status, json.dumps(data).encode("utf-8"), "application/json; charset=utf-8")
 
+        def _send_thumbnail(self, url) -> None:
+            if not self._cookie_ok():
+                self._send(403, b"Forbidden", "text/plain; charset=utf-8")
+                return
+            query = parse_qs(url.query)
+            # "v" is the picture's file time: it only makes the address change when the picture does,
+            # so the window can keep pictures cached across checks.
+            wid, version = query.get("id", [""])[0], query.get("v", [""])[0]
+            found = session.thumbnail(wid) if wid.isdigit() and version.isdigit() else None
+            if found is None:
+                self._send(404, b"Not found", "text/plain; charset=utf-8")
+                return
+            data, kind = found
+            self._send(200, data, kind, {"Cache-Control": "private, max-age=3600",
+                                         "Content-Security-Policy": "default-src 'none'; sandbox"})
+
         def do_GET(self) -> None:  # noqa: N802
             url = urlparse(self.path)
+            if self._host_ok() and url.path == "/thumb":
+                self._send_thumbnail(url)
+                return
             if not self._host_ok() or url.path != "/":
                 self._send(404 if self._host_ok() else 403, b"Not found", "text/plain; charset=utf-8")
                 return
@@ -753,6 +1056,12 @@ def make_handler(session: Session):
                 "/api/browse": session.browse,
                 "/api/open-folder": session.open_folder,
                 "/api/settings": session.settings,
+                "/api/history": session.history,
+                "/api/details": session.details,
+                "/api/updates": session.updates,
+                "/api/app-update": session.app_update,
+                "/api/open-url": session.open_url,
+                "/api/restore": session.restore,
             }
             handler = routes.get(url.path)
             if handler is None:

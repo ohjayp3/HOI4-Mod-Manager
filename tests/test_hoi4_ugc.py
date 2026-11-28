@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 import zipfile
@@ -11,8 +12,10 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/fake_api.py
 
 import hoi4_ugc  # noqa: E402
+from fake_api import FakeApi, steam_reply  # noqa: E402
 
 
 def run_main(args):
@@ -774,6 +777,413 @@ class LocationTests(unittest.TestCase):
 
 
 # --------------------------------------------------------------------------
+# History and undo
+# --------------------------------------------------------------------------
+
+class HistoryTests(Base):
+    def files(self):
+        return {p.name: p.read_text(encoding="utf-8") for p in self.mod_dir.glob("*.mod")}
+
+    def fix(self, prune=False):
+        quiet(hoi4_ugc.apply, hoi4_ugc.scan([self.workshop], self.mod_dir), self.mod_dir,
+              prune=prune, dry_run=False)
+
+    def setup_mods(self):
+        self.add_mod("1", 'name="A"\n')
+        self.add_mod("2", 'name="B"\n')
+        self.write_ugc("2", 'name="B"\npath="old"\n')
+        self.write_ugc("9", f'name="Gone"\npath="{(self.workshop / "9").as_posix()}"\n')
+
+    def test_each_run_records_what_it_did(self):
+        self.setup_mods()
+        self.fix(prune=True)
+        runs = hoi4_ugc.list_history(self.mod_dir)
+        self.assertEqual(len(runs), 1)
+        changes = {c.file: (c.name, c.action, c.backup) for c in runs[0].changes}
+        self.assertEqual(changes, {"ugc_1.mod": ("A", "create", None),
+                                   "ugc_2.mod": ("B", "update", "ugc_2.mod.bak"),
+                                   "ugc_9.mod": ("Gone", "remove", "ugc_9.mod.bak")})
+        self.assertFalse(runs[0].legacy)
+        self.assertRegex(runs[0].time, r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d$")
+
+    def test_dry_run_and_nothing_to_do_leave_no_history(self):
+        self.setup_mods()
+        quiet(hoi4_ugc.apply, hoi4_ugc.scan([self.workshop], self.mod_dir), self.mod_dir, prune=True, dry_run=True)
+        self.assertEqual(hoi4_ugc.list_history(self.mod_dir), [])
+        self.fix()
+        self.fix()  # second run has nothing to do
+        self.assertEqual(len(hoi4_ugc.list_history(self.mod_dir)), 1)
+
+    def test_undo_whole_run_and_undo_the_undo(self):
+        self.setup_mods()
+        before = self.files()
+        self.fix(prune=True)
+        fixed = self.files()
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        failures, restored, folder = quiet(hoi4_ugc.restore, self.mod_dir, run.id)
+        self.assertEqual(failures, 0)
+        self.assertEqual(sorted(restored), ["ugc_1.mod", "ugc_2.mod", "ugc_9.mod"])
+        self.assertEqual(self.files(), before)
+        undo = hoi4_ugc.list_history(self.mod_dir)[0]
+        self.assertEqual(undo.restore_of, run.id)
+        self.assertEqual(undo.id, folder.name)
+        quiet(hoi4_ugc.restore, self.mod_dir, undo.id)
+        self.assertEqual(self.files(), fixed)
+
+    def test_undo_one_file(self):
+        self.setup_mods()
+        before = self.files()
+        self.fix(prune=True)
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        failures, restored, _ = quiet(hoi4_ugc.restore, self.mod_dir, run.id, ["ugc_2.mod", "not-in-run.mod"])
+        self.assertEqual((failures, restored), (0, ["ugc_2.mod"]))
+        now = self.files()
+        self.assertEqual(now["ugc_2.mod"], before["ugc_2.mod"])
+        self.assertIn("ugc_1.mod", now)          # other changes untouched
+        self.assertNotIn("ugc_9.mod", now)
+
+    def test_undo_of_a_created_file_that_is_already_gone(self):
+        self.add_mod("1", 'name="A"\n')
+        self.fix()
+        (self.mod_dir / "ugc_1.mod").unlink()
+        run = hoi4_ugc.list_history(self.mod_dir)[-1]
+        self.assertEqual(quiet(hoi4_ugc.restore, self.mod_dir, run.id)[:2], (0, []))
+
+    def test_unknown_or_unsafe_run_ids_are_refused(self):
+        self.setup_mods()
+        self.fix()
+        for bad in ("../../etc", "20991231-235959", "", "20261128-131944/../x"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                quiet(hoi4_ugc.restore, self.mod_dir, bad)
+
+    def test_tampered_records_are_ignored(self):
+        self.setup_mods()
+        self.fix()
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        folder = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME / run.id
+        outside = Path(self.tmp.name) / "secret.txt"
+        outside.write_text("do not touch")
+        (folder / hoi4_ugc.MANIFEST_NAME).write_text(json.dumps({"changes": [
+            {"file": "../../secret.txt", "action": "update", "backup": "ugc_2.mod.bak"},
+            {"file": "ugc_2.mod", "action": "update", "backup": "../../secret.txt"},
+            {"file": "ugc_2.mod", "action": "delete-everything", "backup": None},
+            {"file": "ugc_2.mod", "action": "update", "backup": "missing.bak"},
+            "junk",
+        ]}), encoding="utf-8")
+        self.assertEqual(hoi4_ugc.list_history(self.mod_dir), [])  # nothing restorable left
+        self.assertEqual(quiet(hoi4_ugc.restore, self.mod_dir, run.id)[:2], (0, []))  # and nothing to restore
+        self.assertEqual(outside.read_text(), "do not touch")
+
+    def test_older_backups_without_a_record_restore_the_first_backup(self):
+        # Older versions saved "ugc_5.mod.bak" first (what was there before the run) and
+        # "ugc_5.mod.2.bak" for a later backup of the same file in the same run.
+        folder = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME / "20261127-101010"
+        folder.mkdir(parents=True)
+        (folder / "ugc_5.mod.bak").write_text("V1 before")
+        (folder / "ugc_5.mod.2.bak").write_text("V2 in between")
+        (folder / "ugc_5.mod.10.bak").write_text("V10")
+        (folder / "notes.txt").write_text("x")
+        (self.mod_dir / "ugc_5.mod").write_text("V3 current")
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        self.assertTrue(run.legacy)
+        self.assertEqual([(c.file, c.action, c.backup) for c in run.changes], [("ugc_5.mod", "changed", "ugc_5.mod.bak")])
+        failures, restored, _ = quiet(hoi4_ugc.restore, self.mod_dir, run.id)
+        self.assertEqual((failures, restored), (0, ["ugc_5.mod"]))
+        self.assertEqual((self.mod_dir / "ugc_5.mod").read_text(), "V1 before")
+        undo = hoi4_ugc.list_history(self.mod_dir)[0]
+        quiet(hoi4_ugc.restore, self.mod_dir, undo.id)
+        self.assertEqual((self.mod_dir / "ugc_5.mod").read_text(), "V3 current")  # undo of the undo
+
+    def test_a_file_listed_twice_restores_the_earliest_version(self):
+        folder = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME / "20261127-101010"
+        folder.mkdir(parents=True)
+        (folder / "ugc_5.mod.bak").write_text("before")
+        (folder / "ugc_5.mod.2.bak").write_text("later")
+        (folder / hoi4_ugc.MANIFEST_NAME).write_text(json.dumps({"changes": [
+            {"file": "ugc_5.mod", "name": "Five", "action": "update", "backup": "ugc_5.mod.bak"},
+            {"file": "ugc_5.mod", "name": "Five", "action": "update", "backup": "ugc_5.mod.2.bak"}]}))
+        (self.mod_dir / "ugc_5.mod").write_text("now")
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        self.assertEqual(len(run.changes), 1)
+        self.assertEqual(quiet(hoi4_ugc.restore, self.mod_dir, run.id)[1], ["ugc_5.mod"])
+        self.assertEqual((self.mod_dir / "ugc_5.mod").read_text(), "before")
+
+    def test_lost_first_backup_does_not_fall_back_to_a_later_version(self):
+        folder = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME / "20261127-101010"
+        folder.mkdir(parents=True)
+        (folder / "ugc_5.mod.2.bak").write_text("later")  # ugc_5.mod.bak (the "before") was deleted
+        (folder / "ugc_6.mod.bak").write_text("six before")
+        (folder / hoi4_ugc.MANIFEST_NAME).write_text(json.dumps({"changes": [
+            {"file": "ugc_5.mod", "name": "Five", "action": "update", "backup": "ugc_5.mod.bak"},
+            {"file": "ugc_6.mod", "name": "Six", "action": "update", "backup": "ugc_6.mod.bak"},
+            {"file": "ugc_5.mod", "name": "Five", "action": "update", "backup": "ugc_5.mod.2.bak"}]}))
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        self.assertEqual([(c.file, c.backup) for c in run.changes], [("ugc_6.mod", "ugc_6.mod.bak")])
+
+    def test_failed_write_leaves_no_phantom_history_entry(self):
+        self.setup_mods()
+        self.fix()
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        with mock.patch.object(hoi4_ugc, "_write_bytes_atomic", side_effect=PermissionError(13, "Permission denied")):
+            failures, restored, _ = quiet(hoi4_ugc.restore, self.mod_dir, run.id, ["ugc_2.mod"])
+        self.assertEqual((failures, restored), (1, []))
+        runs = hoi4_ugc.list_history(self.mod_dir)
+        self.assertEqual([r.id for r in runs], [run.id])  # the failed attempt isn't listed as a run
+        self.assertFalse(any(r.legacy for r in runs))
+
+    def test_interrupted_run_is_still_recorded(self):
+        self.add_mod("1", 'name="A"\n')
+        self.add_mod("2", 'name="B"\n')
+        results = hoi4_ugc.scan([self.workshop], self.mod_dir)
+        real = hoi4_ugc._write_atomic
+
+        def interrupt(path, text):
+            if path.name == "ugc_2.mod":
+                raise KeyboardInterrupt
+            return real(path, text)
+
+        with mock.patch.object(hoi4_ugc, "_write_atomic", interrupt), self.assertRaises(KeyboardInterrupt):
+            quiet(hoi4_ugc.apply, results, self.mod_dir, prune=False, dry_run=False)
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        self.assertEqual([(c.file, c.action) for c in run.changes], [("ugc_1.mod", "create")])
+
+    @unittest.skipIf(sys.platform.startswith("win"), "symlinks need extra rights on Windows")
+    def test_symlinked_backups_are_refused(self):
+        folder = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME / "20261127-101010"
+        folder.mkdir(parents=True)
+        secret = Path(self.tmp.name) / "secret.txt"
+        secret.write_text("secret")
+        (folder / "ugc_7.mod.bak").symlink_to(secret)
+        self.assertEqual(hoi4_ugc.list_history(self.mod_dir), [])
+        self.assertEqual(quiet(hoi4_ugc.restore, self.mod_dir, "20261127-101010")[:2], (0, []))
+        self.assertFalse((self.mod_dir / "ugc_7.mod").exists())
+
+    @unittest.skipIf(sys.platform.startswith("win"), "symlinks need extra rights on Windows")
+    def test_linked_backup_folders_are_refused(self):
+        elsewhere = Path(self.tmp.name) / "elsewhere"
+        (elsewhere / "20261127-101010").mkdir(parents=True)
+        (elsewhere / "20261127-101010" / "ugc_7.mod.bak").write_text("from elsewhere")
+        self.mod_dir.mkdir(parents=True, exist_ok=True)
+        (self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME).symlink_to(elsewhere, target_is_directory=True)
+        self.assertEqual(hoi4_ugc.list_history(self.mod_dir), [])
+        with self.assertRaises(ValueError):
+            quiet(hoi4_ugc.restore, self.mod_dir, "20261127-101010")
+        # A run folder reached through a link inside a real ugc_backups folder is refused too.
+        (self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME).unlink()
+        (self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME).mkdir()
+        (self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME / "20261127-101010").symlink_to(
+            elsewhere / "20261127-101010", target_is_directory=True)
+        self.assertEqual(hoi4_ugc.list_history(self.mod_dir), [])
+        self.assertFalse((self.mod_dir / "ugc_7.mod").exists())
+
+    def test_undo_with_nothing_to_do_changes_nothing(self):
+        self.setup_mods()
+        self.fix()
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        quiet(hoi4_ugc.restore, self.mod_dir, run.id)
+        count = len(hoi4_ugc.list_history(self.mod_dir))
+        failures, restored, folder = quiet(hoi4_ugc.restore, self.mod_dir, run.id)  # same undo again
+        self.assertEqual((failures, restored, folder), (0, [], None))
+        self.assertEqual(len(hoi4_ugc.list_history(self.mod_dir)), count)  # no empty run added
+
+    def test_history_is_newest_first_including_same_second_runs(self):
+        root = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME
+        for name in ("20261127-101010", "20261128-090000", "20261128-090000-2", "20261128-090000-10", "not-a-run"):
+            (root / name).mkdir(parents=True)
+            (root / name / "ugc_1.mod.bak").write_text("x")
+        self.assertEqual([r.id for r in hoi4_ugc.list_history(self.mod_dir)],
+                         ["20261128-090000-10", "20261128-090000-2", "20261128-090000", "20261127-101010"])
+
+    def test_failed_restore_is_counted_and_others_continue(self):
+        self.setup_mods()
+        self.fix(prune=True)
+        run = hoi4_ugc.list_history(self.mod_dir)[0]
+        real = hoi4_ugc._write_bytes_atomic
+
+        def flaky(path, data):
+            if path.name == "ugc_2.mod":
+                raise PermissionError(13, "Permission denied")
+            return real(path, data)
+
+        with mock.patch.object(hoi4_ugc, "_write_bytes_atomic", flaky):
+            failures, restored, _ = quiet(hoi4_ugc.restore, self.mod_dir, run.id)
+        self.assertEqual(failures, 1)
+        self.assertEqual(sorted(restored), ["ugc_1.mod", "ugc_9.mod"])
+
+
+# --------------------------------------------------------------------------
+# Mod details: size, thumbnails, conflicts
+# --------------------------------------------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 40
+
+
+class DetailsTests(Base):
+    def mod(self, wid, files, descriptor='name="x"\n'):
+        folder = self.add_mod(wid, descriptor)
+        for rel, data in files.items():
+            path = folder / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return folder
+
+    def test_size_count_and_game_files(self):
+        folder = self.mod("1", {"common/ideas/a.txt": b"x" * 100, "thumbnail.png": PNG, "readme.txt": b"hi"})
+        info = hoi4_ugc.mod_files(folder)
+        self.assertEqual(info.count, 4)  # descriptor, idea file, thumbnail, readme
+        self.assertEqual(info.size, 100 + len(PNG) + 2 + len('name="x"\n'))
+        self.assertEqual(info.game_files, {"common/ideas/a.txt"})  # top-level files aren't game content
+        self.assertIsNotNone(info.newest)
+
+    def test_zip_mod_files(self):
+        folder = self.workshop / "7"
+        folder.mkdir()
+        with zipfile.ZipFile(folder / "mod.zip", "w") as zf:
+            zf.writestr("descriptor.mod", 'name="Z"\nreplace_path="history/units"\n')
+            zf.writestr("history/units/GER.txt", "x")
+            zf.writestr("thumbnail.png", "x")
+        info = hoi4_ugc.mod_files(folder)
+        self.assertEqual(info.game_files, {"history/units/ger.txt"})
+        self.assertEqual(info.replaces, ["history/units"])
+        self.assertEqual(info.count, 3)  # the files inside the zip
+        self.assertGreater(info.size, 0)  # the zip itself, on disk
+
+    def test_zip_mod_uses_the_same_zip_as_the_ugc_file(self):
+        folder = self.workshop / "7"
+        folder.mkdir()
+        with zipfile.ZipFile(folder / "a.zip", "w") as zf:  # first by name, but no descriptor
+            zf.writestr("gfx/flags/x.tga", "x")
+        with zipfile.ZipFile(folder / "b.zip", "w") as zf:
+            zf.writestr("descriptor.mod", 'name="Z"\nreplace_path="history/units"\n')
+            zf.writestr("history/units/GER.txt", "x")
+        info = hoi4_ugc.mod_files(folder)
+        self.assertEqual((info.game_files, info.replaces), ({"history/units/ger.txt"}, ["history/units"]))
+        text, _ = hoi4_ugc.build_descriptor(folder, "7")
+        self.assertIn("b.zip", text)
+
+    def test_conflicts_same_file_ignoring_case(self):
+        a = self.mod("1", {"common/national_focus/GER.txt": b"a", "events/a.txt": b"a"})
+        b = self.mod("2", {"Common/National_Focus/ger.txt": b"b"})
+        c = self.mod("3", {"events/c.txt": b"c"})
+        found = hoi4_ugc.find_conflicts({w: hoi4_ugc.mod_files(f) for w, f in (("1", a), ("2", b), ("3", c))})
+        self.assertEqual(set(found), {"1", "2"})
+        self.assertEqual((found["1"][0].other, found["1"][0].files, found["1"][0].examples),
+                         ("2", 1, ["common/national_focus/ger.txt"]))
+
+    def test_conflicts_from_replace_path_both_ways(self):
+        a = self.mod("1", {"history/states/1.txt": b"a"}, 'name="A"\nreplace_path = "history/states/"\n')
+        b = self.mod("2", {"history/states/2-France.txt": b"b", "history/units/x.txt": b"b"})
+        found = hoi4_ugc.find_conflicts({"1": hoi4_ugc.mod_files(a), "2": hoi4_ugc.mod_files(b)})
+        self.assertEqual((found["1"][0].replacing, found["1"][0].files), (["history/states"], 0))
+        self.assertEqual(found["2"][0].replaced, ["history/states"])
+
+    def test_replace_path_covers_only_that_folder_not_subfolders(self):
+        a = self.mod("1", {"gfx/a.dds": b"a"}, 'name="A"\nreplace_path="gfx"\n')
+        b = self.mod("2", {"gfx/flags/x.tga": b"b"})
+        c = self.mod("3", {"gfx/y.dds": b"c"})
+        found = hoi4_ugc.find_conflicts({w: hoi4_ugc.mod_files(f) for w, f in (("1", a), ("2", b), ("3", c))})
+        self.assertEqual(sorted(x.other for x in found["1"]), ["3"])
+        self.assertNotIn("2", found)
+
+    def test_submods_and_patches_are_marked_as_intended(self):
+        base = self.mod("1", {"common/ideas/a.txt": b"a"}, 'name="Big Mod"\n')
+        sub = self.mod("2", {"common/ideas/a.txt": b"b"}, 'name="Sub"\ndependencies={ "big mod" }\n')
+        other = self.mod("3", {"common/ideas/a.txt": b"c"}, 'name="Other"\n')
+        files = {w: hoi4_ugc.mod_files(f) for w, f in (("1", base), ("2", sub), ("3", other))}
+        self.assertEqual(files["2"].dependencies, ["big mod"])
+        found = hoi4_ugc.find_conflicts(files, {"1": "Big Mod", "2": "Sub", "3": "Other"})
+        intended = {(a, c.other): c.intended for a, cs in found.items() for c in cs}
+        self.assertEqual(intended, {("1", "2"): True, ("2", "1"): True, ("1", "3"): False, ("3", "1"): False,
+                                    ("2", "3"): False, ("3", "2"): False})
+
+    def test_no_conflicts_when_too_many_files(self):
+        a = self.mod("1", {"common/a.txt": b"a"})
+        b = self.mod("2", {"common/a.txt": b"b"})
+        with mock.patch.object(hoi4_ugc, "MAX_CONFLICT_FILES", 1):
+            self.assertIsNone(hoi4_ugc.find_conflicts({"1": hoi4_ugc.mod_files(a), "2": hoi4_ugc.mod_files(b)}))
+        info = hoi4_ugc.mod_files(a, max_game_files=0)  # stops collecting past the limit
+        self.assertEqual((info.too_many, info.game_files), (True, set()))
+        self.assertIsNone(hoi4_ugc.find_conflicts({"1": info}))
+
+    def test_many_mods_sharing_many_files_is_quick(self):
+        shared = {f"common/ideas/f{i}.txt" for i in range(3000)}
+        mods = {str(w): hoi4_ugc.ModFiles(game_files=set(shared)) for w in range(150)}  # 450,000 files
+        start = time.monotonic()
+        found = hoi4_ugc.find_conflicts(mods)
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertEqual(len(found["0"]), 149)
+        self.assertEqual((found["0"][0].files, len(found["0"][0].examples)), (3000, 3))
+        with mock.patch.object(hoi4_ugc, "MAX_CONFLICT_WORK", 100):
+            self.assertIsNone(hoi4_ugc.find_conflicts(mods))
+
+    @unittest.skipIf(sys.platform.startswith("win"), "symlinks need extra rights on Windows")
+    def test_links_are_not_followed_and_odd_times_are_ignored(self):
+        folder = self.mod("1", {"common/a.txt": b"a"})
+        outside = Path(self.tmp.name) / "outside"
+        (outside / "deep").mkdir(parents=True)
+        (outside / "deep" / "big.txt").write_bytes(b"x" * 1000)
+        (folder / "common" / "linked").symlink_to(outside, target_is_directory=True)
+        (folder / "common" / "file_link.txt").symlink_to(outside / "deep" / "big.txt")
+        future = time.time() + 400 * 86400
+        os.utime(folder / "common" / "a.txt", (future, future))
+        info = hoi4_ugc.mod_files(folder)
+        self.assertEqual(info.game_files, {"common/a.txt"})
+        self.assertEqual(info.count, 2)
+        self.assertLess(info.newest, time.time() + 86400)
+
+    def test_unreadable_folders_are_reported_and_the_rest_counted(self):
+        folder = self.mod("1", {"common/a.txt": b"a", "locked/b.txt": b"b"})
+        real_scandir = os.scandir
+
+        def scandir(path):
+            if os.path.basename(path) == "locked":
+                raise PermissionError(13, "Permission denied", path)
+            return real_scandir(path)
+
+        with mock.patch.object(hoi4_ugc.os, "scandir", scandir):
+            info = hoi4_ugc.mod_files(folder)
+        self.assertIn("1 file(s) or folder(s) couldn't be read", info.error)
+        self.assertEqual(info.game_files, {"common/a.txt"})
+
+    def test_thumbnail_choice_and_safety(self):
+        folder = self.mod("1", {"thumbnail.png": PNG, "preview.jpg": b"\xff\xd8\xff" + b"0" * 10},
+                          'name="x"\npicture="preview.jpg"\n')
+        self.assertEqual(hoi4_ugc.find_thumbnail(folder).name, "preview.jpg")
+        outside = Path(self.tmp.name) / "secret.png"
+        outside.write_bytes(PNG)
+        for bad in ("../../secret.png", "..\\secret.png", "C:secret.png", "sub/preview.jpg", "preview.exe"):
+            with self.subTest(bad=bad):
+                (folder / "descriptor.mod").write_text(f'name="x"\npicture="{bad}"\n', encoding="utf-8")
+                self.assertEqual(hoi4_ugc.find_thumbnail(folder).name, "thumbnail.png")  # falls back safely
+        (folder / "thumbnail.png").write_bytes(b"x" * (hoi4_ugc.THUMBNAIL_MAX_BYTES + 1))
+        self.assertIsNone(hoi4_ugc.find_thumbnail(folder))  # too big
+        empty = self.mod("2", {})
+        self.assertIsNone(hoi4_ugc.find_thumbnail(empty))
+
+    @unittest.skipIf(sys.platform.startswith("win"), "symlinks need extra rights on Windows")
+    def test_thumbnail_symlink_is_not_followed(self):
+        outside = Path(self.tmp.name) / "secret.png"
+        outside.write_bytes(PNG)
+        folder = self.mod("1", {})
+        (folder / "thumbnail.png").symlink_to(outside)
+        self.assertIsNone(hoi4_ugc.find_thumbnail(folder))
+
+    def test_image_type_by_content(self):
+        self.assertEqual(hoi4_ugc.image_type(PNG), "image/png")
+        self.assertEqual(hoi4_ugc.image_type(b"\xff\xd8\xff\xe0"), "image/jpeg")
+        self.assertEqual(hoi4_ugc.image_type(b"RIFF\x00\x00\x00\x00WEBPVP8 "), "image/webp")
+        self.assertEqual(hoi4_ugc.image_type(b"GIF89a..."), "image/gif")
+        self.assertIsNone(hoi4_ugc.image_type(b"<svg onload=alert(1)>"))
+        self.assertIsNone(hoi4_ugc.image_type(b""))
+
+    def test_scan_records_mod_folder(self):
+        folder = self.add_mod("1", 'name="A"\n')
+        self.write_ugc("9", 'name="Gone"\npath="/nowhere/9"\n')
+        folders = {r.workshop_id: r.mod_folder for r in hoi4_ugc.scan([self.workshop], self.mod_dir)}
+        self.assertEqual(folders, {"1": hoi4_ugc.absolute(folder), "9": None})
+
+
+# --------------------------------------------------------------------------
 # Game version compatibility
 # --------------------------------------------------------------------------
 
@@ -924,3 +1334,155 @@ class VersionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OnlineTests(unittest.TestCase):
+    def serve(self, reply, env):
+        fake = FakeApi(reply)
+        self.addCleanup(fake.close)
+        patcher = mock.patch.dict(os.environ, {env: fake.url})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return fake
+
+    def test_workshop_details_sends_only_ids_in_batches(self):
+        fake = self.serve(steam_reply({"1": (1, 1700000000), "2": (9, 0), "3": (1, 1600000000)}), "HOI4_CHECKER_STEAM_API")
+        with mock.patch.object(hoi4_ugc, "STEAM_BATCH", 2):
+            found = hoi4_ugc.fetch_workshop_details(["1", "2", "3", "../x", "1"])
+        self.assertEqual(found, {"1": {"result": 1, "time_updated": 1700000000, "title": "Mod 1"},
+                                 "2": {"result": 9, "time_updated": None, "title": "Mod 2"},
+                                 "3": {"result": 1, "time_updated": 1600000000, "title": "Mod 3"}})
+        self.assertEqual(len(fake.requests), 2)  # 2 + 1 ids
+        method, _, body, headers = fake.requests[0]
+        self.assertEqual(method, "POST")
+        self.assertEqual(body, "itemcount=2&publishedfileids%5B0%5D=1&publishedfileids%5B1%5D=2")
+        self.assertEqual(headers.get("User-Agent"), "HOI4WorkshopChecker")  # nothing personal
+
+    def test_workshop_details_ignores_items_not_asked_for(self):
+        def reply(path, body):
+            return 200, json.dumps({"response": {"publishedfiledetails": [
+                {"publishedfileid": "5", "result": 1, "time_updated": 5}, "junk",
+                {"publishedfileid": "1", "result": "1", "time_updated": "x"}]}}).encode()
+        self.serve(reply, "HOI4_CHECKER_STEAM_API")
+        self.assertEqual(hoi4_ugc.fetch_workshop_details(["1"]), {"1": {"result": 0, "time_updated": None, "title": None}})
+
+    def test_online_errors_are_plain(self):
+        replies = iter([(500, b"{}"), (200, b"not json"), (200, b'{"response": {}}'), (200, b"x" * 50)])
+        self.serve(lambda path, body: next(replies), "HOI4_CHECKER_STEAM_API")
+        for expected in ("error 500", "expected format", "expected format", "unexpectedly large"):
+            with mock.patch.object(hoi4_ugc, "ONLINE_MAX_BYTES", 20), self.assertRaises(hoi4_ugc.OnlineError) as cm:
+                hoi4_ugc.fetch_workshop_details(["1"])
+            self.assertIn(expected, str(cm.exception))
+
+    def test_cannot_connect(self):
+        with mock.patch.dict(os.environ, {"HOI4_CHECKER_STEAM_API": "http://127.0.0.1:9/"}), \
+                self.assertRaises(hoi4_ugc.OnlineError) as cm:
+            hoi4_ugc.fetch_workshop_details(["1"])
+        self.assertIn("couldn't connect", str(cm.exception))
+
+    def test_only_local_test_servers_can_replace_the_real_ones(self):
+        for value in ("https://evil.example/", "http://127.0.0.1.evil.example/", "file:///etc/passwd", "",
+                      "http://127.0.0.1:1@evil.example/x", "http://localhost/", "http://[::1/"):
+            with mock.patch.dict(os.environ, {"HOI4_CHECKER_STEAM_API": value}):
+                self.assertEqual(hoi4_ugc._test_url("HOI4_CHECKER_STEAM_API", "D"), "D")
+        with mock.patch.dict(os.environ, {"HOI4_CHECKER_STEAM_API": "http://localhost:1234/"}):
+            self.assertEqual(hoi4_ugc._test_url("HOI4_CHECKER_STEAM_API", "D"), "http://localhost:1234/")
+
+    def test_steam_record_of_installed_items(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(tmp)
+            (lib / "steamapps" / "workshop").mkdir(parents=True)
+            self.assertEqual(hoi4_ugc.read_workshop_acf(lib), {})
+            (lib / "steamapps" / "workshop" / "appworkshop_394360.acf").write_text('''"AppWorkshop"
+{
+	"appid"		"394360"
+	"WorkshopItemsInstalled"
+	{
+		"111"
+		{
+			"size"		"10"
+			"timeupdated"		"1700000000"
+			"manifest"		"1"
+		}
+		"222"
+		{
+			"size"		"10"
+		}
+	}
+	"WorkshopItemDetails"
+	{
+		"333"
+		{
+			"timeupdated"		"1500000000"
+		}
+	}
+}
+''')
+            self.assertEqual(hoi4_ugc.read_workshop_acf(lib), {"111": 1700000000})
+
+    def test_update_state(self):
+        live = {"result": 1, "time_updated": 1000}
+        self.assertEqual(hoi4_ugc.update_state(None, None, None), ("unknown", None, ""))
+        self.assertEqual(hoi4_ugc.update_state({"result": 9, "time_updated": None}, 5, 5)[0], "gone")
+        self.assertEqual(hoi4_ugc.update_state(live, 900, None), ("update", 900.0, "steam"))
+        self.assertEqual(hoi4_ugc.update_state(live, 1000, 0)[0], "current")
+        self.assertEqual(hoi4_ugc.update_state(live, None, 950.0), ("current", 950.0, "files"))  # within a minute
+        self.assertEqual(hoi4_ugc.update_state(live, None, 900.0), ("maybe", 900.0, "files"))  # file dates: not sure
+        self.assertEqual(hoi4_ugc.update_state(live, None, None)[0], "unknown")
+        self.assertEqual(hoi4_ugc.update_state({"result": 1, "time_updated": None}, 5, 5)[0], "unknown")
+
+    def test_versions(self):
+        self.assertTrue(hoi4_ugc.is_newer_version("v1.2", "1.1.0"))
+        self.assertTrue(hoi4_ugc.is_newer_version("v1.10", "v1.9"))
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.1", "1.1.0"))
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.1", "v1.2"))
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.2", "source"))
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.2", "0.0.0"))
+        self.assertTrue(hoi4_ugc.is_newer_version("v1.2", "1.2-rc1"))  # the final release after its pre-release
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.2-rc1", "1.2"))
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.2-rc2", "1.2.0"))
+        self.assertTrue(hoi4_ugc.is_newer_version("v1.2.1", "1.2-rc1"))
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.2", "1.2+build5"))  # build info isn't a pre-release
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.2", "1.2+20260101-abc"))
+        self.assertTrue(hoi4_ugc.is_newer_version("v1.2", "1.2-rc1+build5"))
+        self.assertFalse(hoi4_ugc.is_newer_version("v1.2", "1.2 beta"))  # only "-" marks a pre-release
+
+    def test_latest_release_only_links_to_this_project(self):
+        self.serve(lambda path, body: (404, b'{"message": "Not Found"}'), "HOI4_CHECKER_GITHUB_API")
+        with self.assertRaises(hoi4_ugc.OnlineError) as cm:
+            hoi4_ugc.fetch_latest_release()
+        self.assertEqual(cm.exception.status, 404)
+        self.assertIn("may be private", str(cm.exception))
+        answers = iter([{"tag_name": "v1.2", "html_url": hoi4_ugc.RELEASES_PAGE + "/tag/v1.2"},
+                        {"tag_name": "v1.3", "html_url": "https://evil.example/download"},
+                        {"tag_name": "nightly"}, {"tag_name": "v1.4/../../x"}])
+        self.serve(lambda path, body: (200, json.dumps(next(answers)).encode()), "HOI4_CHECKER_GITHUB_API")
+        self.assertEqual(hoi4_ugc.fetch_latest_release(), {"version": "v1.2", "url": hoi4_ugc.RELEASES_PAGE + "/tag/v1.2"})
+        self.assertEqual(hoi4_ugc.fetch_latest_release()["url"], hoi4_ugc.RELEASES_PAGE + "/tag/v1.3")  # link not taken from the answer
+        for _ in range(2):
+            with self.assertRaises(hoi4_ugc.OnlineError):
+                hoi4_ugc.fetch_latest_release()
+
+    def test_broken_answers_are_online_errors(self):
+        import socket
+        import threading
+        replies = [b"GARBAGE\r\n\r\n",
+                   b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nabc"]  # cut off mid-answer
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(5)
+        self.addCleanup(listener.close)
+
+        def serve():
+            for reply in replies:
+                conn, _ = listener.accept()
+                conn.recv(65536)
+                conn.sendall(reply)
+                conn.close()
+
+        threading.Thread(target=serve, daemon=True).start()
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}/"
+        with mock.patch.dict(os.environ, {"HOI4_CHECKER_STEAM_API": url}):
+            for _ in replies:
+                with self.assertRaises(hoi4_ugc.OnlineError):
+                    hoi4_ugc.fetch_workshop_details(["1"])

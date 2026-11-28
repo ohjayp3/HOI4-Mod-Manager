@@ -273,7 +273,7 @@ ul.mods { list-style: none; margin: 0; padding: 0 4px 4px; }
 .mod + .mod { margin-top: 2px; }
 .mod:hover { background: var(--row-hover); }
 .mod > button {
-  width: 100%; display: grid; grid-template-columns: 12px minmax(0, 1fr) auto 18px; align-items: center; gap: 14px;
+  width: 100%; display: grid; grid-template-columns: 12px 44px minmax(0, 1fr) auto 18px; align-items: center; gap: 14px;
   padding: 11px 14px; background: none; border: 0; text-align: left; cursor: pointer; border-radius: 16px;
 }
 .mod .name, .mod .meta { display: block; }
@@ -281,6 +281,32 @@ ul.mods { list-style: none; margin: 0; padding: 0 4px 4px; }
 .mod .meta { font-size: 12.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mod .meta code { font-family: var(--mono); font-size: 12px; }
 .badges { display: inline-flex; align-items: center; gap: 8px; }
+.thumb { width: 44px; height: 44px; border-radius: 10px; object-fit: cover; display: block; border: 1px solid var(--glass-border); background: var(--field); }
+.thumb.ph { display: grid; place-items: center; font: 600 17px/1 var(--display); color: var(--text-2);
+  background: var(--glass-strong);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent-a) 30%, transparent), color-mix(in srgb, var(--accent-b) 30%, transparent)); }
+.conf { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  color: var(--orphan); border: 1px solid var(--orphan); border-color: color-mix(in srgb, var(--orphan) 45%, transparent); white-space: nowrap; }
+.conf svg { width: 14px; height: 14px; }
+.version-filter.conflict-filter { color: var(--orphan); }
+.version-filter.conflict-filter[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--orphan), inset 0 1px 0 var(--glass-edge); }
+.upd { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  color: var(--accent-a); border: 1px solid var(--accent-a); border-color: color-mix(in srgb, var(--accent-a) 45%, transparent); white-space: nowrap; }
+.upd svg { width: 14px; height: 14px; }
+.upd.gone { color: var(--text-3); border-color: var(--glass-border); }
+.version-filter.update-filter { color: var(--accent-a); }
+.version-filter.update-filter[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--accent-a), inset 0 1px 0 var(--glass-edge); }
+.more .btn.small { padding: 6px 12px; font-size: 13px; margin: 2px 0 8px; }
+.online-opts { display: grid; gap: 14px; padding: 2px 0 18px; }
+.online-opts .switch { align-items: flex-start; }
+.online-opts .switch .track { margin-top: 1px; }
+.online-opts .switch .hint-inline { display: block; margin-top: 2px; }
+.app-update { align-items: center; flex-wrap: wrap; }
+.app-update .msg { flex: 1 1 220px; }
+.sort-wrap { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); }
+.sort { width: auto; padding: 7px 12px; font-family: var(--sans); font-size: 13px; border-radius: 999px; }
+.more ul.conflicts { margin: 4px 0 8px; padding-left: 20px; }
+.details-note { margin: -4px 4px 10px; font-size: 12.5px; color: var(--text-3); }
 .ver {
   display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px 3px 8px; border-radius: 999px;
   font: 600 12px/1.4 var(--mono); color: var(--text-2); border: 1px solid var(--glass-border); white-space: nowrap;
@@ -322,6 +348,20 @@ ul.mods { list-style: none; margin: 0; padding: 0 4px 4px; }
 
 /* activity */
 details.activity { padding: 6px 22px; }
+.history-list { padding: 0 0 16px; }
+.history-empty { margin: 0 0 6px; color: var(--text-2); font-size: 14px; }
+.run { padding: 12px 14px; border-radius: 16px; background: var(--row-hover); margin-bottom: 10px; }
+.run-head { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
+.run-head .when { font-weight: 600; }
+.run-head .what { color: var(--text-2); font-size: 13.5px; flex: 1; min-width: 180px; }
+.run-head .note { display: block; color: var(--text-3); font-size: 12.5px; }
+.run .btn { padding: 7px 14px; font-size: 13px; }
+.run ul { list-style: none; margin: 10px 0 0; padding: 0; }
+.run li { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--field-border); font-size: 13.5px; }
+.run li .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run li .a { color: var(--text-3); font-size: 12.5px; white-space: nowrap; }
+.run li .btn { padding: 4px 12px; font-size: 12.5px; }
+.launcher-history { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); font-size: 13px; }
 details.activity summary { cursor: pointer; padding: 12px 0; font-weight: 600; list-style: none; display: flex; align-items: center; gap: 10px; }
 details.activity summary::-webkit-details-marker { display: none; }
 details.activity summary .chev { opacity: .6; }
@@ -376,8 +416,15 @@ pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16p
   .tiles { grid-template-columns: repeat(2, 1fr); }
   .dock { flex-wrap: wrap; border-radius: 26px; justify-content: flex-end; }
   .dock .what { flex-basis: 100%; white-space: normal; }
-  .mod > button { grid-template-columns: 12px minmax(0, 1fr) auto 18px; }
-  .mod .pill { display: none; }
+  /* Badges go on a second line so the mod name keeps the full width. */
+  .mod > button { grid-template-columns: 12px 36px minmax(0, 1fr) 18px; column-gap: 10px; row-gap: 6px; }
+  .mod > button > .dot { grid-row: 1 / span 2; }
+  .mod > button > .thumb { grid-row: 1 / span 2; }
+  .mod > button > .text { grid-column: 3; grid-row: 1; }
+  .mod > button > .badges { grid-column: 3; grid-row: 2; flex-wrap: wrap; justify-self: start; }
+  .mod > button > .badges:empty { display: none; }
+  .mod > button > .chev { grid-column: 4; grid-row: 1 / span 2; }
+  .thumb { width: 36px; height: 36px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -401,10 +448,12 @@ pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16p
       <p>Keeps your Hearts of Iron IV workshop mods visible in the launcher</p>
     </div>
     <div class="local-chip glass" tabindex="0" aria-describedby="local-tip">
-      <span class="pulse" aria-hidden="true"></span><span>Offline · nothing leaves your PC</span>
+      <span class="pulse" aria-hidden="true"></span><span id="local-label">Offline · nothing leaves your PC</span>
       <span class="tip" role="tooltip" id="local-tip">The checker only reads and changes mod files on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.</span>
     </div>
   </header>
+
+  <div class="notice app-update" id="app-update" role="status" hidden></div>
 
   <ol class="steps" id="steps">
     <li data-step="1"><span class="n">1</span>Folders</li>
@@ -456,11 +505,22 @@ pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16p
       <span class="count" id="count"></span>
       <span class="game-chip" id="game-chip" hidden></span>
       <button class="btn version-filter" id="version-filter" type="button" aria-pressed="false" hidden></button>
+      <button class="btn version-filter conflict-filter" id="conflict-filter" type="button" aria-pressed="false" hidden></button>
+      <button class="btn version-filter update-filter" id="update-filter" type="button" aria-pressed="false" hidden></button>
+      <label class="sort-wrap" id="sort-wrap" hidden><span>Sort</span>
+        <select id="sort" class="input sort">
+          <option value="status">Status</option>
+          <option value="name">Name</option>
+          <option value="size">Size</option>
+          <option value="updated">Recently updated</option>
+        </select>
+      </label>
       <div class="search" id="search-wrap" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         <input id="search" class="input" type="search" placeholder="Search mods" aria-label="Search mods">
       </div>
     </div>
+    <p class="details-note" id="details-note" hidden></p>
     <ul class="mods" id="mods"></ul>
     <div class="empty" id="empty">
       <div class="orb" aria-hidden="true"></div>
@@ -468,6 +528,30 @@ pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16p
       <p>Press <b>Check mods</b> to see the status of every downloaded mod. Nothing is changed until you choose to fix something.</p>
     </div>
   </section>
+
+  <details class="activity glass" id="online">
+    <summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>Online checks <span class="hint-inline">(optional, off unless you switch them on)</span></summary>
+    <div class="online-opts">
+      <label class="switch">
+        <input type="checkbox" id="mod-updates">
+        <span class="track" aria-hidden="true"><span class="knob"></span></span>
+        <span>Check the Steam Workshop for mod updates
+          <span class="hint-inline">After each check, asks Steam's public Workshop service when your mods were last updated. Only their workshop numbers are sent.</span></span>
+      </label>
+      <label class="switch">
+        <input type="checkbox" id="app-updates">
+        <span class="track" aria-hidden="true"><span class="knob"></span></span>
+        <span>Tell me when a new version of this checker is out
+          <span class="hint-inline">Asks GitHub once each time the checker starts. Nothing about you or your mods is sent.</span></span>
+      </label>
+      <span class="hint-inline" id="app-version"></span>
+    </div>
+  </details>
+
+  <details class="activity glass" id="history">
+    <summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>History &amp; undo</summary>
+    <div id="history-list" class="history-list" aria-live="polite"></div>
+  </details>
 
   <details class="activity glass" id="activity">
     <summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>Activity</summary>
@@ -512,10 +596,13 @@ const ICONS = {
   folder: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-10Z"/>',
   info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/>',
   tick: '<circle cx="12" cy="12" r="9"/><path d="m8 12.4 2.8 2.8L16.2 9.6"/>',
+  conflict: '<path d="M7 4v10M7 14l-3-3M7 14l3-3M17 20V10M17 10l-3 3M17 10l3 3"/>',
+  download: '<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/>',
 };
 
 // gen changes whenever the folders change, so late answers for old folders are ignored.
-const state = { check: null, filter: "all", query: "", busy: false, browsing: false, gen: 0, open: new Set(), closed: false };
+const state = { check: null, details: null, detailsLoading: false, updates: null, updatesLoading: false,
+  online: { modUpdates: false, appUpdates: false, version: "" }, sort: "status", filter: "all", query: "", busy: false, browsing: false, gen: 0, open: new Set(), closed: false };
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -652,6 +739,184 @@ function versionBadge(m) {
 }
 function isVersionMismatch(m) { return m.compat === "older" || m.compat === "newer"; }
 
+/* ---------- mod details: size, date, picture, conflicts ---------- */
+function detailsOf(m) { return state.details && state.details.mods[m.id] ? state.details.mods[m.id] : null; }
+// Conflicts that need a look: not the ones between a submod or patch and the mod it's made for.
+function realConflicts(m) { const d = detailsOf(m); return d ? d.conflicts.filter((c) => !c.intended) : []; }
+function hasConflict(m) { return realConflicts(m).length > 0; }
+function fmtSize(bytes) {
+  if (bytes == null) return "";
+  const units = ["bytes", "KB", "MB", "GB", "TB"];
+  let n = bytes, i = 0;
+  // Move up a unit when rounding would show 1024 (so "1.0 MB", never "1024 KB").
+  while (i < units.length - 1 && (n >= 1024 || (i > 0 && Math.round(n) >= 1024))) { n /= 1024; i++; }
+  if (i === 0) return `${n} bytes`;
+  const shown = n < 9.95 ? n.toFixed(1) : String(Math.round(n));
+  return `${shown} ${units[i]}`;
+}
+function fmtDate(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? "" : d.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+}
+function initial(name) { return (Array.from(name.trim())[0] || "?").toUpperCase(); }  // whole emoji, not half
+// Picture elements are kept between redraws, so clicking a row doesn't load the picture again.
+const thumbs = new Map();
+function thumbFor(m) {
+  const d = detailsOf(m);
+  const placeholder = () => el("span", { class: "thumb ph", "aria-hidden": "true", text: initial(m.name) });
+  if (!d || !d.thumb) return placeholder();
+  const key = `${m.id}:${d.thumb}`;
+  let img = thumbs.get(key);
+  if (img === null) return placeholder();  // this picture couldn't be shown before
+  if (!img) {
+    img = el("img", { class: "thumb", alt: "", loading: "lazy", decoding: "async",
+      src: `/thumb?id=${encodeURIComponent(m.id)}&v=${encodeURIComponent(d.thumb)}` });
+    img.addEventListener("error", () => { thumbs.set(key, null); img.replaceWith(placeholder()); });
+    thumbs.set(key, img);
+  }
+  return img;
+}
+function conflictLines(m) {
+  const d = detailsOf(m);
+  if (!d || !d.conflicts.length) return null;
+  const out = [];
+  const real = d.conflicts.filter((c) => !c.intended), made = d.conflicts.filter((c) => c.intended);
+  if (real.length) {
+    const items = [];
+    for (const c of real) {
+      if (c.files) items.push(el("li", { text: `Changes ${c.files} of the same file${c.files === 1 ? "" : "s"} as ${c.name}, for example ${c.examples.join(", ")}` }));
+      for (const f of c.replacing) items.push(el("li", { text: `Replaces the whole ${f} folder, which ${c.name} has files in` }));
+      for (const f of c.replaced) items.push(el("li", { text: `${c.name} replaces the whole ${f} folder, so this mod's files there may be ignored` }));
+    }
+    out.push(el("p", { class: "conflict-head", text: "May conflict with other mods:" }), el("ul", { class: "conflicts" }, items),
+      el("p", { class: "hint-inline", text: "This only matters if you use both in the same playset. Where two mods change the same file, the one loaded last in the launcher wins." }));
+  }
+  if (made.length) {
+    out.push(el("p", { class: "hint-inline", text: `Goes with ${made.map((c) => c.name).join(", ")} (one lists the other as required), so changing the same files is expected.` }));
+  }
+  return out;
+}
+async function loadDetails() {
+  if (!state.check) return;
+  const id = state.check.checkId;
+  state.details = null;
+  state.detailsLoading = true;
+  let res = null;
+  try { res = await api("/api/details", { checkId: id }); }
+  catch (err) { /* details are extras; the list works without them */ }
+  if (!state.check || state.check.checkId !== id) return;  // a newer check is loading its own
+  state.details = res;
+  state.detailsLoading = false;
+  renderList();
+}
+/* ---------- optional online checks ---------- */
+function updateOf(m) { return state.updates && state.updates.mods[m.id] ? state.updates.mods[m.id] : null; }
+// "maybe": compared with file dates only (Steam had no record of the installed version).
+function hasUpdate(m) { const u = updateOf(m); return !!(u && (u.state === "update" || u.state === "maybe")); }
+async function loadUpdates() {
+  if (!state.check || !state.online.modUpdates) { state.updates = null; state.updatesLoading = false; return; }
+  const id = state.check.checkId;
+  state.updates = null;
+  state.updatesLoading = true;
+  let res = null;
+  try { res = await api("/api/updates", { checkId: id }); }
+  catch (err) { if (err.code !== "stale" && err.code !== "off" && state.check && state.check.checkId === id) toast(err.message, "error"); }
+  if (!state.check || state.check.checkId !== id) return;  // a newer check is loading its own
+  state.updates = state.online.modUpdates ? res : null;
+  state.updatesLoading = false;
+  renderList();
+}
+function updateBadge(m) {
+  const u = updateOf(m);
+  if (!u) return null;
+  if (u.state === "update") return el("span", { class: "upd", title: "A newer version is on the Steam Workshop. Open for details." }, svg("download"), "update");
+  if (u.state === "maybe") return el("span", { class: "upd", title: "May have a newer version on the Steam Workshop (judged from file dates). Open for details." }, svg("download"), "update?");
+  if (u.state === "gone") return el("span", { class: "upd gone", title: "Not on the Steam Workshop any more (removed or private)" }, "not on Workshop");
+  return null;
+}
+function updateLines(m) {
+  const u = updateOf(m);
+  const lines = [];
+  if (u && u.state === "update") {
+    lines.push(el("p", { class: "warn", text: `A newer version is on the Steam Workshop (updated ${fmtDate(u.remote)}; yours is from ${fmtDate(u.local)}).` }),
+      el("p", { class: "hint-inline", text: "Steam normally downloads updates when it starts or before the game launches. If it doesn't, open the mod on the Workshop, unsubscribe and subscribe again." }));
+  } else if (u && u.state === "maybe") {
+    lines.push(el("p", { class: "warn", text: `The Steam Workshop version (updated ${fmtDate(u.remote)}) is newer than this mod's files (newest from ${fmtDate(u.local)}).` }),
+      el("p", { class: "hint-inline", text: "Steam has no record of when it downloaded this mod, so this is judged from file dates, which aren't always reliable. It may already be up to date." }));
+  } else if (u && u.state === "current") {
+    lines.push(el("p", { text: `Up to date with the Steam Workshop (last updated there ${fmtDate(u.remote)}).` }));
+  } else if (u && u.state === "gone") {
+    lines.push(el("p", { class: "warn", text: "Not found on the Steam Workshop any more: it was removed or made private. Your downloaded copy keeps working, but won't get updates." }));
+  }
+  lines.push(el("button", { class: "btn small", type: "button", text: "Open on Steam Workshop",
+    onclick: () => openUrl({ kind: "workshop", id: m.id }) }));
+  return lines;
+}
+async function openUrl(body) {
+  try { await api("/api/open-url", body); }
+  catch (err) { toast(err.message, "error"); }
+}
+function showOnline(online) {
+  if (!online) return;
+  state.online = online;
+  $("mod-updates").checked = online.modUpdates;
+  $("app-updates").checked = online.appUpdates;
+  $("app-version").textContent = online.version === "source" ? "Running from the source files." : `This is version ${online.version}.`;
+  const uses = [online.modUpdates ? "asks Steam when your mods were last updated (only their workshop numbers are sent)" : null,
+    online.appUpdates ? "asks GitHub whether a newer version of the checker is out" : null].filter(Boolean);
+  $("local-label").textContent = uses.length ? "On this PC · online checks on" : "Offline · nothing leaves your PC";
+  $("local-tip").textContent = uses.length
+    ? `The checker reads and changes mod files on this computer. Because you switched on online checks, it also ${uses.join(" and ")}. Nothing else is sent, and no website or other computer can control it. The green dot means it's running.`
+    : "The checker only reads and changes mod files on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.";
+}
+async function setOnline(key, on) {
+  const box = $(key === "modUpdates" ? "mod-updates" : "app-updates");
+  box.disabled = true;
+  try {
+    const res = await api("/api/settings", { [key]: on });
+    showOnline(res.online);
+    if (key === "modUpdates") {
+      if (on) loadUpdates(); else { state.updates = null; state.updatesLoading = false; }
+      renderList();
+    } else if (on) checkAppUpdate();
+    else $("app-update").hidden = true;
+  } catch (err) {
+    box.checked = !on;
+    await errorSheet(err);
+  } finally {
+    box.disabled = false;
+  }
+}
+async function checkAppUpdate() {
+  if (!state.online.appUpdates) return;
+  let res;
+  try { res = await api("/api/app-update"); } catch (err) { return; }
+  showOnline(state.online);  // resets the version line
+  if (res.error && state.online.appUpdates) $("app-version").textContent += ` Couldn't check for a newer version: ${res.error}.`;
+  const box = $("app-update");
+  if (!res.update || !state.online.appUpdates) { box.hidden = true; return; }
+  box.replaceChildren(svg("download"),
+    el("span", { class: "msg" }, el("b", { text: `Version ${res.update.version} of the checker is out.` }), ` You have ${res.current}.`),
+    el("button", { class: "btn", type: "button", text: "Open download page", onclick: () => openUrl({ kind: "release" }) }),
+    el("button", { class: "btn ghost", type: "button", text: "Not now", onclick: () => { box.hidden = true; } }));
+  box.querySelector("svg").style.cssText = "width:18px;height:18px;flex:none;color:var(--accent-a)";
+  box.hidden = false;
+}
+
+function sortMods(mods) {
+  const byStatus = (a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || a.name.localeCompare(b.name);
+  const num = (m, key) => { const d = detailsOf(m); return d && d[key] != null ? d[key] : null; };
+  const desc = (key) => (a, b) => {
+    const x = num(a, key), y = num(b, key);
+    if (x === y) return a.name.localeCompare(b.name);
+    if (x === null) return 1;
+    if (y === null) return -1;
+    return x < y ? 1 : -1;
+  };
+  const sorters = { status: byStatus, name: (a, b) => a.name.localeCompare(b.name), size: desc("size"), updated: desc("updated") };
+  return mods.sort(sorters[state.sort] || byStatus);
+}
+
 // The last few folders of a path, e.g. "…\steamapps\common\Hearts of Iron IV".
 function shortPath(p) {
   const sep = p.includes("\\") ? "\\" : "/";
@@ -663,7 +928,7 @@ function renderVersionBar() {
   const chip = $("game-chip"), filter = $("version-filter");
   const check = state.check;
   chip.hidden = !check;
-  if (!check) { filter.hidden = true; return; }
+  if (!check) { filter.hidden = true; $("conflict-filter").hidden = true; $("update-filter").hidden = true; $("sort-wrap").hidden = true; $("details-note").hidden = true; return; }
   if (check.game) {
     chip.replaceChildren("HOI4 ", el("b", { text: check.game.version }));
     chip.title = `Your game version, read from ${check.game.folder}`;
@@ -674,9 +939,31 @@ function renderVersionBar() {
     $("gamedir").placeholder = "Not found automatically. Choose your game folder to compare versions";
   }
   const n = check.mods.filter(isVersionMismatch).length;
+  if (!n && state.filter === "version") state.filter = "all";  // nothing left to show under it
   filter.hidden = !n;
   filter.setAttribute("aria-pressed", String(state.filter === "version"));
   filter.replaceChildren(svg("warn"), `${n} made for another game version`);
+  const cf = $("conflict-filter");
+  const nc = check.mods.filter(hasConflict).length;
+  const waiting = state.filter === "conflict" && state.detailsLoading;
+  if (!nc && !waiting && state.filter === "conflict") state.filter = "all";  // none left, or they couldn't be worked out
+  cf.hidden = !nc && !waiting;
+  cf.setAttribute("aria-pressed", String(state.filter === "conflict"));
+  cf.replaceChildren(svg("conflict"), waiting ? "Looking for conflicts…" : `${nc} may conflict`);
+  const uf = $("update-filter");
+  const nu = check.mods.filter(hasUpdate).length;
+  const waitingU = state.filter === "update" && state.updatesLoading;
+  if (!nu && !waitingU && state.filter === "update") state.filter = "all";
+  uf.hidden = !nu && !waitingU;
+  uf.setAttribute("aria-pressed", String(state.filter === "update"));
+  const sure = check.mods.every((m) => !hasUpdate(m) || updateOf(m).state === "update");
+  uf.replaceChildren(svg("download"), waitingU ? "Asking Steam…"
+    : `${nu} ${sure ? (nu === 1 ? "has an update" : "have updates") : (nu === 1 ? "may have an update" : "may have updates")}`);
+  const note = $("details-note");
+  const skipped = state.details && state.details.conflictsSkipped;
+  note.hidden = !skipped;
+  note.textContent = skipped ? "Your mods have too many files to look for conflicts quickly, so conflicts aren't shown." : "";
+  $("sort-wrap").hidden = false;
 }
 
 function groupOf(status) { return (GROUPS.find((g) => g.statuses.includes(status)) || GROUPS[3]).key; }
@@ -708,14 +995,20 @@ function renderList() {
   }
   const q = state.query.toLowerCase();
   const mods = state.check.mods
-    .filter((m) => state.filter === "all" || (state.filter === "version" ? isVersionMismatch(m) : groupOf(m.status) === state.filter))
-    .filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.includes(q))
-    .sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || a.name.localeCompare(b.name));
+    .filter((m) => state.filter === "all" || (state.filter === "version" ? isVersionMismatch(m)
+      : state.filter === "conflict" ? hasConflict(m) : state.filter === "update" ? hasUpdate(m)
+      : groupOf(m.status) === state.filter))
+    .filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.includes(q));
+  sortMods(mods);
   const total = state.check.mods.length;
   $("count").textContent = mods.length === total ? `${total} mods` : `${mods.length} of ${total} mods`;
   empty.hidden = mods.length > 0;
   if (!mods.length) {
-    empty.replaceChildren(el("h3", { text: total ? "No mods match" : "No workshop mods found" }),
+    if (total && state.filter === "conflict" && state.detailsLoading) {
+      empty.replaceChildren(el("h3", { text: "Looking for conflicts…" }), el("p", { text: "This can take a moment with many mods." }));
+    } else if (total && state.filter === "update" && state.updatesLoading) {
+      empty.replaceChildren(el("h3", { text: "Asking the Steam Workshop…" }), el("p", { text: "This usually takes a few seconds." }));
+    } else empty.replaceChildren(el("h3", { text: total ? "No mods match" : "No workshop mods found" }),
       el("p", { text: total ? "Try another search or filter." : "Subscribe to mods on the Steam Workshop, let Steam download them, then check again." }));
   }
   list.replaceChildren(...mods.map((m, index) => {
@@ -727,14 +1020,26 @@ function renderList() {
       el("p", { class: isVersionMismatch(m) ? "warn" : "", text: versionText(m) }),
       m.oldLocation && m.status === "outdated" ? el("p", {}, "Currently points to ", el("code", { text: m.oldLocation })) : null,
       m.problems.length ? el("p", { class: "warn", text: "Note: this mod's descriptor.mod is malformed. " + m.problems.join("; ") }) : null,
+      conflictLines(m),
+      updateLines(m),
+      detailsOf(m) ? el("p", { text: `${fmtSize(detailsOf(m).size)} in ${detailsOf(m).files} file${detailsOf(m).files === 1 ? "" : "s"}` +
+        (detailsOf(m).updated ? `, last updated ${fmtDate(detailsOf(m).updated)}` + (detailsOf(m).updatedFrom === "steam" ? " (Steam's record)" : " (its newest file)") : "") }) : null,
+      detailsOf(m) && detailsOf(m).error ? el("p", { class: "warn", text: `Some of this mod's files couldn't be read, so its size and conflicts may be incomplete: ${detailsOf(m).error}` }) : null,
       el("p", {}, "File: ", el("code", { text: m.file })));
+    const d = detailsOf(m);
     const item = el("li", { class: `mod${isOpen ? " open" : ""}`, "data-s": m.status },
       el("button", { type: "button", "aria-expanded": String(isOpen), "aria-controls": moreId,
         onclick: () => { state.open.has(key) ? state.open.delete(key) : state.open.add(key); renderList(); } },
         el("span", { class: "dot" }),
-        el("span", {}, el("span", { class: "name", text: m.name }),
-          el("span", { class: "meta" }, el("code", { text: m.id }), m.problems.length ? "  ·  descriptor needs attention" : "")),
-        el("span", { class: "badges" }, versionBadge(m), el("span", { class: "pill", text: STATUS_TEXT[m.status] || m.status })),
+        thumbFor(m),
+        el("span", { class: "text" }, el("span", { class: "name", text: m.name }),
+          el("span", { class: "meta" }, el("code", { text: m.id }),
+            d ? `  ·  ${fmtSize(d.size)}` : "",
+            d && d.updated ? `  ·  updated ${fmtDate(d.updated)}` : "",
+            m.problems.length ? "  ·  descriptor needs attention" : "")),
+        el("span", { class: "badges" },
+          hasConflict(m) ? el("span", { class: "conf", title: "May conflict with other mods. Open for details." }, svg("conflict"), "conflicts") : null,
+          updateBadge(m), versionBadge(m), el("span", { class: "pill", text: STATUS_TEXT[m.status] || m.status })),
         svg("chev", "chev")),
       more);
     return item;
@@ -748,6 +1053,7 @@ function renderDock() {
   const orphanN = c.orphan || 0;
   dock.classList.toggle("show", !!state.check);
   if (!$("scrim").classList.contains("show")) dock.inert = !state.check;
+  for (const b of document.querySelectorAll("#history-list .btn")) b.disabled = state.busy || state.closed || !state.historyFolder;
   const locked = state.busy || state.browsing || state.closed;
   for (const id of ["workshop", "moddir", "gamedir"]) $(id).readOnly = locked;
   for (const b of document.querySelectorAll("[data-browse]")) b.disabled = locked;
@@ -784,7 +1090,7 @@ async function check() {
   try {
     const result = await api("/api/check", { workshopDirs: workshopDirs(), modDir: modDir(), gameDir: gameDir() });
     if (gen !== state.gen) return;  // folders changed while checking: this answer is out of date
-    state.check = result; state.open.clear();
+    state.check = result; state.open.clear(); state.details = null; loadDetails(); loadUpdates();
     if (result.launcher !== undefined) showLauncher(result.launcher, true);
     const c = result.counts;
     log(`Checked ${result.mods.length} mods: ` + GROUPS.map((g) => `${g.statuses.reduce((n, s) => n + (c[s] || 0), 0)} ${g.label.toLowerCase()}`).join(", "));
@@ -829,11 +1135,12 @@ async function apply(prune) {
       if (!create) return;
       result = await api("/api/apply", { ...body, createModDir: true });
     }
-    state.check = result; state.open.clear();
+    state.check = result; state.open.clear(); state.details = null; loadDetails(); loadUpdates();
     log(result.log);
     state.busy = false;
     setLoading($("fix"), false);
     render();  // show the new state behind the result sheet
+    loadHistory();
     await showOutcome(result);
   } catch (err) {
     if (err.code === "stale") { state.check = null; toast(err.message, "fix"); }
@@ -882,12 +1189,119 @@ async function browse(kind) {
   } catch (err) { await errorSheet(err); }
   finally { clearTimeout(hint); state.browsing = false; renderDock(); }
 }
+/* ---------- history & undo ---------- */
+const DID = { create: "created", update: "updated", remove: "removed", changed: "previous version saved" };
+const UNDO_EFFECT = {
+  create: "will be removed (it's moved to a backup, not deleted)",
+  update: "will get its previous version back",
+  changed: "will get its saved previous version back",
+  remove: "will be put back",
+};
+function runIso(id) {
+  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(id || "");
+  return m ? `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}` : id;
+}
+function fmtTime(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? iso : d.toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+}
+let historyLoads = 0, historyTimer = 0;
+function loadHistorySoon() {  // typing a path: one load once the typing pauses, not one per key
+  clearTimeout(historyTimer);
+  if (!$("history").open || state.closed) return;
+  state.historyFolder = null;
+  for (const b of document.querySelectorAll("#history-list .btn")) b.disabled = true;
+  historyTimer = setTimeout(loadHistory, 300);
+}
+async function loadHistory() {
+  clearTimeout(historyTimer);
+  if (!$("history").open || state.closed) return;
+  const box = $("history-list");
+  const folder = modDir();
+  const load = ++historyLoads;  // only the newest load may draw the list
+  state.historyFolder = null;
+  for (const b of box.querySelectorAll(".btn")) b.disabled = true;  // the old list can't be used meanwhile
+  if (!folder) { box.replaceChildren(el("p", { class: "history-empty", text: "Choose your HOI4 mod folder to see its history." })); return; }
+  try {
+    const h = await api("/api/history", { modDir: folder });
+    if (load !== historyLoads || folder !== modDir()) return;  // a newer load follows
+    state.historyFolder = folder;  // undo always acts on the folder this list belongs to
+    renderHistory(h);
+  } catch (err) {
+    if (load !== historyLoads || folder !== modDir()) return;
+    box.replaceChildren(el("p", { class: "history-empty", text: err.message }));
+  }
+}
+function renderHistory(h) {
+  const box = $("history-list");
+  const parts = [];
+  if (!h.runs.length) {
+    parts.push(el("p", { class: "history-empty", text: "Nothing yet. Every time the checker creates, updates or removes a file, it's listed here so you can undo it." }));
+  }
+  for (const run of h.runs) {
+    const counts = {};
+    for (const c of run.changes) counts[c.action] = (counts[c.action] || 0) + 1;
+    const summary = Object.keys(counts).map((a) => `${counts[a]} ${DID[a]}`).join(" · ");
+    const note = run.restoreOf ? `Undo of the changes from ${fmtTime(runIso(run.restoreOf))}`
+      : run.legacy ? "Made by an older version: only the previous versions of files were saved" : null;
+    parts.push(el("div", { class: "run" },
+      el("div", { class: "run-head" },
+        el("span", { class: "when", text: fmtTime(run.time) }),
+        el("span", { class: "what" }, summary, note ? el("span", { class: "note", text: note }) : null),
+        el("button", { class: "btn", type: "button", text: "Undo this run…", disabled: state.busy || null,
+          onclick: () => undo(run, run.changes) })),
+      el("ul", {}, run.changes.map((c) => el("li", {},
+        el("span", { class: "n", title: c.file, text: c.name === c.file ? c.file : `${c.name} (${c.file})` }),
+        el("span", { class: "a", text: DID[c.action] }),
+        el("button", { class: "btn ghost", type: "button", text: "Undo", disabled: state.busy || null,
+          onclick: () => undo(run, [c]) }))))));
+  }
+  if (h.launcher.length) {
+    parts.push(el("p", { class: "history-empty", text: "Launcher setting put back to \"gog\" (the original file was backed up):" }),
+      el("ul", { class: "launcher-history" }, h.launcher.map((l) => el("li", { title: l.backup, text: fmtTime(l.time) }))));
+  }
+  box.replaceChildren(...parts);
+}
+async function undo(run, changes) {
+  if (state.closed) return;
+  if (state.busy) { toast("Please wait for the current check or fix to finish.", "fix"); return; }
+  const folder = state.historyFolder;
+  if (!folder) { toast("The history is still loading. Try again in a moment.", "fix"); return; }
+  const all = changes.length === run.changes.length;
+  const ok = await sheet({
+    title: all ? `Undo the changes from ${fmtTime(run.time)}?` : `Undo this change to ${changes[0].name}?`,
+    icon: "info", tone: "fix",
+    body: [el("ul", {}, changes.map((c) => el("li", { text: `${c.name === c.file ? c.file : c.name}: ${UNDO_EFFECT[c.action]}` }))),
+      el("p", { text: "The files as they are now are backed up first, so you can undo this too." })],
+    buttons: [{ text: "Cancel", value: false }, { text: "Undo", kind: "primary", value: true }] });
+  if (!ok) return;
+  state.busy = true; renderDock();
+  try {
+    const res = await api("/api/restore", { modDir: folder, runId: run.id, files: all ? null : changes.map((c) => c.file) });
+    log(res.log);
+    if (res.failures) toast(`${res.failures} file(s) couldn't be restored. See Activity for details.`, "error");
+    else if (!res.restored.length) toast("Nothing to undo: these files are already as they were.", "all");
+    else toast(`Undone: ${res.restored.length} file${res.restored.length === 1 ? "" : "s"} restored.`, "ok");
+  } catch (err) {
+    await errorSheet(err);
+  } finally {
+    state.busy = false;
+    renderDock();
+  }
+  await loadHistory();
+  // Focus would otherwise be lost (the button that opened the sheet was replaced).
+  const next = document.querySelector("#history-list .btn") || $("history").querySelector("summary");
+  if (next) next.focus();
+  if (state.check && folder === modDir()) { state.check = null; render(); check(); }  // show the files as they are now
+}
+
 async function openFolder() {
   try { await api("/api/open-folder", { path: modDir() }); }
   catch (err) { toast(err.message, "error"); }
 }
 function invalidate() {
   state.gen++;
+  loadHistorySoon();
   if (!state.check && !state.busy) return;
   state.check = null; state.filter = "all";
   toast("Folders changed. Press Check mods again.", "fix");
@@ -943,6 +1357,11 @@ function showPathEnds() {
 async function start() {
   for (const b of document.querySelectorAll("[data-browse]")) b.addEventListener("click", () => browse(b.dataset.browse));
   $("check").addEventListener("click", check);
+  $("conflict-filter").addEventListener("click", () => {
+    state.filter = state.filter === "conflict" ? "all" : "conflict";
+    renderTiles(); renderList();
+  });
+  $("sort").addEventListener("change", (e) => { state.sort = e.target.value; renderList(); });
   $("version-filter").addEventListener("click", () => {
     state.filter = state.filter === "version" ? "all" : "version";
     renderTiles(); renderList();
@@ -955,7 +1374,14 @@ async function start() {
     $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") check(); });
     $(id).addEventListener("blur", showPathEnds);
   }
+  $("history").addEventListener("toggle", loadHistory);
   $("keepgog").addEventListener("change", (e) => setKeepGog(e.target.checked));
+  $("mod-updates").addEventListener("change", (e) => setOnline("modUpdates", e.target.checked));
+  $("app-updates").addEventListener("change", (e) => setOnline("appUpdates", e.target.checked));
+  $("update-filter").addEventListener("click", () => {
+    state.filter = state.filter === "update" ? "all" : "update";
+    renderTiles(); renderList();
+  });
   $("search").addEventListener("input", (e) => { state.query = e.target.value; renderList(); });
   setSteps(1);
   render();
@@ -965,6 +1391,8 @@ async function start() {
     $("moddir").value = s.modDir;
     $("gamedir").value = s.gameDir || "";
     showLauncher(s.launcher, true);
+    showOnline(s.online);
+    checkAppUpdate();
     if (s.remembered) {
       log("Using the folders you chose last time.");
       $("folders-lead").textContent = "Remembered from last time. Change them if they look wrong.";
