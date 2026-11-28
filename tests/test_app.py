@@ -278,6 +278,36 @@ class ApiTests(ServerTestCase):
         status, result = self.post("/api/settings", {"gameDir": str(gog)})
         self.assertEqual((result["launcher"]["platform"], result["launcher"]["keepGog"]), ("gog", False))
 
+    def test_details_sizes_conflicts_and_thumbnails(self):
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 30
+        a = self.add_mod("1", 'name="Alpha"\n')
+        b = self.add_mod("2", 'name="Beta"\n')
+        for folder in (a, b):
+            (folder / "common" / "ideas").mkdir(parents=True)
+            (folder / "common" / "ideas" / "shared.txt").write_text("x")
+        (a / "thumbnail.png").write_bytes(png)
+        (b / "thumbnail.png").write_bytes(b"<svg onload=alert(1)>")  # not really an image
+        self.assertEqual(self.post("/api/details", {"checkId": 999})[0], 409)
+        check = self.check()
+        status, details = self.post("/api/details", {"checkId": check["checkId"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(details["mods"]["1"]["files"], 3)
+        self.assertGreater(details["mods"]["1"]["size"], 0)
+        self.assertTrue(details["mods"]["1"]["thumb"])
+        self.assertEqual(details["mods"]["1"]["conflicts"][0]["name"], "Beta")
+        self.assertEqual(details["mods"]["1"]["conflicts"][0]["examples"], ["common/ideas/shared.txt"])
+        # Thumbnails: only with the window's key, only for the current check, only real images.
+        c = check["checkId"]
+        status, body, res = self.request("GET", f"/thumb?id=1&c={c}", custom=False)
+        self.assertEqual((status, body, res.getheader("Content-Type")), (200, png, "image/png"))
+        self.assertIn("private", res.getheader("Cache-Control"))
+        self.assertIn("sandbox", res.getheader("Content-Security-Policy"))
+        self.assertEqual(self.request("GET", f"/thumb?id=1&c={c}", custom=False, cookie=False)[0], 403)
+        self.assertEqual(self.request("GET", f"/thumb?id=2&c={c}", custom=False)[0], 404)
+        self.assertEqual(self.request("GET", f"/thumb?id=1&c={c + 1}", custom=False)[0], 404)
+        self.assertEqual(self.request("GET", f"/thumb?id=../1&c={c}", custom=False)[0], 404)
+        self.assertEqual(self.request("GET", "/thumb?id=1", custom=False)[0], 404)
+
     def test_history_and_undo(self):
         self.add_mod("1", 'name="Alpha"\n')
         check = self.check()

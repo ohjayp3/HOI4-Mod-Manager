@@ -193,6 +193,7 @@ class Session:
         self.settings_file = settings_file
         self.explicit_folders = workshop_dirs is not None or mod_dir is not None
         self.prefs: Dict[str, Any] = load_settings(settings_file)  # also used when nothing is saved to disk
+        self.details_cache: Optional[Dict[str, Any]] = None
 
         if workshop_dirs is None:
             found = core.discover(core.default_steam_roots())
@@ -385,6 +386,9 @@ class Session:
             "emptied": emptied,
             "gameDir": game_dir,
             "agreed": {str(r.ugc_path): (r.status, r.expected) for r in results},
+            # Workshop folders of this check: the only places details and thumbnails are read from.
+            "folders": {r.workshop_id: r.mod_folder for r in results if r.mod_folder is not None},
+            "names": {r.workshop_id: r.name for r in results},
         }
         counts: Dict[str, int] = {}
         for r in results:
@@ -441,6 +445,53 @@ class Session:
         start = full_path(body.get("current"))
         initial = str(start) if start is not None and start.is_dir() else ""
         return {"path": pick_folder(title, initial, self)}
+
+    # -- mod details --------------------------------------------------------------------
+
+    def details(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        checked = self.checked
+        if checked is None or body.get("checkId") != checked["id"]:
+            raise ApiError(409, "stale", "Press Check mods again.")
+        cached = self.details_cache
+        if cached is not None and cached["checkId"] == checked["id"]:
+            return cached
+        files = {wid: core.mod_files(folder) for wid, folder in checked["folders"].items()}
+        conflicts = core.find_conflicts(files)
+        too_many = sum(len(m.game_files) for m in files.values()) > core.MAX_CONFLICT_FILES
+        mods: Dict[str, Any] = {}
+        for wid, info in files.items():
+            mods[wid] = {
+                "size": info.size,
+                "files": info.count,
+                "newest": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(info.newest)) if info.newest else None,
+                "thumb": core.find_thumbnail(checked["folders"][wid]) is not None,
+                "error": info.error,
+                "conflicts": [{"id": c.other, "name": checked["names"].get(c.other, c.other), "files": c.files,
+                               "examples": c.examples, "replaced": c.replaced, "replacing": c.replacing}
+                              for c in conflicts.get(wid, [])],
+            }
+        result = {"checkId": checked["id"], "mods": mods, "conflictsSkipped": too_many}
+        self.details_cache = result
+        return result
+
+    def thumbnail(self, wid: str, check_id: str) -> Optional[Tuple[bytes, str]]:
+        """A mod's picture as (bytes, type), only for mods from the latest check."""
+        checked = self.checked
+        if checked is None or check_id != str(checked["id"]):
+            return None
+        folder = checked["folders"].get(wid)
+        path = core.find_thumbnail(folder) if folder is not None else None
+        if path is None:
+            return None
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read(core.THUMBNAIL_MAX_BYTES + 1)
+        except OSError:
+            return None
+        kind = core.image_type(data)
+        if kind is None or len(data) > core.THUMBNAIL_MAX_BYTES:
+            return None
+        return data, kind
 
     # -- history and undo -------------------------------------------------------------
 
@@ -657,7 +708,7 @@ def page_and_csp() -> Tuple[bytes, str]:
     page = UI_FILE.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
     hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(m.group(1)).digest()).decode() + "'"
                       for m in _SCRIPT_RE.finditer(page))
-    csp = (f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src data:; "
+    csp = (f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src 'self' data:; "
            "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
     return page, csp
 
@@ -692,13 +743,12 @@ def make_handler(session: Session):
 
         def _send(self, status: int, body: bytes, content_type: str,
                   extra: Optional[Dict[str, str]] = None) -> None:
+            headers = {"Content-Type": content_type, "Content-Length": str(len(body)),
+                       "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+                       "Referrer-Policy": "no-referrer"}
+            headers.update(extra or {})  # e.g. thumbnails may be cached
             self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
-            for k, v in (extra or {}).items():
+            for k, v in headers.items():
                 self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
@@ -706,8 +756,25 @@ def make_handler(session: Session):
         def _json(self, status: int, data: Dict[str, Any]) -> None:
             self._send(status, json.dumps(data).encode("utf-8"), "application/json; charset=utf-8")
 
+        def _send_thumbnail(self, url) -> None:
+            if not self._cookie_ok():
+                self._send(403, b"Forbidden", "text/plain; charset=utf-8")
+                return
+            query = parse_qs(url.query)
+            wid, check_id = query.get("id", [""])[0], query.get("c", [""])[0]
+            found = session.thumbnail(wid, check_id) if wid.isdigit() and check_id.isdigit() else None
+            if found is None:
+                self._send(404, b"Not found", "text/plain; charset=utf-8")
+                return
+            data, kind = found
+            self._send(200, data, kind, {"Cache-Control": "private, max-age=3600",
+                                         "Content-Security-Policy": "default-src 'none'; sandbox"})
+
         def do_GET(self) -> None:  # noqa: N802
             url = urlparse(self.path)
+            if self._host_ok() and url.path == "/thumb":
+                self._send_thumbnail(url)
+                return
             if not self._host_ok() or url.path != "/":
                 self._send(404 if self._host_ok() else 403, b"Not found", "text/plain; charset=utf-8")
                 return
@@ -799,6 +866,7 @@ def make_handler(session: Session):
                 "/api/open-folder": session.open_folder,
                 "/api/settings": session.settings,
                 "/api/history": session.history,
+                "/api/details": session.details,
                 "/api/restore": session.restore,
             }
             handler = routes.get(url.path)

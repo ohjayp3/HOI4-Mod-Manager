@@ -23,6 +23,15 @@ function makeData() {
   fs.mkdirSync(ws, { recursive: true }); fs.mkdirSync(md, { recursive: true });
   const mod = (id, name, ver) => { fs.mkdirSync(path.join(ws, id)); fs.writeFileSync(path.join(ws, id, "descriptor.mod"), `name="${name}"\n` + (ver ? `supported_version="${ver}"\n` : "")); };
   mod("100", "Alpha Mod", "1.14.*"); mod("200", "Beta <b>Mod</b>", "1.13.*"); mod("300", "Gamma Mod");
+  // A picture for Alpha, a bigger file for Beta, and one game file that Alpha and Gamma both change.
+  fs.writeFileSync(path.join(ws, "100", "thumbnail.png"), Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+  fs.mkdirSync(path.join(ws, "200", "gfx"), { recursive: true });
+  fs.writeFileSync(path.join(ws, "200", "gfx", "big.dds"), Buffer.alloc(300000));
+  for (const id of ["100", "300"]) {
+    fs.mkdirSync(path.join(ws, id, "common", "ideas"), { recursive: true });
+    fs.writeFileSync(path.join(ws, id, "common", "ideas", "shared.txt"), id);
+  }
   // The installed game, in the same Steam library, reports version 1.14.8.
   const game = path.join(base, "steamapps", "common", "Hearts of Iron IV");
   fs.mkdirSync(game, { recursive: true });
@@ -116,10 +125,31 @@ function startServer(ws, md, base) {
     ok(await page.locator(".mod .name", { hasText: "Beta <b>Mod</b>" }).count() === 1, "mod names are shown as text, not HTML");
     ok(await page.isVisible("#dock.show"), "action dock visible");
     ok((await page.innerText("#game-chip")).includes("1.14.8"), "game version is shown");
+    await page.waitForSelector('.mod:has(.name:text-is("Alpha Mod")) img.thumb');
+    const pictureLoaded = await page.waitForFunction(() => {
+      const row = [...document.querySelectorAll(".mod")].find((r) => r.querySelector(".name").textContent === "Alpha Mod");
+      const img = row && row.querySelector("img.thumb");
+      return !!img && img.complete && img.naturalWidth > 0;
+    }, null, { timeout: 5000 }).then(() => true, () => false);
+    ok(pictureLoaded, "mod picture is shown");
+    ok(await page.locator('.mod:has(.name:text-is("Gamma Mod")) .thumb.ph').count() === 1, "mod without a picture gets a placeholder");
+    ok((await page.innerText('.mod:has(.name:text-is("Beta <b>Mod</b>")) .meta')).includes("KB"), "size is shown");
+    await page.selectOption("#sort", "size");
+    ok((await page.locator(".mod .name").first().innerText()).startsWith("Beta"), "sort by size puts the biggest first");
+    await page.selectOption("#sort", "name");
+    ok((await page.locator(".mod .name").first().innerText()) === "Alpha Mod", "sort by name");
+    await page.selectOption("#sort", "status");
+    ok((await page.innerText("#conflict-filter")).includes("2 may conflict"), "conflicts counted");
+    await page.click("#conflict-filter");
+    ok(await page.locator(".mod").count() === 2, "conflict filter shows only those mods");
+    await page.click('.mod:has(.name:text-is("Gamma Mod")) > button');
+    ok((await page.innerText('.mod:has(.name:text-is("Gamma Mod")) .more')).includes("common/ideas/shared.txt"), "conflict details name the shared file");
+    await page.click('.mod:has(.name:text-is("Gamma Mod")) > button');
+    await page.click("#conflict-filter");
     ok((await page.getAttribute("#gamedir", "placeholder")).startsWith("Found automatically"), "game folder box says where the game was found");
-    ok(await page.locator('.mod:has-text("Alpha Mod") .ver.match').count() === 1, "matching mod shows a tick (1.14.* on 1.14.8)");
-    ok(await page.locator('.mod:has-text("Beta") .ver.older').count() === 1, "older mod shows a warning (1.13.* on 1.14.8)");
-    ok(await page.locator('.mod:has-text("Gamma Mod") .ver').count() === 0, "mod without a version shows no badge");
+    ok(await page.locator('.mod:has(.name:text-is("Alpha Mod")) .ver.match').count() === 1, "matching mod shows a tick (1.14.* on 1.14.8)");
+    ok(await page.locator('.mod:has(.name:text-is("Beta <b>Mod</b>")) .ver.older').count() === 1, "older mod shows a warning (1.13.* on 1.14.8)");
+    ok(await page.locator('.mod:has(.name:text-is("Gamma Mod")) .ver').count() === 0, "mod without a version shows no badge");
     ok((await page.innerText("#version-filter")).includes("1 made for another game version"), "mismatch count shown");
     await page.click("#version-filter");
     ok(await page.locator(".mod").count() === 1, "version filter shows only mismatched mods");
@@ -159,14 +189,14 @@ function startServer(ws, md, base) {
     await page.click("#history summary");
     await page.waitForSelector(".run");
     ok((await page.innerText(".run .what")).includes("2 created"), "history lists the run that created 2 files");
-    await page.click('.run li:has-text("Gamma") .btn, .run li:has-text("Alpha Mod") .btn');
+    await page.click('.run li:has-text("Alpha Mod") .btn');
     await page.waitForSelector("#scrim.show");
     ok((await page.innerText("#sheet-body")).includes("will be removed"), "undo explains what will happen");
     await page.click("#sheet-buttons .primary");
     await page.waitForFunction(() => document.querySelectorAll(".run").length === 2);
     ok(!fs.existsSync(path.join(md, "ugc_100.mod")) && fs.existsSync(path.join(md, "ugc_200.mod")), "undoing one file removed only that file");
     await page.waitForSelector(".mod");
-    ok(await page.locator('.mod:has-text("Alpha Mod")[data-s="missing"]').count() === 1, "list re-checked after undo");
+    ok(await page.locator('.mod:has(.name:text-is("Alpha Mod"))[data-s="missing"]').count() === 1, "list re-checked after undo");
     await page.click('.run:nth-child(1) .run-head .btn');
     await page.click("#sheet-buttons .primary");
     await page.waitForFunction(() => document.querySelectorAll(".run").length === 3);
@@ -206,7 +236,7 @@ function startServer(ws, md, base) {
     await page.click("#check");
     await page.waitForSelector(".mod");
     ok((await page.innerText("#game-chip")).includes("1.20.1.0"), "chosen game folder's version is used");
-    ok(await page.locator('.mod:has-text("Alpha Mod") .ver.older').count() === 1, "1.14.* mod is older than a 1.20 game");
+    ok(await page.locator('.mod:has(.name:text-is("Alpha Mod")) .ver.older').count() === 1, "1.14.* mod is older than a 1.20 game");
     await page.fill("#gamedir", path.join(base, "not-a-game"));
     await page.click("#check");
     await page.waitForSelector("#scrim.show");

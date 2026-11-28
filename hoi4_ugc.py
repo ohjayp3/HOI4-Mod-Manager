@@ -24,7 +24,7 @@ import time
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, TextIO, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, TextIO, Tuple
 
 HOI4_APP_ID = "394360"
 UGC_PREFIX = "ugc_"
@@ -747,6 +747,7 @@ class ModStatus:
     problems: List[str] = field(default_factory=list)
     old_location: Optional[str] = None
     supported_version: Optional[str] = None   # the game version the mod says it is made for
+    mod_folder: Optional[Path] = None         # the downloaded workshop folder, for workshop mods
 
 
 def _orphan_status(ugc: Path, wid: str, game_dir: Path, scanned: List[str]) -> ModStatus:
@@ -826,7 +827,7 @@ def scan(workshop_dirs: Iterable[Path], mod_dir: Path,
                         info = parse_descriptor(existing)
                         old_location = info.get("path") or info.get("archive")
                 results.append(ModStatus(wid, name, status, ugc_path, expected,
-                                         problems=problems, old_location=old_location))
+                                         problems=problems, old_location=old_location, mod_folder=folder))
             except Exception as exc:  # one odd mod must never stop the whole run
                 results.append(ModStatus(wid, wid, "error", ugc_path, detail=describe_os_error(exc)))
 
@@ -1138,6 +1139,163 @@ def restore(mod_dir: Path, run_id: str, files: Optional[Iterable[str]] = None,
         failures += 1
         say(f"  FAILED  could not write the history record: {describe_os_error(exc)}")
     return failures, restored, backup.dir
+
+
+# --------------------------------------------------------------------------
+# Mod details: size, date, thumbnail, conflicts
+# --------------------------------------------------------------------------
+
+THUMBNAIL_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+                   ".gif": "image/gif"}
+THUMBNAIL_MAX_BYTES = 5 * 1024 * 1024
+MAX_CONFLICT_FILES = 500_000  # above this many files in total, conflicts aren't worked out
+
+
+@dataclass
+class ModFiles:
+    size: int = 0                  # bytes on disk (files in the mod folder, or the zip)
+    count: int = 0                 # number of files
+    newest: Optional[float] = None  # newest file time (roughly: when it was downloaded or updated)
+    game_files: Set[str] = field(default_factory=set)  # paths the game loads, lower-case, "/"-separated
+    replaces: List[str] = field(default_factory=list)  # replace_path folders, lower-case
+    error: Optional[str] = None
+
+
+def _game_path(rel: str) -> Optional[str]:
+    """Normalised path of a file the game would load, or None for files at the top of the mod
+    (descriptor.mod, thumbnail, readme, ...), which the game doesn't load as content."""
+    rel = rel.replace("\\", "/").strip("/")
+    return rel.lower() if "/" in rel else None
+
+
+def mod_files(folder: Path) -> ModFiles:
+    """Size, newest file time and game files of one downloaded workshop mod (folder or zip)."""
+    info = ModFiles()
+    descriptor = folder / "descriptor.mod"
+    try:
+        text = read_text(descriptor) if descriptor.is_file() else None
+        zips = [] if text is not None else sorted(p for p in folder.glob("*.zip") if p.is_file())
+        for root, dirs, files in os.walk(str(folder)):  # never follows symlinked folders
+            for name in files:
+                full = os.path.join(root, name)
+                try:
+                    st = os.stat(full, follow_symlinks=False)
+                except OSError:
+                    continue
+                info.size += st.st_size
+                info.count += 1
+                info.newest = st.st_mtime if info.newest is None else max(info.newest, st.st_mtime)
+                if not zips:
+                    game = _game_path(os.path.relpath(full, str(folder)))
+                    if game:
+                        info.game_files.add(game)
+        for z in zips[:1]:
+            try:
+                with zipfile.ZipFile(z) as zf:
+                    names = zf.namelist()
+                inner = next((n for n in names if n.replace("\\", "/").rsplit("/", 1)[-1].lower() == "descriptor.mod"),
+                             None)
+                if inner is not None:
+                    text = _descriptor_from_zip(z)
+                for n in names:
+                    if not n.endswith("/"):
+                        game = _game_path(n)
+                        if game:
+                            info.game_files.add(game)
+            except Exception:
+                pass
+        if text:
+            for p in parse_pairs(text)[0]:
+                if p.key.lower() == "replace_path" and p.value:
+                    folder_path = p.value.replace("\\", "/").strip("/").lower()
+                    if folder_path and folder_path not in info.replaces:
+                        info.replaces.append(folder_path)
+    except OSError as exc:
+        info.error = describe_os_error(exc)
+    return info
+
+
+@dataclass
+class Conflict:
+    other: str                     # the other mod's workshop id
+    files: int                     # how many files both change
+    examples: List[str]            # a few of them
+    replaced: List[str] = field(default_factory=list)  # folders the other mod replaces (replace_path)
+    replacing: List[str] = field(default_factory=list)  # folders this mod replaces that the other changes
+
+
+def find_conflicts(mods: Dict[str, ModFiles], examples: int = 3) -> Dict[str, List[Conflict]]:
+    """Mods that change the same game files, or replace a folder another mod adds files to.
+
+    Returns, for each mod id with conflicts, one entry per other mod. Empty when
+    there are too many files to compare in reasonable time.
+    """
+    if sum(len(m.game_files) for m in mods.values()) > MAX_CONFLICT_FILES:
+        return {}
+    owners: Dict[str, List[str]] = {}
+    for wid, m in mods.items():
+        for f in m.game_files:
+            owners.setdefault(f, []).append(wid)
+    shared: Dict[Tuple[str, str], List[str]] = {}
+    for f, ids in owners.items():
+        if len(ids) > 1:
+            for a in ids:
+                for b in ids:
+                    if a != b:
+                        shared.setdefault((a, b), []).append(f)
+    replacing: Dict[Tuple[str, str], List[str]] = {}
+    for a, ma in mods.items():
+        for folder in ma.replaces:
+            prefix = folder + "/"
+            for b, mb in mods.items():
+                if a != b and any(f.startswith(prefix) for f in mb.game_files):
+                    replacing.setdefault((a, b), []).append(folder)
+    result: Dict[str, List[Conflict]] = {}
+    for a, b in sorted(set(shared) | set(replacing) | {(b, a) for a, b in replacing}):
+        files = sorted(shared.get((a, b), []))
+        result.setdefault(a, []).append(Conflict(
+            other=b, files=len(files), examples=files[:examples],
+            replaced=sorted(replacing.get((b, a), [])), replacing=sorted(replacing.get((a, b), []))))
+    return result
+
+
+def find_thumbnail(folder: Path) -> Optional[Path]:
+    """The mod's preview picture (its descriptor's ``picture``, else thumbnail.png), if safe to show."""
+    names: List[str] = []
+    try:
+        descriptor = folder / "descriptor.mod"
+        if descriptor.is_file():
+            picture = parse_descriptor(read_text(descriptor)).get("picture")
+            if picture:
+                names.append(picture)
+    except OSError:
+        pass
+    names.append("thumbnail.png")
+    for name in names:
+        if Path(name).name != name or "\\" in name or ":" in name:
+            continue  # only a plain file name right inside the mod folder
+        path = folder / name
+        try:
+            if (path.suffix.lower() in THUMBNAIL_TYPES and path.is_file() and not path.is_symlink()
+                    and 0 < path.stat().st_size <= THUMBNAIL_MAX_BYTES):
+                return path
+        except OSError:
+            continue
+    return None
+
+
+_IMAGE_MAGIC = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8\xff", "image/jpeg"),
+                (b"GIF87a", "image/gif"), (b"GIF89a", "image/gif"))
+
+
+def image_type(data: bytes) -> Optional[str]:
+    """The image type from the file's first bytes (not its name), or None if it isn't a known image."""
+    for magic, kind in _IMAGE_MAGIC:
+        if data.startswith(magic):
+            return kind
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
 
 
 def apply_if_unchanged(agreed: Dict[str, Tuple[str, Optional[str]]], workshop_dirs: Iterable[Path],

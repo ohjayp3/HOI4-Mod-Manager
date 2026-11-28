@@ -273,7 +273,7 @@ ul.mods { list-style: none; margin: 0; padding: 0 4px 4px; }
 .mod + .mod { margin-top: 2px; }
 .mod:hover { background: var(--row-hover); }
 .mod > button {
-  width: 100%; display: grid; grid-template-columns: 12px minmax(0, 1fr) auto 18px; align-items: center; gap: 14px;
+  width: 100%; display: grid; grid-template-columns: 12px 44px minmax(0, 1fr) auto 18px; align-items: center; gap: 14px;
   padding: 11px 14px; background: none; border: 0; text-align: left; cursor: pointer; border-radius: 16px;
 }
 .mod .name, .mod .meta { display: block; }
@@ -281,6 +281,18 @@ ul.mods { list-style: none; margin: 0; padding: 0 4px 4px; }
 .mod .meta { font-size: 12.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mod .meta code { font-family: var(--mono); font-size: 12px; }
 .badges { display: inline-flex; align-items: center; gap: 8px; }
+.thumb { width: 44px; height: 44px; border-radius: 10px; object-fit: cover; display: block; border: 1px solid var(--glass-border); background: var(--field); }
+.thumb.ph { display: grid; place-items: center; font: 600 17px/1 var(--display); color: var(--text-2);
+  background: var(--glass-strong);
+  background: linear-gradient(135deg, color-mix(in srgb, var(--accent-a) 30%, transparent), color-mix(in srgb, var(--accent-b) 30%, transparent)); }
+.conf { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  color: var(--orphan); border: 1px solid var(--orphan); border-color: color-mix(in srgb, var(--orphan) 45%, transparent); white-space: nowrap; }
+.conf svg { width: 14px; height: 14px; }
+.version-filter.conflict-filter { color: var(--orphan); }
+.version-filter.conflict-filter[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--orphan), inset 0 1px 0 var(--glass-edge); }
+.sort-wrap { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); }
+.sort { width: auto; padding: 7px 12px; font-family: var(--sans); font-size: 13px; border-radius: 999px; }
+.more ul.conflicts { margin: 4px 0 8px; padding-left: 20px; }
 .ver {
   display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px 3px 8px; border-radius: 999px;
   font: 600 12px/1.4 var(--mono); color: var(--text-2); border: 1px solid var(--glass-border); white-space: nowrap;
@@ -390,7 +402,8 @@ pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16p
   .tiles { grid-template-columns: repeat(2, 1fr); }
   .dock { flex-wrap: wrap; border-radius: 26px; justify-content: flex-end; }
   .dock .what { flex-basis: 100%; white-space: normal; }
-  .mod > button { grid-template-columns: 12px minmax(0, 1fr) auto 18px; }
+  .mod > button { grid-template-columns: 12px 36px minmax(0, 1fr) auto 18px; gap: 10px; }
+  .thumb { width: 36px; height: 36px; }
   .mod .pill { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -470,6 +483,15 @@ pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16p
       <span class="count" id="count"></span>
       <span class="game-chip" id="game-chip" hidden></span>
       <button class="btn version-filter" id="version-filter" type="button" aria-pressed="false" hidden></button>
+      <button class="btn version-filter conflict-filter" id="conflict-filter" type="button" aria-pressed="false" hidden></button>
+      <label class="sort-wrap" id="sort-wrap" hidden><span>Sort</span>
+        <select id="sort" class="input sort">
+          <option value="status">Status</option>
+          <option value="name">Name</option>
+          <option value="size">Size</option>
+          <option value="updated">Recently downloaded</option>
+        </select>
+      </label>
       <div class="search" id="search-wrap" hidden>
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
         <input id="search" class="input" type="search" placeholder="Search mods" aria-label="Search mods">
@@ -531,10 +553,11 @@ const ICONS = {
   folder: '<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2v-10Z"/>',
   info: '<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/>',
   tick: '<circle cx="12" cy="12" r="9"/><path d="m8 12.4 2.8 2.8L16.2 9.6"/>',
+  conflict: '<path d="M7 4v10M7 14l-3-3M7 14l3-3M17 20V10M17 10l-3 3M17 10l3 3"/>',
 };
 
 // gen changes whenever the folders change, so late answers for old folders are ignored.
-const state = { check: null, filter: "all", query: "", busy: false, browsing: false, gen: 0, open: new Set(), closed: false };
+const state = { check: null, details: null, sort: "status", filter: "all", query: "", busy: false, browsing: false, gen: 0, open: new Set(), closed: false };
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -671,6 +694,64 @@ function versionBadge(m) {
 }
 function isVersionMismatch(m) { return m.compat === "older" || m.compat === "newer"; }
 
+/* ---------- mod details: size, date, picture, conflicts ---------- */
+function detailsOf(m) { return state.details && state.details.mods[m.id] ? state.details.mods[m.id] : null; }
+function hasConflict(m) { const d = detailsOf(m); return !!(d && d.conflicts.length); }
+function fmtSize(bytes) {
+  if (bytes == null) return "";
+  const units = ["bytes", "KB", "MB", "GB", "TB"];
+  let n = bytes, i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return i === 0 ? `${n} bytes` : `${n.toFixed(n < 10 ? 1 : 0)} ${units[i]}`;
+}
+function fmtDate(iso) {
+  const d = new Date(iso);
+  return isNaN(d) ? "" : d.toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+}
+function thumbFor(m) {
+  const d = detailsOf(m);
+  const placeholder = () => el("span", { class: "thumb ph", "aria-hidden": "true", text: (m.name.trim()[0] || "?").toUpperCase() });
+  if (!d || !d.thumb) return placeholder();
+  const img = el("img", { class: "thumb", alt: "", loading: "lazy", decoding: "async",
+    src: `/thumb?id=${encodeURIComponent(m.id)}&c=${encodeURIComponent(state.check.checkId)}` });
+  img.addEventListener("error", () => img.replaceWith(placeholder()));
+  return img;
+}
+function conflictLines(m) {
+  const d = detailsOf(m);
+  if (!d || !d.conflicts.length) return null;
+  const items = [];
+  for (const c of d.conflicts) {
+    if (c.files) items.push(el("li", { text: `Changes ${c.files} of the same file${c.files === 1 ? "" : "s"} as ${c.name}, for example ${c.examples.join(", ")}` }));
+    for (const f of c.replacing) items.push(el("li", { text: `Replaces the whole ${f} folder, which ${c.name} adds files to` }));
+    for (const f of c.replaced) items.push(el("li", { text: `${c.name} replaces the whole ${f} folder, so this mod's files there may be ignored` }));
+  }
+  return [el("p", { class: "conflict-head", text: "May conflict with other mods:" }), el("ul", { class: "conflicts" }, items),
+    el("p", { class: "hint-inline", text: "Where two mods change the same file, the one loaded last in the launcher wins. That's often intended, for example with compatibility patches." })];
+}
+async function loadDetails() {
+  if (!state.check) return;
+  const id = state.check.checkId;
+  state.details = null;
+  try {
+    const res = await api("/api/details", { checkId: id });
+    if (state.check && state.check.checkId === id) { state.details = res; renderList(); }
+  } catch (err) { /* details are extras; the list works without them */ }
+}
+function sortMods(mods) {
+  const byStatus = (a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || a.name.localeCompare(b.name);
+  const num = (m, key) => { const d = detailsOf(m); return d && d[key] != null ? d[key] : null; };
+  const desc = (key) => (a, b) => {
+    const x = num(a, key), y = num(b, key);
+    if (x === y) return a.name.localeCompare(b.name);
+    if (x === null) return 1;
+    if (y === null) return -1;
+    return x < y ? 1 : -1;
+  };
+  const sorters = { status: byStatus, name: (a, b) => a.name.localeCompare(b.name), size: desc("size"), updated: desc("newest") };
+  return mods.sort(sorters[state.sort] || byStatus);
+}
+
 // The last few folders of a path, e.g. "…\steamapps\common\Hearts of Iron IV".
 function shortPath(p) {
   const sep = p.includes("\\") ? "\\" : "/";
@@ -682,7 +763,7 @@ function renderVersionBar() {
   const chip = $("game-chip"), filter = $("version-filter");
   const check = state.check;
   chip.hidden = !check;
-  if (!check) { filter.hidden = true; return; }
+  if (!check) { filter.hidden = true; $("conflict-filter").hidden = true; $("sort-wrap").hidden = true; return; }
   if (check.game) {
     chip.replaceChildren("HOI4 ", el("b", { text: check.game.version }));
     chip.title = `Your game version, read from ${check.game.folder}`;
@@ -696,6 +777,12 @@ function renderVersionBar() {
   filter.hidden = !n;
   filter.setAttribute("aria-pressed", String(state.filter === "version"));
   filter.replaceChildren(svg("warn"), `${n} made for another game version`);
+  const cf = $("conflict-filter");
+  const nc = check.mods.filter(hasConflict).length;
+  cf.hidden = !nc;
+  cf.setAttribute("aria-pressed", String(state.filter === "conflict"));
+  cf.replaceChildren(svg("conflict"), `${nc} may conflict`);
+  $("sort-wrap").hidden = false;
 }
 
 function groupOf(status) { return (GROUPS.find((g) => g.statuses.includes(status)) || GROUPS[3]).key; }
@@ -727,9 +814,10 @@ function renderList() {
   }
   const q = state.query.toLowerCase();
   const mods = state.check.mods
-    .filter((m) => state.filter === "all" || (state.filter === "version" ? isVersionMismatch(m) : groupOf(m.status) === state.filter))
-    .filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.includes(q))
-    .sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || a.name.localeCompare(b.name));
+    .filter((m) => state.filter === "all" || (state.filter === "version" ? isVersionMismatch(m)
+      : state.filter === "conflict" ? hasConflict(m) : groupOf(m.status) === state.filter))
+    .filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.includes(q));
+  sortMods(mods);
   const total = state.check.mods.length;
   $("count").textContent = mods.length === total ? `${total} mods` : `${mods.length} of ${total} mods`;
   empty.hidden = mods.length > 0;
@@ -746,14 +834,24 @@ function renderList() {
       el("p", { class: isVersionMismatch(m) ? "warn" : "", text: versionText(m) }),
       m.oldLocation && m.status === "outdated" ? el("p", {}, "Currently points to ", el("code", { text: m.oldLocation })) : null,
       m.problems.length ? el("p", { class: "warn", text: "Note: this mod's descriptor.mod is malformed. " + m.problems.join("; ") }) : null,
+      conflictLines(m),
+      detailsOf(m) ? el("p", { text: `${fmtSize(detailsOf(m).size)} in ${detailsOf(m).files} file${detailsOf(m).files === 1 ? "" : "s"}` +
+        (detailsOf(m).newest ? `, newest file from ${fmtDate(detailsOf(m).newest)}` : "") }) : null,
       el("p", {}, "File: ", el("code", { text: m.file })));
+    const d = detailsOf(m);
     const item = el("li", { class: `mod${isOpen ? " open" : ""}`, "data-s": m.status },
       el("button", { type: "button", "aria-expanded": String(isOpen), "aria-controls": moreId,
         onclick: () => { state.open.has(key) ? state.open.delete(key) : state.open.add(key); renderList(); } },
         el("span", { class: "dot" }),
+        thumbFor(m),
         el("span", {}, el("span", { class: "name", text: m.name }),
-          el("span", { class: "meta" }, el("code", { text: m.id }), m.problems.length ? "  ·  descriptor needs attention" : "")),
-        el("span", { class: "badges" }, versionBadge(m), el("span", { class: "pill", text: STATUS_TEXT[m.status] || m.status })),
+          el("span", { class: "meta" }, el("code", { text: m.id }),
+            d ? `  ·  ${fmtSize(d.size)}` : "",
+            d && d.newest ? `  ·  downloaded ${fmtDate(d.newest)}` : "",
+            m.problems.length ? "  ·  descriptor needs attention" : "")),
+        el("span", { class: "badges" },
+          hasConflict(m) ? el("span", { class: "conf", title: "May conflict with other mods. Open for details." }, svg("conflict"), "conflicts") : null,
+          versionBadge(m), el("span", { class: "pill", text: STATUS_TEXT[m.status] || m.status })),
         svg("chev", "chev")),
       more);
     return item;
@@ -803,7 +901,7 @@ async function check() {
   try {
     const result = await api("/api/check", { workshopDirs: workshopDirs(), modDir: modDir(), gameDir: gameDir() });
     if (gen !== state.gen) return;  // folders changed while checking: this answer is out of date
-    state.check = result; state.open.clear();
+    state.check = result; state.open.clear(); state.details = null; loadDetails();
     if (result.launcher !== undefined) showLauncher(result.launcher, true);
     const c = result.counts;
     log(`Checked ${result.mods.length} mods: ` + GROUPS.map((g) => `${g.statuses.reduce((n, s) => n + (c[s] || 0), 0)} ${g.label.toLowerCase()}`).join(", "));
@@ -848,7 +946,7 @@ async function apply(prune) {
       if (!create) return;
       result = await api("/api/apply", { ...body, createModDir: true });
     }
-    state.check = result; state.open.clear();
+    state.check = result; state.open.clear(); state.details = null; loadDetails();
     log(result.log);
     state.busy = false;
     setLoading($("fix"), false);
@@ -1045,6 +1143,11 @@ function showPathEnds() {
 async function start() {
   for (const b of document.querySelectorAll("[data-browse]")) b.addEventListener("click", () => browse(b.dataset.browse));
   $("check").addEventListener("click", check);
+  $("conflict-filter").addEventListener("click", () => {
+    state.filter = state.filter === "conflict" ? "all" : "conflict";
+    renderTiles(); renderList();
+  });
+  $("sort").addEventListener("change", (e) => { state.sort = e.target.value; renderList(); });
   $("version-filter").addEventListener("click", () => {
     state.filter = state.filter === "version" ? "all" : "version";
     renderTiles(); renderList();

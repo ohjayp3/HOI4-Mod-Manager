@@ -909,6 +909,102 @@ class HistoryTests(Base):
 
 
 # --------------------------------------------------------------------------
+# Mod details: size, thumbnails, conflicts
+# --------------------------------------------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 40
+
+
+class DetailsTests(Base):
+    def mod(self, wid, files, descriptor='name="x"\n'):
+        folder = self.add_mod(wid, descriptor)
+        for rel, data in files.items():
+            path = folder / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return folder
+
+    def test_size_count_and_game_files(self):
+        folder = self.mod("1", {"common/ideas/a.txt": b"x" * 100, "thumbnail.png": PNG, "readme.txt": b"hi"})
+        info = hoi4_ugc.mod_files(folder)
+        self.assertEqual(info.count, 4)  # descriptor, idea file, thumbnail, readme
+        self.assertEqual(info.size, 100 + len(PNG) + 2 + len('name="x"\n'))
+        self.assertEqual(info.game_files, {"common/ideas/a.txt"})  # top-level files aren't game content
+        self.assertIsNotNone(info.newest)
+
+    def test_zip_mod_files(self):
+        folder = self.workshop / "7"
+        folder.mkdir()
+        with zipfile.ZipFile(folder / "mod.zip", "w") as zf:
+            zf.writestr("descriptor.mod", 'name="Z"\nreplace_path="history/units"\n')
+            zf.writestr("history/units/GER.txt", "x")
+            zf.writestr("thumbnail.png", "x")
+        info = hoi4_ugc.mod_files(folder)
+        self.assertEqual(info.game_files, {"history/units/ger.txt"})
+        self.assertEqual(info.replaces, ["history/units"])
+        self.assertEqual(info.count, 1)
+
+    def test_conflicts_same_file_ignoring_case(self):
+        a = self.mod("1", {"common/national_focus/GER.txt": b"a", "events/a.txt": b"a"})
+        b = self.mod("2", {"Common/National_Focus/ger.txt": b"b"})
+        c = self.mod("3", {"events/c.txt": b"c"})
+        found = hoi4_ugc.find_conflicts({w: hoi4_ugc.mod_files(f) for w, f in (("1", a), ("2", b), ("3", c))})
+        self.assertEqual(set(found), {"1", "2"})
+        self.assertEqual((found["1"][0].other, found["1"][0].files, found["1"][0].examples),
+                         ("2", 1, ["common/national_focus/ger.txt"]))
+
+    def test_conflicts_from_replace_path_both_ways(self):
+        a = self.mod("1", {"history/states/1.txt": b"a"}, 'name="A"\nreplace_path = "history/states/"\n')
+        b = self.mod("2", {"history/states/2-France.txt": b"b", "history/units/x.txt": b"b"})
+        found = hoi4_ugc.find_conflicts({"1": hoi4_ugc.mod_files(a), "2": hoi4_ugc.mod_files(b)})
+        self.assertEqual((found["1"][0].replacing, found["1"][0].files), (["history/states"], 0))
+        self.assertEqual(found["2"][0].replaced, ["history/states"])
+
+    def test_no_conflicts_when_too_many_files(self):
+        a = self.mod("1", {"common/a.txt": b"a"})
+        b = self.mod("2", {"common/a.txt": b"b"})
+        with mock.patch.object(hoi4_ugc, "MAX_CONFLICT_FILES", 1):
+            self.assertEqual(hoi4_ugc.find_conflicts({"1": hoi4_ugc.mod_files(a), "2": hoi4_ugc.mod_files(b)}), {})
+
+    def test_thumbnail_choice_and_safety(self):
+        folder = self.mod("1", {"thumbnail.png": PNG, "preview.jpg": b"\xff\xd8\xff" + b"0" * 10},
+                          'name="x"\npicture="preview.jpg"\n')
+        self.assertEqual(hoi4_ugc.find_thumbnail(folder).name, "preview.jpg")
+        outside = Path(self.tmp.name) / "secret.png"
+        outside.write_bytes(PNG)
+        for bad in ("../../secret.png", "..\\secret.png", "C:secret.png", "sub/preview.jpg", "preview.exe"):
+            with self.subTest(bad=bad):
+                (folder / "descriptor.mod").write_text(f'name="x"\npicture="{bad}"\n', encoding="utf-8")
+                self.assertEqual(hoi4_ugc.find_thumbnail(folder).name, "thumbnail.png")  # falls back safely
+        (folder / "thumbnail.png").write_bytes(b"x" * (hoi4_ugc.THUMBNAIL_MAX_BYTES + 1))
+        self.assertIsNone(hoi4_ugc.find_thumbnail(folder))  # too big
+        empty = self.mod("2", {})
+        self.assertIsNone(hoi4_ugc.find_thumbnail(empty))
+
+    @unittest.skipIf(sys.platform.startswith("win"), "symlinks need extra rights on Windows")
+    def test_thumbnail_symlink_is_not_followed(self):
+        outside = Path(self.tmp.name) / "secret.png"
+        outside.write_bytes(PNG)
+        folder = self.mod("1", {})
+        (folder / "thumbnail.png").symlink_to(outside)
+        self.assertIsNone(hoi4_ugc.find_thumbnail(folder))
+
+    def test_image_type_by_content(self):
+        self.assertEqual(hoi4_ugc.image_type(PNG), "image/png")
+        self.assertEqual(hoi4_ugc.image_type(b"\xff\xd8\xff\xe0"), "image/jpeg")
+        self.assertEqual(hoi4_ugc.image_type(b"RIFF\x00\x00\x00\x00WEBPVP8 "), "image/webp")
+        self.assertEqual(hoi4_ugc.image_type(b"GIF89a..."), "image/gif")
+        self.assertIsNone(hoi4_ugc.image_type(b"<svg onload=alert(1)>"))
+        self.assertIsNone(hoi4_ugc.image_type(b""))
+
+    def test_scan_records_mod_folder(self):
+        folder = self.add_mod("1", 'name="A"\n')
+        self.write_ugc("9", 'name="Gone"\npath="/nowhere/9"\n')
+        folders = {r.workshop_id: r.mod_folder for r in hoi4_ugc.scan([self.workshop], self.mod_dir)}
+        self.assertEqual(folders, {"1": hoi4_ugc.absolute(folder), "9": None})
+
+
+# --------------------------------------------------------------------------
 # Game version compatibility
 # --------------------------------------------------------------------------
 
