@@ -35,6 +35,7 @@
   --error: #fca5a5;
   --focus: #7dd3fc;
   --scrim: rgba(3, 6, 16, 0.55);
+  --tip-bg: rgba(22, 28, 50, 0.97);
   --mono: ui-monospace, "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
   --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
   --display: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
@@ -69,6 +70,7 @@
     --error: #991b1b;
     --focus: #0369a1;
     --scrim: rgba(30, 40, 70, 0.28);
+    --tip-bg: rgba(255, 255, 255, 0.97);
   }
 }
 
@@ -133,6 +135,15 @@ header.top { display: flex; align-items: center; gap: 16px; margin-bottom: 22px;
   margin-left: auto; display: inline-flex; align-items: center; gap: 8px;
   padding: 8px 14px; border-radius: 999px; font-size: 13px; color: var(--text-2);
 }
+.local-chip { position: relative; z-index: 5; cursor: help; }
+.local-chip .tip {
+  position: absolute; right: 0; top: calc(100% + 10px); width: 300px; padding: 12px 14px;
+  border-radius: 16px; font-size: 13px; line-height: 1.45; color: var(--text); background: var(--tip-bg);
+  border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow);
+  opacity: 0; visibility: hidden; transform: translateY(-4px); transition: opacity .18s, transform .18s, visibility .18s;
+  pointer-events: none;
+}
+.local-chip:hover .tip, .local-chip:focus .tip { opacity: 1; visibility: visible; transform: none; }
 .local-chip .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 0 var(--ok); animation: pulse 2.4s infinite; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(74,222,128,0.6); } 70% { box-shadow: 0 0 0 9px rgba(74,222,128,0); } 100% { box-shadow: 0 0 0 0 rgba(74,222,128,0); } }
 
@@ -361,7 +372,10 @@ pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16p
       <h1>Workshop Checker</h1>
       <p>Keeps your Hearts of Iron IV workshop mods visible in the launcher</p>
     </div>
-    <div class="local-chip glass"><span class="pulse"></span>Runs only on this PC</div>
+    <div class="local-chip glass" tabindex="0" aria-describedby="local-tip">
+      <span class="pulse" aria-hidden="true"></span><span>Offline · nothing leaves your PC</span>
+      <span class="tip" role="tooltip" id="local-tip">The checker only reads and changes mod files on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.</span>
+    </div>
   </header>
 
   <ol class="steps" id="steps">

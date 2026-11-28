@@ -72,6 +72,11 @@ function startServer(ws, md, base) {
     await page.waitForFunction(() => document.getElementById("moddir").value !== "");
     ok(await page.inputValue("#workshop") === ws, "workshop folder filled in");
     ok(await page.isVisible(".empty .orb"), "empty state before checking");
+    ok(!(await page.isVisible("#local-tip")), "offline explanation hidden until asked for");
+    await page.hover(".local-chip");
+    await page.waitForTimeout(250);
+    ok(await page.isVisible("#local-tip") && (await page.innerText("#local-tip")).includes("internet"), "hovering the offline label explains it");
+    await page.mouse.move(5, 500);
     ok(await page.evaluate(() => document.getElementById("dock").inert), "hidden action bar can't be reached with Tab");
 
     // A check answer that arrives after the folders changed must be ignored.
