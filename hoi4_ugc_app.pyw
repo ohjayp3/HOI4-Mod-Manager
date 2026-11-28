@@ -68,6 +68,27 @@ DETAILS = {
 
 
 # --------------------------------------------------------------------------
+# Diagnostic log (only with --log-file; never contains the keys)
+# --------------------------------------------------------------------------
+
+_log_lock = threading.Lock()
+_log_path: Optional[Path] = None
+_log_start = time.monotonic()
+
+
+def log(message: str) -> None:
+    if _log_path is None:
+        return
+    line = f"{time.monotonic() - _log_start:8.2f}s  {message}\n"
+    with _log_lock:
+        try:
+            with open(_log_path, "a", encoding="utf-8") as fh:
+                fh.write(line)
+        except OSError:
+            pass
+
+
+# --------------------------------------------------------------------------
 # Session state
 # --------------------------------------------------------------------------
 
@@ -148,13 +169,15 @@ class Session:
         with self.state_lock:
             self.presence += 1
             self.ever_present = True
+            log(f"window connected (open connections: {self.presence})")
 
-    def window_closed(self) -> None:
+    def window_closed(self, reason: str = "") -> None:
         with self.state_lock:
             self.presence -= 1
             if self.presence <= 0:
                 self.presence = 0
                 self.last_absent = time.monotonic()
+            log(f"window connection ended: {reason} (open connections: {self.presence})")
 
     def should_quit(self) -> bool:
         now = time.monotonic()
@@ -169,10 +192,7 @@ class Session:
 
     def close_pickers(self) -> None:
         for p in list(self.pickers):
-            try:
-                p.terminate()
-            except OSError:
-                pass
+            kill_tree(p)
 
     # -- API ------------------------------------------------------------------
 
@@ -376,6 +396,21 @@ def open_window(url: str) -> Tuple[Optional[subprocess.Popen], Optional[str]]:
     return None, None
 
 
+def kill_tree(proc: subprocess.Popen) -> None:
+    """Stop a process and its children (a packaged .exe runs as a launcher plus a child)."""
+    if proc.poll() is not None:
+        return
+    try:
+        if sys.platform.startswith("win"):
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            proc.terminate()
+    except OSError:
+        pass
+
+
 def remove_profile(profile: str, attempts: int = 5) -> None:
     for _ in range(attempts):
         shutil.rmtree(profile, ignore_errors=True)
@@ -472,6 +507,7 @@ def make_handler(session: Session):
                     fresh = not session.code_used and same_secret(code, session.launch_code)
                     if fresh:
                         session.code_used = True
+                        log("window opened the start-up link")
                 if fresh or self._cookie_ok():
                     # Swap the one-time link for a private cookie and drop the code from the address.
                     cookie = (f"{session.cookie_name}={session.cookie_value}; HttpOnly; SameSite=Strict; "
@@ -511,19 +547,26 @@ def make_handler(session: Session):
         def _hold_presence(self) -> None:
             """Keep this request open while the window is open; notice when it closes."""
             session.window_opened()
+            reason = "renewal"
             try:
                 deadline = time.monotonic() + PRESENCE_ROUND
                 while not session.stopping.is_set() and time.monotonic() < deadline:
-                    readable, _, _ = select.select([self.connection], [], [], 0.5)
-                    if readable:
+                    readable, _, errored = select.select([self.connection], [], [self.connection], 0.5)
+                    if readable or errored:
                         try:
                             if not self.connection.recv(1, socket.MSG_PEEK):
-                                return  # the window went away
-                        except OSError:
+                                reason = "window closed the connection"
+                                return
+                        except OSError as exc:
+                            reason = f"connection lost ({type(exc).__name__})"
                             return
+                if session.stopping.is_set():
+                    reason = "checker stopping"
                 self._json(200, {"bye": session.stopping.is_set()})
+            except OSError as exc:
+                reason = f"could not answer ({type(exc).__name__})"
             finally:
-                session.window_closed()
+                session.window_closed(reason)
 
         def do_POST(self) -> None:  # noqa: N802
             url = urlparse(self.path)
@@ -583,19 +626,27 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--no-window", action="store_true",
                         help="Don't open a window; print the address instead (for testing).")
     parser.add_argument("--url-file", type=Path, help="Also write the start-up address to this file.")
+    parser.add_argument("--log-file", type=Path,
+                        help="Write a diagnostic log (start, window open/close, stop) to this file.")
     parser.add_argument("--pick-folder", nargs=3, metavar=("TITLE", "INITIAL", "RESULT_FILE"),
                         help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if args.pick_folder:
         return run_folder_picker(*args.pick_folder)
 
+    global _log_path
+    if args.log_file:
+        _log_path = args.log_file
+        log(f"starting (frozen={FROZEN}, python={sys.version.split()[0]}, platform={sys.platform})")
     clean_old_profiles()
     session = Session([core.absolute(d) for d in args.workshop_dir] if args.workshop_dir else None,
                       core.absolute(args.mod_dir) if args.mod_dir else None)
     server = start_server(session, args.port)
     url = f"http://127.0.0.1:{server.server_address[1]}/?t={session.launch_code}"
     if args.url_file:
-        args.url_file.write_text(url, encoding="utf-8")
+        tmp = args.url_file.with_name(args.url_file.name + ".tmp")
+        tmp.write_text(url, encoding="utf-8")
+        os.replace(str(tmp), str(args.url_file))  # readers never see a half-written address
     proc: Optional[subprocess.Popen] = None
     profile: Optional[str] = None
     if args.no_window:
@@ -603,28 +654,34 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(url, flush=True)
     else:
         proc, profile = open_window(url)
+        log(f"opened window: {'app mode, browser pid ' + str(proc.pid) if proc else 'default browser'}")
     launched = time.monotonic()
     fell_back = proc is None
     try:
         while not session.should_quit():
             if not fell_back and not session.code_used and (
                     proc.poll() is not None or time.monotonic() - launched > LAUNCH_TIMEOUT):
+                log("app window did not load the page; falling back to the default browser")
                 webbrowser.open(url)  # the app window didn't appear; use the normal browser
                 fell_back = True
             time.sleep(0.5)
     except KeyboardInterrupt:
         pass
     finally:
+        log("stopping")
         session.stopping.set()
         session.close_pickers()
         server.shutdown()
         if proc is not None and proc.poll() is None:
+            log("waiting for the browser to finish closing")
             try:
                 proc.wait(timeout=15)  # the window is closing; let the browser finish
             except subprocess.TimeoutExpired:
-                pass
+                log("browser still running; leaving its profile for a later clean-up")
         if profile and (proc is None or proc.poll() is not None):
             remove_profile(profile)
+            log(f"browser profile removed: {not os.path.exists(profile)}")
+        log("stopped")
     return 0
 
 

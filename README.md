@@ -9,6 +9,7 @@ Steam downloads workshop mods to `steamapps/workshop/content/394360/<id>/`. The 
 1. Open the [**Releases**](../../releases/latest) page and download **HOI4WorkshopChecker.exe**.
 2. Double-click it. No installation and no Python needed.
 3. The first time, Windows may show **"Windows protected your PC"**, because the app is new and not code-signed. Click **More info**, then **Run anyway**.
+4. If your antivirus removes or blocks the file, that's a false alarm that's common for small unsigned apps made with Python. Restore it from the antivirus quarantine, or run the checker from the source code instead (see below).
 
 The checker opens in its own window (see "The checker app" below for how to use it). Every release is built and tested automatically on Windows by GitHub Actions from the code in this repository.
 

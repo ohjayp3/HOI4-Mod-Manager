@@ -35,9 +35,10 @@ function startServer(ws, md, base) {
   const cmd = process.env.APP ? [process.env.APP] : [PYTHON, path.join(ROOT, "hoi4_ugc_app.pyw")];
   const proc = spawn(cmd[0], [...cmd.slice(1), "--no-window", "--workshop-dir", ws, "--mod-dir", md, "--url-file", urlFile], { stdio: "ignore" });
   return new Promise((resolve, reject) => {
-    proc.on("error", reject);
+    let poll = null;
+    proc.on("error", (e) => { clearInterval(poll); reject(e); });
     const started = Date.now();
-    const poll = setInterval(() => {
+    poll = setInterval(() => {
       const url = fs.existsSync(urlFile) ? fs.readFileSync(urlFile, "utf8").trim() : "";
       if (url) { clearInterval(poll); resolve({ proc, url }); }
       else if (Date.now() - started > 30000) { clearInterval(poll); reject(new Error("app did not start")); }

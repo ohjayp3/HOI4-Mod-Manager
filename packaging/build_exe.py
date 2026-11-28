@@ -10,6 +10,7 @@ macOS works too (useful for testing) but makes a binary for that system.
 """
 
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -45,8 +46,12 @@ def main() -> int:
 
 def write_version_file() -> Path:
     """Windows 'Details' tab information (product name, version)."""
-    version = os.environ.get("APP_VERSION", "0.0.0").lstrip("v")
-    parts = [int(p) if p.isdigit() else 0 for p in (version.split(".") + ["0"] * 4)[:4]]
+    version = os.environ.get("APP_VERSION", "0.0.0").lstrip("vV")
+    # "1.2.3-beta" -> (1, 2, 3, 0); each part must fit in 16 bits.
+    parts = []
+    for piece in (version.split(".") + ["0"] * 4)[:4]:
+        m = re.match(r"\d+", piece)
+        parts.append(min(int(m.group()), 65535) if m else 0)
     text = f"""VSVersionInfo(
   ffi=FixedFileInfo(filevers={tuple(parts)}, prodvers={tuple(parts)}, mask=0x3f, flags=0x0,
                     OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
@@ -54,8 +59,8 @@ def write_version_file() -> Path:
     StringFileInfo([StringTable('040904B0', [
       StringStruct('ProductName', 'HOI4 Workshop Checker'),
       StringStruct('FileDescription', 'HOI4 Workshop Checker'),
-      StringStruct('FileVersion', '{version}'),
-      StringStruct('ProductVersion', '{version}'),
+      StringStruct('FileVersion', {version!r}),
+      StringStruct('ProductVersion', {version!r}),
       StringStruct('OriginalFilename', '{NAME}.exe'),
       StringStruct('InternalName', '{NAME}')])]),
     VarFileInfo([VarStruct('Translation', [1033, 1200])])
