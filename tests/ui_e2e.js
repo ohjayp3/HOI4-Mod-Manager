@@ -1,6 +1,9 @@
 // End-to-end test of the app window (ui/index.html + hoi4_ugc_app.pyw) in Chromium.
 // Optional, for developers: needs Node.js and Playwright (npm i playwright).
 //   node tests/ui_e2e.js            (uses "python3"; set PYTHON=... to change)
+// Environment:
+//   APP=path\to\HOI4WorkshopChecker.exe   test a built app instead of the script
+//   PW_CHANNEL=msedge                      use the installed Microsoft Edge instead of Playwright's Chromium
 "use strict";
 const { chromium } = require("playwright");
 const { spawn, execFileSync } = require("child_process");
@@ -27,18 +30,37 @@ ws = p.Path(${JSON.stringify(ws)}); md = p.Path(${JSON.stringify(md)})
   return { base, ws, md };
 }
 
-function startServer(ws, md) {
+// A packaged .exe runs as a launcher plus the real app, so stop the whole process tree.
+function stopApp(proc) {
+  if (proc.exitCode !== null) return;
+  if (process.platform === "win32") {
+    try { execFileSync("taskkill", ["/F", "/T", "/PID", String(proc.pid)], { stdio: "ignore" }); } catch (e) { /* already gone */ }
+  } else {
+    proc.kill();
+  }
+}
+
+function startServer(ws, md, base) {
+  const urlFile = path.join(base, "url.txt");
+  const cmd = process.env.APP ? [process.env.APP] : [PYTHON, path.join(ROOT, "hoi4_ugc_app.pyw")];
+  const proc = spawn(cmd[0], [...cmd.slice(1), "--no-window", "--workshop-dir", ws, "--mod-dir", md, "--url-file", urlFile], { stdio: "ignore" });
   return new Promise((resolve, reject) => {
-    const proc = spawn(PYTHON, [path.join(ROOT, "hoi4_ugc_app.pyw"), "--no-window", "--workshop-dir", ws, "--mod-dir", md]);
-    proc.stdout.once("data", (d) => resolve({ proc, url: d.toString().trim() }));
-    proc.on("error", reject);
+    let poll = null;
+    proc.on("error", (e) => { clearInterval(poll); reject(e); });
+    const started = Date.now();
+    poll = setInterval(() => {
+      const url = fs.existsSync(urlFile) ? fs.readFileSync(urlFile, "utf8").trim() : "";
+      if (url) { clearInterval(poll); resolve({ proc, url }); }
+      else if (Date.now() - started > 30000) { clearInterval(poll); reject(new Error("app did not start")); }
+    }, 100);
   });
 }
 
 (async () => {
   const { base, ws, md } = makeData();
-  const { proc, url } = await startServer(ws, md);
-  const browser = await chromium.launch();
+  const { proc, url } = await startServer(ws, md, base);
+  const browser = await chromium.launch(process.env.PW_CHANNEL ? { channel: process.env.PW_CHANNEL } : {});
+  console.log(`Browser: ${browser.version()}${process.env.APP ? `, app: ${process.env.APP}` : ""}`);
   const page = await browser.newPage({ viewport: { width: 1180, height: 860 } });
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
@@ -132,13 +154,13 @@ function startServer(ws, md) {
     ok(again.status() === 403, "the start-up link only works once");
     await other.close();
 
-    proc.kill();
+    stopApp(proc);
     await page.waitForSelector("#scrim.show", { timeout: 5000 }).catch(() => {});
     ok((await page.innerText("#sheet-title")).includes("stopped"), "window says so when the checker has stopped");
     ok(errors.length === 0, "no errors in the page" + (errors.length ? ": " + errors.join(" | ") : ""));
   } finally {
     await browser.close();
-    proc.kill();
+    stopApp(proc);
     fs.rmSync(base, { recursive: true, force: true });
   }
   console.log(failures ? `\n${failures} check(s) failed` : "\nAll UI checks passed");
