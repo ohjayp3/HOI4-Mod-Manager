@@ -743,8 +743,16 @@ class LocationTests(unittest.TestCase):
     def test_windows_documents_onedrive_fallback(self):
         onedrive = self.root / "OneDrive"
         (onedrive / "Documents" / "Paradox Interactive").mkdir(parents=True)
-        with mock.patch.dict(os.environ, {"OneDrive": str(onedrive)}):
+        # Make the Windows shell lookup unavailable, so the OneDrive fallback is used.
+        with mock.patch.dict(os.environ, {"OneDrive": str(onedrive)}), \
+                mock.patch.dict(sys.modules, {"ctypes": None}):
             self.assertEqual(hoi4_ugc._windows_documents_dir(), onedrive / "Documents")
+
+    @unittest.skipUnless(sys.platform.startswith("win"), "Windows only")
+    def test_windows_documents_lookup_finds_real_folder(self):
+        docs = hoi4_ugc._windows_documents_dir()
+        self.assertIsNotNone(docs)
+        self.assertTrue(docs.is_dir(), docs)
 
     def test_windows_default_mod_dir_uses_documents(self):
         docs = self.root / "Docs"
