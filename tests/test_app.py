@@ -1026,7 +1026,7 @@ class PlaysetTests(ServerTestCase):
         status, res = self.post("/api/playset", {"checkId": check["checkId"]})
         self.assertEqual(status, 200)
         self.assertEqual((res["found"], res["playset"], res["error"]), (True, "Main", None))
-        self.assertEqual(res["mods"], {"2": {"enabled": True, "position": 0}, "local:mine.mod": {"enabled": False, "position": 1}})
+        self.assertEqual(res["mods"], {"2": {"enabled": True, "order": 1}, "local:mine.mod": {"enabled": False, "order": None}})
         self.assertEqual(res["notListed"], [{"name": "Not downloaded", "file": "ugc_77.mod", "enabled": True}])
         self.assertEqual((self.mod_dir.parent / "launcher-v2.sqlite").read_bytes(), before)
         self.assertEqual(self.post("/api/playset", {"checkId": 999})[0], 409)

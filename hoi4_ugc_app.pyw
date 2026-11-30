@@ -708,7 +708,7 @@ class Session:
             if mid is None:
                 not_listed.append({"name": entry.name, "file": entry.file, "enabled": entry.enabled})
             else:
-                mods[mid] = {"enabled": entry.enabled, "position": entry.position}
+                mods[mid] = {"enabled": entry.enabled, "order": entry.load_order}
         if info.error:
             log(f"playset: {info.error}" + (f" ({info.found})" if info.found else ""))
         return {

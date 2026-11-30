@@ -593,7 +593,7 @@ const ORDER = ["error", "local-error", "local-missing", "missing", "outdated", "
 const FILTERS = [
   { key: "all", label: "All", s: "all", always: true, test: () => true },
   { key: "attention", label: "Needs attention", s: "fix", always: true, test: (m) => ATTENTION.includes(m.status) },
-  { key: "on", label: "Turned on", s: "ok", test: (m) => isOn(m) },
+  { key: "on", label: "Turned on", s: "ok", test: (m) => isOn(m), loading: () => state.playsetLoading },
   { key: "local", label: "Your mods", s: "local", test: (m) => !!m.local },
   { key: "update", label: "Updates", s: "update", test: (m) => hasUpdate(m), loading: () => state.updatesLoading },
   { key: "conflict", label: "Conflicts", s: "conflict", test: (m) => hasConflict(m), loading: () => state.detailsLoading },
@@ -912,12 +912,13 @@ function isOn(m) { const p = playsetOf(m); return !!(p && p.enabled); }
 async function loadPlayset() {
   if (!state.check) return;
   const id = state.check.checkId;
-  state.playset = null; state.playsetInfo = null;
+  state.playset = null; state.playsetInfo = null; state.playsetLoading = true;
   let res = null;
   try { res = await api("/api/playset", { checkId: id }); }
   catch (err) { /* the list works without it */ }
   if (!state.check || state.check.checkId !== id) return;
   state.playset = res && res.found && !res.error && res.playset ? res : null;
+  state.playsetLoading = false;
   if (res && res.error && !state.playsetErrorLogged) {  // once per window, not after every check
     state.playsetErrorLogged = true;
     log(`Couldn't read the launcher's playsets: ${res.error}.` + (res.detail ? ` What was found: ${res.detail}` : ""));
@@ -931,7 +932,7 @@ function playsetLine(m) {
   const p = playsetOf(m);
   if (!p) return el("p", { text: `Not in your playset "${ps.playset}" in the launcher.` });
   if (!p.enabled) return el("p", { text: `In your playset "${ps.playset}", but turned off.` });
-  return el("p", { text: `Turned on in your playset "${ps.playset}" (number ${p.position + 1} in the load order).` });
+  return el("p", { text: `Turned on in your playset "${ps.playset}" (number ${p.order} in the load order).` });
 }
 function renderPlaysetInfo() {
   const chip = $("playset-chip"), note = $("playset-note"), info = state.playsetInfo;

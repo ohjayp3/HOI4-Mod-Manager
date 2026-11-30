@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -1618,6 +1619,9 @@ class PlaysetTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.user = Path(self.tmp.name)
         self.mods = {"mod/ugc_1.mod": "One", "mod/ugc_2.mod": "Two", "mod/mine.mod": "Mine", "mod/ugc_9.mod": "Nine"}
+        wait = mock.patch.object(hoi4_ugc, "SNAPSHOT_WAIT", 0)  # retries without the real pause
+        wait.start()
+        self.addCleanup(wait.stop)
 
     def snapshot(self):
         return {p.name: p.read_bytes() for p in self.user.iterdir() if p.is_file()}
@@ -1630,8 +1634,8 @@ class PlaysetTests(unittest.TestCase):
         info = hoi4_ugc.read_playsets(self.user)
         self.assertIsNone(info.error)
         self.assertEqual((info.active, info.playsets), ("Main", ["Other", "Main"]))
-        self.assertEqual([(e.file, e.name, e.enabled, e.position) for e in info.entries],
-                         [("ugc_2.mod", "Two", True, 0), ("mine.mod", "Mine", False, 1), ("ugc_1.mod", "One", True, 2)])
+        self.assertEqual([(e.file, e.name, e.enabled, e.load_order) for e in info.entries],
+                         [("ugc_2.mod", "Two", True, 1), ("mine.mod", "Mine", False, None), ("ugc_1.mod", "One", True, 2)])
         self.assertEqual(self.snapshot(), before)  # nothing changed or added next to the launcher's database
 
     def test_changes_still_in_the_journal_are_seen_and_the_launcher_is_not_disturbed(self):
@@ -1678,3 +1682,53 @@ class PlaysetTests(unittest.TestCase):
         (beta / "launcher-v2.sqlite").rename(self.user / "launcher-v2_openbeta.sqlite")
         os.utime(self.user / "launcher-v2.sqlite", (1_000_000, 1_000_000))
         self.assertEqual(hoi4_ugc.read_playsets(self.user).active, "Beta")
+
+    def test_a_save_during_the_copy_is_noticed_and_the_copy_retried(self):
+        import sqlite3
+        make_launcher_db(self.user, [("Main", True, [("mod/ugc_1.mod", True), ("mod/ugc_2.mod", True)])], self.mods)
+        db = self.user / "launcher-v2.sqlite"
+        real_copy = shutil.copyfile
+        saves = []
+
+        def copy_while_the_launcher_saves(src, dst):
+            out = real_copy(src, dst)
+            if not saves:  # the launcher turns mod 2 off right after the first copy was taken
+                con = sqlite3.connect(str(db))
+                con.execute("UPDATE playsets_mods SET enabled = 0 WHERE position = 1")
+                con.commit()
+                con.close()
+                os.utime(db, ns=(db.stat().st_atime_ns, db.stat().st_mtime_ns + 1_000_000))
+                saves.append(1)
+            return out
+
+        with mock.patch.object(hoi4_ugc.shutil, "copyfile", copy_while_the_launcher_saves):
+            info = hoi4_ugc.read_playsets(self.user)
+        self.assertIsNone(info.error)
+        self.assertEqual([(e.file, e.enabled) for e in info.entries], [("ugc_1.mod", True), ("ugc_2.mod", False)])  # the saved state
+
+    def test_a_launcher_that_keeps_saving_is_reported_not_guessed(self):
+        make_launcher_db(self.user, [("Main", True, [("mod/ugc_1.mod", True)])], self.mods)
+        (self.user / "launcher-v2.sqlite-journal").write_bytes(b"save in progress")
+        info = hoi4_ugc.read_playsets(self.user)
+        self.assertIn("busy saving", info.error)
+        self.assertEqual(info.entries, [])
+
+    def test_load_order_counts_only_mods_that_are_on(self):
+        import sqlite3
+        make_launcher_db(self.user, [("Main", True, [("mod/ugc_1.mod", True), ("mod/ugc_2.mod", False), ("mod/ugc_9.mod", True)])], self.mods)
+        con = sqlite3.connect(str(self.user / "launcher-v2.sqlite"))
+        con.execute("UPDATE playsets_mods SET position = position * 10")  # gaps, as the launcher may leave
+        con.commit()
+        con.close()
+        info = hoi4_ugc.read_playsets(self.user)
+        self.assertEqual([(e.file, e.load_order) for e in info.entries], [("ugc_1.mod", 1), ("ugc_2.mod", None), ("ugc_9.mod", 2)])
+
+    def test_newest_database_counts_its_journal(self):
+        make_launcher_db(self.user, [("Normal", True, [])], self.mods)
+        beta = self.user / "beta"
+        beta.mkdir()
+        make_launcher_db(beta, [("Beta", True, [])], self.mods)
+        (beta / "launcher-v2.sqlite").rename(self.user / "launcher-v2_openbeta.sqlite")
+        os.utime(self.user / "launcher-v2.sqlite", (1_000_000, 1_000_000))  # main file old...
+        (self.user / "launcher-v2.sqlite-wal").write_bytes(b"")  # ...but its journal was just written
+        self.assertEqual(hoi4_ugc.find_launcher_database(self.user).name, "launcher-v2.sqlite")
