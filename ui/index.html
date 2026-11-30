@@ -257,7 +257,7 @@ header.top { display: flex; align-items: center; gap: 16px; margin-bottom: 22px;
 [data-s="fix"], [data-s="missing"], [data-s="outdated"] { --c: var(--fix); }
 [data-s="orphan"] { --c: var(--orphan); }
 [data-s="other"], [data-s="kept"], [data-s="broken"] { --c: var(--other); }
-[data-s="error"], [data-s="local-missing"] { --c: var(--error); }
+[data-s="error"], [data-s="local-missing"], [data-s="local-error"] { --c: var(--error); }
 [data-s="local"] { --c: var(--accent-b); }
 .tiles.six { grid-template-columns: repeat(6, 1fr); }
 .upd.base { color: var(--fix); border-color: var(--fix); border-color: color-mix(in srgb, var(--fix) 45%, transparent); }
@@ -590,11 +590,11 @@ const GROUPS = [
   { key: "other", label: "Left alone", sub: "elsewhere or downloading", statuses: ["kept", "broken"] },
   { key: "ok", label: "Up to date", sub: "nothing to do", statuses: ["ok"] },
   // Only shown when you have any: mods not from the Workshop. The checker only reads them.
-  { key: "local", label: "Your mods", sub: "not from the Workshop", statuses: ["local", "local-missing"] },
+  { key: "local", label: "Your mods", sub: "not from the Workshop", statuses: ["local", "local-missing", "local-error"] },
 ];
 const STATUS_TEXT = { missing: "Missing", outdated: "Outdated", orphan: "Orphaned", error: "Problem", kept: "Left alone", broken: "Downloading?", ok: "Up to date",
-  local: "Your mod", "local-missing": "Can't load" };
-const ORDER = ["error", "local-missing", "missing", "outdated", "orphan", "broken", "kept", "ok", "local"];
+  local: "Your mod", "local-missing": "Can't load", "local-error": "Problem" };
+const ORDER = ["error", "local-error", "local-missing", "missing", "outdated", "orphan", "broken", "kept", "ok", "local"];
 const ICONS = {
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   warn: '<path d="M12 4 2.8 19.5h18.4L12 4Z"/><path d="M12 10v4.2M12 17h.01"/>',

@@ -913,3 +913,41 @@ class LocalModTests(ServerTestCase):
         d = self.post("/api/details", {"checkId": check["checkId"]})[1]["mods"]["local:sub.mod"]
         self.assertEqual((d["basedOn"]["how"], d["conflicts"][0]["intended"]), ("dependencies", True))
         self.assertFalse(d["basedOn"]["newer"])  # just written: not older than Big Mod
+
+    def test_your_own_mods_are_never_sent_to_steam(self):
+        from fake_api import FakeApi, steam_reply
+        steam = FakeApi(steam_reply({"1": (1, 1000)}))
+        self.addCleanup(steam.close)
+        env = mock.patch.dict(os.environ, {"HOI4_CHECKER_STEAM_API": steam.url})
+        env.start()
+        self.addCleanup(env.stop)
+        self.add_mod("1", 'name="Big Mod"\n')
+        self.own_mod("mine", 'name="Mine"\npath="mod/mine"\n', {"common/a.txt": "x"})
+        self.post("/api/settings", {"modUpdates": True})
+        check = self.check()
+        with mock.patch.object(app.core, "mod_files", wraps=app.core.mod_files) as walked:
+            res = self.post("/api/updates", {"checkId": check["checkId"]})[1]
+        self.assertEqual(list(res["mods"]), ["1"])
+        self.assertNotIn("mine", steam.requests[0][2])
+        self.assertNotIn(str(self.mod_dir / "mine"), [str(c.args[0]) for c in walked.call_args_list])
+
+    def test_two_mod_files_for_one_folder_keep_their_own_dependencies(self):
+        base = self.add_mod("1", 'name="Big Mod"\n')
+        (base / "common").mkdir()
+        (base / "common" / "a.txt").write_text("orig")
+        self.own_mod("shared", 'name="Lists it"\npath="mod/shared"\ndependencies={ "Big Mod" }\n', {"common/a.txt": "x"})
+        (self.mod_dir / "other.mod").write_text('name="Does not"\npath="mod/shared"\n')
+        check = self.check()
+        mods = self.post("/api/details", {"checkId": check["checkId"]})[1]["mods"]
+        self.assertTrue(mods["local:shared.mod"]["conflicts"][0]["intended"])
+        self.assertFalse([c for c in mods["local:other.mod"]["conflicts"] if c["id"] == "1"][0]["intended"])
+        self.assertEqual(self.session.files_cache[str(self.mod_dir / "shared")].dependencies, [])
+
+    def test_a_very_broad_folder_is_not_read(self):
+        self.add_mod("1", 'name="Big Mod"\n')
+        (self.mod_dir / "everything.mod").write_text('name="Everything"\npath="."\n')
+        check = self.check()
+        mod = {m["id"]: m for m in check["mods"]}["local:everything.mod"]
+        self.assertIn("very broad folder", mod["details"])
+        details = self.post("/api/details", {"checkId": check["checkId"]})[1]
+        self.assertNotIn("local:everything.mod", details["mods"])

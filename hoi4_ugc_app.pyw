@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import dataclasses
 import glob
 import hashlib
 import io
@@ -169,13 +170,15 @@ def local_json(m: core.LocalMod, game_version: Optional[str] = None) -> Dict[str
     """One of your own mods (not from the Workshop). The checker only reads these."""
     if m.status == "local-missing":
         details = m.detail
-    elif m.status == "error":
+    elif m.status == "local-error":
         details = f"Could not be checked: {m.detail}"
     elif m.workshop_id:
         details = (f"Not from the Workshop: its .mod file points into the downloaded Workshop mod {m.workshop_id}'s "
                    f"folder ({m.location}). Steam can change or remove those files, so a copy of your own is safer.")
     else:
         details = f"Your own mod (not from the Workshop), loaded from {m.location}. The checker never changes it."
+        if m.detail:
+            details += f" {m.detail}"
     return {
         "id": m.id,
         "name": m.name,
@@ -566,12 +569,15 @@ class Session:
                 return cached
             files = self._mod_files(checked)
             steam_times = self._steam_times(checked)
-            for mid, deps in checked["dependencies"].items():  # your mod's own .mod file can list them too
+            # Your mod's own .mod file can list dependencies too. Added to a copy: the cached reading of the
+            # folder is shared (two .mod files can point at one folder) and reused after Fix or Undo.
+            for mid, deps in checked["dependencies"].items():
                 if mid in files:
-                    files[mid].dependencies += [d for d in deps if d not in files[mid].dependencies]
+                    files[mid] = dataclasses.replace(
+                        files[mid], dependencies=files[mid].dependencies + [d for d in deps if d not in files[mid].dependencies])
             conflicts = core.find_conflicts(files, checked["names"])
             if conflicts is None:  # too many to compare: don't keep millions of paths around until the next Check
-                for info in files.values():
+                for info in list(files.values()) + list(self.files_cache.values()):
                     if info.game_files:
                         info.game_files = set()
                         info.too_many = True
@@ -606,12 +612,14 @@ class Session:
             self.details_cache = result
             return result
 
-    def _mod_files(self, checked: Dict[str, Any]) -> Dict[str, core.ModFiles]:
+    def _mod_files(self, checked: Dict[str, Any], workshop_only: bool = False) -> Dict[str, core.ModFiles]:
         """Size, files and times of each mod of a check (call with details_lock held)."""
         cache = self.files_cache  # a Check replaces it; results read before that mustn't go in the new one
         files: Dict[str, core.ModFiles] = {}
         budget = core.MAX_CONFLICT_FILES  # game file paths kept for the whole library, not per mod
         for wid, folder in sorted(checked["folders"].items()):
+            if workshop_only and wid.startswith(core.LOCAL_ID_PREFIX):
+                continue
             if self.checked is not checked:
                 raise ApiError(409, "stale", "Press Check mods again.")  # a newer check started
             key = str(folder)
@@ -666,7 +674,9 @@ class Session:
             cached = self.updates_cache
             if cached is not None and cached["checkId"] == checked["id"]:
                 return cached
-            folders: Dict[str, Path] = checked["folders"]
+            # Only Workshop mods: your own mods aren't on Steam (and their folders needn't be read here).
+            folders: Dict[str, Path] = {w: f for w, f in checked["folders"].items()
+                                        if not w.startswith(core.LOCAL_ID_PREFIX)}
             steam_times = self._steam_times(checked)
             ids = set(folders)
             if self.remote_cache is not None and self.remote_cache[0] == ids:
@@ -682,7 +692,7 @@ class Session:
             files: Dict[str, core.ModFiles] = {}
             if missing:
                 with self.details_lock:
-                    files = self._mod_files(checked)
+                    files = self._mod_files(checked, workshop_only=True)
             mods: Dict[str, Any] = {}
             for wid in folders:
                 file_time = files[wid].newest if wid in files else None

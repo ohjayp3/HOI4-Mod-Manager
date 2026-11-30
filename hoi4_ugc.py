@@ -233,6 +233,8 @@ def normalise_location(value: str, base: Path) -> str:
 
 def location_on_disk(value: str, base: Path) -> Path:
     """The path a ``path=``/``archive=`` value refers to, for checking it exists."""
+    if os.sep == "/":
+        value = value.replace("\\", "/")  # a .mod file written on Windows ("mod\\mine")
     p = Path(value)
     return p if p.is_absolute() else base / p
 
@@ -884,7 +886,7 @@ class LocalMod:
     """A mod the launcher loads from a ``.mod`` file that isn't a ugc file, e.g. one you made."""
     file: Path                     # its .mod file in the mod folder
     name: str
-    status: str                    # local (its folder or zip is there) | local-missing | error
+    status: str                    # local (its folder or zip is there) | local-missing | local-error
     detail: str = ""
     location: Optional[str] = None  # path= or archive= as written
     folder: Optional[Path] = None   # its folder on disk (None for a zip, or when missing)
@@ -898,6 +900,19 @@ class LocalMod:
         return LOCAL_ID_PREFIX + self.file.name
 
 
+def is_ugc_name(name: str, windows: bool = os.name == "nt") -> bool:
+    """A ugc file's name. Windows ignores case in file names, so there "UGC_5.mod" is one too."""
+    return bool(_UGC_NAME.fullmatch(name.lower() if windows else name))
+
+
+def _real(path: Path) -> str:
+    """Comparable real form of a folder (links followed, case folded on Windows)."""
+    try:
+        return os.path.normcase(os.path.realpath(str(path)))
+    except (OSError, ValueError):
+        return os.path.normcase(os.path.normpath(str(path)))
+
+
 def scan_local(mod_dir: Path, workshop_dirs: Iterable[Path] = ()) -> List[LocalMod]:
     """Every ``.mod`` file in the mod folder that isn't a ugc file, and where it points.
 
@@ -906,10 +921,13 @@ def scan_local(mod_dir: Path, workshop_dirs: Iterable[Path] = ()) -> List[LocalM
     mod_dir = absolute(mod_dir)
     base = mod_dir.parent  # relative paths in .mod files are relative to the game's user folder
     try:
-        files = sorted(p for p in mod_dir.glob("*.mod") if not _UGC_NAME.fullmatch(p.name))
+        files = sorted(p for p in mod_dir.glob("*.mod") if not is_ugc_name(p.name))
     except OSError:
         return []
+    workshop_dirs = list(workshop_dirs)
     workshop = [os.path.normcase(os.path.normpath(str(absolute(d)))) for d in workshop_dirs]
+    # Folders a mod's path= mustn't cover: reading them for details would mean reading everything.
+    must_not_contain = [_real(mod_dir), _real(base)] + [_real(absolute(d)) for d in workshop_dirs]
     found: List[LocalMod] = []
     for file in files:
         try:
@@ -917,7 +935,7 @@ def scan_local(mod_dir: Path, workshop_dirs: Iterable[Path] = ()) -> List[LocalM
                 continue
             text = read_text(file)
         except OSError as exc:
-            found.append(LocalMod(file, file.stem, "error", detail=f"cannot read: {describe_os_error(exc)}"))
+            found.append(LocalMod(file, file.stem, "local-error", detail=f"cannot read: {describe_os_error(exc)}"))
             continue
         pairs, problems = parse_pairs(text)
         info = parse_descriptor(text)
@@ -936,7 +954,7 @@ def scan_local(mod_dir: Path, workshop_dirs: Iterable[Path] = ()) -> List[LocalM
         disk = location_on_disk(mod.location, base)
         exists = _exists(disk)
         if exists is None:
-            mod.status, mod.detail = "error", f"couldn't check {mod.location}"
+            mod.status, mod.detail = "local-error", f"couldn't check {mod.location}"
         elif not exists:
             mod.status = "local-missing"
             mod.detail = f"It points to {mod.location}, which doesn't exist, so the launcher can't load it."
@@ -945,6 +963,12 @@ def scan_local(mod_dir: Path, workshop_dirs: Iterable[Path] = ()) -> List[LocalM
             mod.detail = f"path= should be a folder, but {mod.location} is a file."
         else:
             mod.folder = disk if key == "path" else None
+            real = _real(disk)
+            if key == "path" and (os.path.dirname(real) == real
+                                  or any(_is_inside(inner, [real]) for inner in must_not_contain)):
+                mod.folder = None  # e.g. path="." or "C:/": details would have to read the whole drive
+                mod.detail = (f"It points to {mod.location}, a very broad folder (it holds your mod folder, a "
+                              "Workshop folder or a whole drive), so its size, picture and conflicts aren't worked out.")
             norm = normalise_location(mod.location, base)
             for d in workshop:
                 if _is_inside(norm, [d]) and norm != d:

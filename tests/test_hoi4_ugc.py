@@ -1526,6 +1526,32 @@ class LocalModTests(Base):
             self.assertEqual(found[name].status, "local-missing", name)
             self.assertIn("launcher can't load it" if name != "afile.mod" else "is a file", found[name].detail)
 
+    def test_very_broad_folders_are_not_read(self):
+        self.add_mod("123", 'name="W"\n')
+        self.own_mod("fine", 'name="Fine"\npath="mod/fine"\n', {"common/a.txt": "x"})
+        broad = {"dot.mod": ".", "modfolder.mod": "mod", "root.mod": "/", "workshop.mod": self.workshop.as_posix(),
+                 "library.mod": (self.root / "steamapps").as_posix(), "up.mod": "mod/fine/../.."}
+        for name, path in broad.items():
+            (self.mod_dir / name).write_text(f'name="{name}"\npath="{path}"\n')
+        found = self.local()
+        self.assertEqual(found["fine.mod"].folder, self.mod_dir / "fine")
+        for name in broad:
+            self.assertEqual((found[name].status, found[name].folder), ("local", None), name)
+            self.assertIn("very broad folder", found[name].detail, name)
+
+    @unittest.skipIf(os.sep != "/", "backslashes are folder separators on Windows anyway")
+    def test_windows_style_paths_work_elsewhere(self):
+        self.own_mod("mine", 'name="Mine"\npath="mod\\mine"\n', {"common/a.txt": "x"})
+        self.assertEqual(self.local()["mine.mod"].status, "local")
+
+    def test_uppercase_ugc_names(self):
+        self.assertTrue(hoi4_ugc.is_ugc_name("UGC_5.mod", windows=True))  # the same file as ugc_5.mod there
+        self.assertFalse(hoi4_ugc.is_ugc_name("UGC_5.mod", windows=False))
+        self.assertTrue(hoi4_ugc.is_ugc_name("ugc_5.mod", windows=False))
+        self.assertFalse(hoi4_ugc.is_ugc_name("ugc_5x.mod", windows=True))
+        (self.mod_dir / "UGC_5.mod").write_text('name="Upper"\npath="mod/x"\n')
+        self.assertEqual("UGC_5.mod" in self.local(), os.name != "nt")
+
     def test_pointing_into_a_workshop_mod(self):
         self.add_mod("123", 'name="W"\n')
         (self.mod_dir / "copy.mod").write_text(f'name="Copy"\npath="{(self.workshop / "123").as_posix()}"\n')
@@ -1538,7 +1564,7 @@ class LocalModTests(Base):
         self.assertEqual(list(found), ["émoji ✓.mod"])
         self.assertEqual(found["émoji ✓.mod"].name, "Ünïcode")
         with mock.patch.object(hoi4_ugc, "read_text", side_effect=PermissionError(13, "Permission denied")):
-            self.assertEqual(self.local()["émoji ✓.mod"].status, "error")
+            self.assertEqual(self.local()["émoji ✓.mod"].status, "local-error")
         self.assertEqual(hoi4_ugc.scan_local(self.root / "no-such-folder"), [])
 
     def test_fix_and_prune_never_touch_your_own_mods(self):
