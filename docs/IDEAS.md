@@ -28,9 +28,18 @@ The project's to-do list: what's done, what's next, and ideas for later. Nothing
 - **Missing dependencies**: warn when a mod lists another mod it needs that isn't downloaded. Low priority: most HOI4 mods don't use dependencies, apart from big overhauls.
 - **Keeping the code easy to maintain**: the main page (`ui/index.html`) and the core file (`hoi4_ugc.py`) have grown large. Splitting them into smaller files would help, but only as a calm tidy-up with no new features at the same time.
 
+## Long-term plan: a proper installed app
+
+Not urgent: the download-and-run `.exe` works. This becomes worth doing once more people than the author and friends use the app, because that's when the Windows warning and manual updates start to matter. In this order:
+
+1. **An installer** (for example Inno Setup): one setup file that installs per user (no admin rights needed), adds a Start menu entry and optional desktop icon, and registers an uninstaller in Windows "Apps". It also fixes a weakness of the one-file `.exe`: that unpacks itself into a temporary folder on every launch, which is slower and one reason antivirus programs get suspicious. The Windows checks on GitHub can build it and test it (silent install, start, uninstall).
+2. **Code signing**: proves the file really comes from the author and hasn't been changed. It removes the "Windows protected your PC" warning (after Windows has built up some trust in the app), and it must come before an updater, because an app that downloads and runs new code is exactly what attackers like to copy; a checksum on the same web page isn't strong enough. Certificates usually cost a yearly fee (check current prices and rules); free options exist for open source projects (for example SignPath). Mostly paperwork, then a small build change.
+3. **An auto-updater**: an **Update now** button that downloads the new installer, checks its signature, closes the app, installs quietly and reopens it, with a safe way back if an update fails halfway. The app already checks GitHub for a newer release; this would act on it. Check whether a ready-made updater (for example Velopack) suits a Python app before building one.
+
+Another route to consider: the Microsoft Store, which handles installing, updating and signing, but has its own rules and review.
+
 ## Probably not (for now)
 
-- **Code signing** to remove the Windows warning: it costs money every year.
 - **Mac and Linux builds**: only worth it if people ask.
 - **Editing inside mods**: a different, much bigger project.
 
