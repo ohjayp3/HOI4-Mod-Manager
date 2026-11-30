@@ -519,6 +519,9 @@ class Session:
         emptied = self.emptied if [str(d) for d in dirs] == auto else []
         with self.work_lock:
             results = core.scan(dirs, mod_dir, emptied)
+            # The old check ends first, so a details reading still in progress for it can't be stored
+            # in the new (empty) cache below; it only stores while its own check is current.
+            self.checked = None
             self.files_cache = {}  # read every workshop folder afresh after a Check
             self.remote_cache = None
             result = self._result(results, mod_dir, dirs, emptied, game_dir)
