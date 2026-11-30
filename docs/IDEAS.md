@@ -1,28 +1,43 @@
-# Ideas for later
+# Plans and ideas
 
-Ideas that came up but aren't built yet. Nothing here is promised; it's a place to remember them.
+The project's to-do list: what's done, what's next, and ideas for later. Nothing under "Later" is promised; it's a place to remember them.
 
-## Fix & Play (wanted, after getting used to the app)
+## Start here (read this first when coming back to the project)
 
-A **Fix & Play** button, plus an optional desktop shortcut, that in one go:
+1. **Try the latest release on a real PC** (v1.6 at the time of writing) and note what's confusing or broken. Real use finds things the tests can't.
+   - Does it show your playset's name next to the game version, and "turned on" for the mods that are on?
+   - With the Paradox launcher closed, turn one mod off in the app. Is it off in the launcher too? Undo it from the History tab.
+   - If anything is wrong, copy the playset line from History → Activity log and report it.
+2. **Then work through "Next" below, in order.** Items 1 and 2 are small and make everything after them safer.
+3. Keep the habits that have worked: every change reviewed by the code reviewer, tests for each fix, a pull request, Windows checks passing, then merge and release (new tag like `v1.7`, with a lowercase v).
 
-1. puts the launcher back to `"gog"` if a game update reset it (when that option is on),
-2. creates and updates the ugc mod files,
-3. then starts Hearts of Iron IV.
+## Next (in this order)
 
-Launching the game through it would mean never having to remember to open the app after a game update.
+1. **"Copy diagnostics" button** in Settings. It gathers what's needed to fix a problem: app version, what the launcher database looks like (table and column names only, no mod lists), and the last log lines. One button instead of hunting through logs. This is the most useful thing for the biggest risk: the launcher's undocumented database.
+2. **"Check my launcher setup"**: one button that says "I can read your playsets" or "your launcher looks different from what I expect", without changing anything.
+3. **Conflict hints that know the playset**: only warn about conflicts between mods that are turned on in the active playset. Cuts a lot of noise; the app can read that now.
+4. **Cleaning up old backups**: the playset backups can each be several MB. A small "Backups" area showing the space used, with a Clean up button.
+5. **Mods that aren't in any playset**: a read-only list of downloaded Workshop mods that aren't used in any playset, handy for tidying up.
+6. **Playset viewer, then creator**: see every playset and which mods are in each (safe, read-only). Only after that: create playsets, add or remove mods, change load order. It builds on the switching work (same database, same safety rules: launcher closed, backup first, one transaction, refuse if anything differs from what was shown, undo in History). Only start the editing part once v1.6 has proven itself on a real PC.
 
-## Next up: playset viewer and creator
+## Later (nice to have)
 
-**Before starting:** the user tries v1.6 on their PC and confirms that it shows their playset correctly (its name, which mods are turned on) and that turning a mod off in the app shows as off in the launcher. If anything is wrong, fix the reading/switching first (History → Activity log has the details).
+- **Fix & Play**: a button (and optional desktop shortcut) that puts the launcher back to `"gog"` if a game update reset it (when that option is on), creates and updates the ugc mod files, then starts Hearts of Iron IV.
+- **Export and import a playset as a file**, to share a mod list with a friend.
+- **Desktop shortcut and start-with-Windows option.**
+- **Missing dependencies**: warn when a mod lists another mod it needs that isn't downloaded. Low priority: most HOI4 mods don't use dependencies, apart from big overhauls.
+- **Keeping the code easy to maintain**: the main page (`ui/index.html`) and the core file (`hoi4_ugc.py`) have grown large. Splitting them into smaller files would help, but only as a calm tidy-up with no new features at the same time.
 
-Then build: see every playset and which mods are in each; create playsets; add mods to a playset and remove them; change the load order. It builds on the switching work (same database, same safety rules: launcher closed, backup first, one transaction, refuse if anything differs from what was shown, undo in History).
+## Probably not (for now)
+
+- **Code signing** to remove the Windows warning: it costs money every year.
+- **Mac and Linux builds**: only worth it if people ask.
+- **Editing inside mods**: a different, much bigger project.
 
 ## Done
 
-- **Switching mods on and off** (v1.5 read-only view, v1.6 switching with backup and undo).
-
-## Other ideas
-
-- **Conflict hints that know the playset**: only count conflicts between mods that are turned on in the active playset (the app can read that now).
-- **Missing dependencies**: warn when a mod's descriptor lists another mod it needs that isn't downloaded. Low priority: most HOI4 mods don't use dependencies, apart from big overhauls.
+- **v1.0 to v1.3**: ugc file creation, the app window, the Windows `.exe`, game version checks, keeping the launcher on GOG, history and undo, mod details and conflict hints, optional online update checks, your own mods.
+- **v1.4**: renamed to HOI4 Mod Manager, tabbed window, automatic check on opening.
+- **v1.5**: shows which mods are turned on in the launcher's playset (read only).
+- **v1.6**: turn mods on and off in the playset, with backup and undo.
+- **README**: a "Known limits" section.
