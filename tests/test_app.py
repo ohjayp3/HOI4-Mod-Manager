@@ -456,11 +456,13 @@ class ApiTests(ServerTestCase):
             (base / "HOI4 Mod Manager").rename(old)
             with mock.patch.object(Path, "rename", side_effect=PermissionError(13, "in use")):
                 self.assertEqual(app.default_settings_path(), old / "settings.json")
-            # An empty new folder already there: the old contents still move into it.
-            (base / "HOI4 Mod Manager").mkdir()
+            # A new folder already there (even with its own backups): the old contents still move into it.
+            (base / "HOI4 Mod Manager" / "backups").mkdir(parents=True)
+            (base / "HOI4 Mod Manager" / "backups" / "newer.json.bak").write_text("{}", encoding="utf-8")
             self.assertEqual(app.default_settings_path(), base / "HOI4 Mod Manager" / "settings.json")
             self.assertEqual(app.load_settings(base / "HOI4 Mod Manager" / "settings.json"), {"modDir": "C:/mods"})
-            self.assertTrue((base / "HOI4 Mod Manager" / "backups").is_dir())
+            self.assertEqual(sorted(p.name for p in (base / "HOI4 Mod Manager" / "backups").iterdir()),
+                             ["launcher-settings.20261127-101010.json.bak", "newer.json.bak"])
             self.assertFalse(old.exists())
             # Another copy of the app moved it just now: this one uses the new folder too.
             (base / "HOI4 Mod Manager").rename(old)

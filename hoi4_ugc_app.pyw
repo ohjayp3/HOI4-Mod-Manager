@@ -206,6 +206,17 @@ def settings_folders() -> Tuple[Path, Path]:
     return base / "hoi4-mod-manager", base / "hoi4-workshop-checker"
 
 
+def _merge_folder(src: Path, dst: Path) -> None:
+    """Move everything in ``src`` into ``dst`` (merging subfolders, never overwriting), then remove ``src``."""
+    for item in src.iterdir():
+        target = dst / item.name
+        if item.is_dir() and not item.is_symlink() and target.is_dir():
+            _merge_folder(item, target)
+        elif not target.exists():
+            item.rename(target)
+    src.rmdir()  # raises if something couldn't be moved; the caller then keeps using what it can
+
+
 def default_settings_path() -> Path:
     """Where the folders you used last time are remembered (and the launcher backups are kept).
 
@@ -220,11 +231,8 @@ def default_settings_path() -> Path:
         return new / "settings.json"  # already moved, or nothing to carry over
     try:
         if new.is_dir():
-            # An (empty) new folder exists already: move the old folder's contents into it.
-            for item in old.iterdir():
-                if not (new / item.name).exists():
-                    item.rename(new / item.name)
-            old.rmdir()
+            # A new folder exists already: move the old folder's contents into it (backups too).
+            _merge_folder(old, new)
         else:
             old.rename(new)
     except OSError:
