@@ -224,6 +224,9 @@ class ApiTests(ServerTestCase):
         gog = Path(self.tmp.name) / "GOG" / "Hearts of Iron IV"
         gog.mkdir(parents=True)
         (gog / "launcher-settings.json").write_text('{"rawVersion": "1.20.1.0"}', encoding="utf-8")
+        # Folders the user chose (not the ones found automatically).
+        self.session.auto_dirs = [Path(self.tmp.name) / "found" / "394360"]
+        self.session.default_mod_dir = Path(self.tmp.name) / "found" / "mod"
         self.post("/api/check", self.folders(gameDir=str(gog)))
         saved = json.loads(settings.read_text(encoding="utf-8"))
         self.assertEqual(saved, {"workshopDirs": [str(self.workshop)], "modDir": str(self.mod_dir), "gameDir": str(gog)})
@@ -236,6 +239,17 @@ class ApiTests(ServerTestCase):
         settings.write_text(json.dumps({"workshopDirs": [str(self.workshop / "gone")], "gameDir": "/nope"}))
         state = self.post("/api/state")[1]
         self.assertEqual((state["workshopDirs"], state["gameDir"], state["remembered"]), ([], "", False))
+
+    def test_folders_found_automatically_are_not_saved(self):
+        settings = Path(self.tmp.name) / "config" / "settings.json"
+        self.session.settings_file = settings
+        self.post("/api/check", self.folders())  # the same folders the checker found itself
+        saved = json.loads(settings.read_text(encoding="utf-8"))
+        self.assertEqual((saved["workshopDirs"], saved["modDir"]), ([], ""))  # looked for again next time
+        self.session.explicit_folders = False
+        state = self.post("/api/state")[1]
+        self.assertEqual((state["workshopDirs"], state["modDir"], state["remembered"]),
+                         ([str(self.workshop)], str(self.mod_dir), False))
 
     def steam_game(self, platform):
         game = core.library_of(self.workshop) / "steamapps" / "common" / "Hearts of Iron IV"
@@ -421,8 +435,52 @@ class ApiTests(ServerTestCase):
 
     def test_settings_location(self):
         with mock.patch.object(app.sys, "platform", "win32"), mock.patch.dict(app.os.environ, {"APPDATA": "C:/AppData"}):
-            self.assertEqual(app.default_settings_path(), Path("C:/AppData") / "HOI4 Workshop Checker" / "settings.json")
+            new, old = app.settings_folders()
+            self.assertEqual((new, old), (Path("C:/AppData") / "HOI4 Mod Manager", Path("C:/AppData") / "HOI4 Workshop Checker"))
         self.assertEqual(app.load_settings(None), {})  # remembering switched off
+
+    def test_settings_from_before_the_rename_carry_over(self):
+        base = Path(self.tmp.name) / "appdata"
+        old = base / "HOI4 Workshop Checker"
+        (old / "backups").mkdir(parents=True)
+        (old / "settings.json").write_text('{"modDir": "C:/mods"}', encoding="utf-8")
+        (old / "backups" / "launcher-settings.20261127-101010.json.bak").write_text("{}", encoding="utf-8")
+        with mock.patch.object(app.sys, "platform", "win32"), mock.patch.dict(app.os.environ, {"APPDATA": str(base)}):
+            path = app.default_settings_path()
+            self.assertEqual(path, base / "HOI4 Mod Manager" / "settings.json")
+            self.assertEqual(app.load_settings(path), {"modDir": "C:/mods"})  # remembered folders kept
+            self.assertTrue((base / "HOI4 Mod Manager" / "backups" / "launcher-settings.20261127-101010.json.bak").is_file())
+            self.assertFalse(old.exists())
+            self.assertEqual(app.default_settings_path(), path)  # nothing to move the second time
+            # If the old folder can't be moved (e.g. in use), it's used where it is.
+            (base / "HOI4 Mod Manager").rename(old)
+            with mock.patch.object(Path, "rename", side_effect=PermissionError(13, "in use")):
+                self.assertEqual(app.default_settings_path(), old / "settings.json")
+            # A new folder already there (even with its own backups): the old contents still move into it.
+            (base / "HOI4 Mod Manager" / "backups").mkdir(parents=True)
+            (base / "HOI4 Mod Manager" / "backups" / "newer.json.bak").write_text("{}", encoding="utf-8")
+            self.assertEqual(app.default_settings_path(), base / "HOI4 Mod Manager" / "settings.json")
+            self.assertEqual(app.load_settings(base / "HOI4 Mod Manager" / "settings.json"), {"modDir": "C:/mods"})
+            self.assertEqual(sorted(p.name for p in (base / "HOI4 Mod Manager" / "backups").iterdir()),
+                             ["launcher-settings.20261127-101010.json.bak", "newer.json.bak"])
+            self.assertFalse(old.exists())
+            # Another copy of the app moved it just now: this one uses the new folder too.
+            (base / "HOI4 Mod Manager").rename(old)
+            def moved_by_someone_else(self_path, target):
+                real_rename(self_path, target)
+                raise FileNotFoundError(2, "gone")
+            real_rename = Path.rename
+            with mock.patch.object(Path, "rename", moved_by_someone_else):
+                self.assertEqual(app.default_settings_path(), base / "HOI4 Mod Manager" / "settings.json")
+            # Something that isn't a folder has the new name: the old folder keeps being used.
+            new_dir = base / "HOI4 Mod Manager"
+            for p in sorted(new_dir.rglob("*"), reverse=True):
+                p.unlink() if p.is_file() else p.rmdir()
+            new_dir.rmdir()
+            (old / "backups").mkdir(parents=True)
+            (old / "settings.json").write_text("{}", encoding="utf-8")
+            new_dir.write_text("not a folder")
+            self.assertEqual(app.default_settings_path(), old / "settings.json")
 
     def test_non_ascii_names(self):
         self.add_mod("1", 'name="Kaiserreich – Österreich 🎖"\n')

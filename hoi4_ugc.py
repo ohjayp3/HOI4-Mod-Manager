@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hearts of Iron IV Steam Workshop checker.
+"""HOI4 Mod Manager: Hearts of Iron IV Steam Workshop mods for the launcher.
 
 Scans the Steam Workshop download folder for Hearts of Iron IV (app 394360)
 and creates the matching ``ugc_<id>.mod`` descriptor files in the game's
@@ -31,7 +31,7 @@ HOI4_APP_ID = "394360"
 UGC_PREFIX = "ugc_"
 BACKUP_DIR_NAME = "ugc_backups"
 
-# Exit codes (also used by "Run HOI4 Workshop Checker.bat").
+# Exit codes (also used by "Run HOI4 Mod Manager.bat").
 EXIT_OK = 0
 EXIT_ATTENTION = 1      # --check found work to do, or some mods had errors
 EXIT_USAGE = 2          # bad command-line options (argparse)
@@ -1578,7 +1578,7 @@ def image_type(data: bytes) -> Optional[str]:
 # --------------------------------------------------------------------------
 
 STEAM_DETAILS_URL = "https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/"
-REPO = "ohjayp3/Hearts-of-Iron-Steam-Workshop-Checker"
+REPO = "ohjayp3/HOI4-Mod-Manager"
 GITHUB_LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases"
 WORKSHOP_PAGE = "https://steamcommunity.com/sharedfiles/filedetails/?id="
@@ -1613,7 +1613,7 @@ def _fetch_json(url: str, data: Optional[bytes] = None) -> Any:
     import urllib.error
     import urllib.request
     request = urllib.request.Request(url, data=data, headers={
-        "User-Agent": "HOI4WorkshopChecker", "Accept": "application/json",
+        "User-Agent": "HOI4ModManager", "Accept": "application/json",
         **({"Content-Type": "application/x-www-form-urlencoded"} if data is not None else {})})
     try:
         with urllib.request.urlopen(request, timeout=ONLINE_TIMEOUT) as res:
@@ -1745,7 +1745,7 @@ def fetch_latest_release() -> Dict[str, str]:
         data = _fetch_json(_test_url("HOI4_CHECKER_GITHUB_API", GITHUB_LATEST_URL))
     except OnlineError as exc:
         if exc.status == 404:  # GitHub says this for private projects and for ones with no release yet
-            raise OnlineError("GitHub has no public release of the checker to compare with "
+            raise OnlineError("GitHub has no public release of the app to compare with "
                               "(its project page may be private)", 404)
         raise
     if not isinstance(data, dict):

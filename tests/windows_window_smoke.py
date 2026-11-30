@@ -1,6 +1,6 @@
 """Windows CI test: start the app the normal way (a real Edge app window).
 
-    python tests/windows_window_smoke.py dist\\HOI4WorkshopChecker.exe
+    python tests/windows_window_smoke.py dist\\HOI4ModManager.exe
 
 Checks that the window opens and loads the page, that the app keeps running
 while the window is open, and that it stops (and cleans up its temporary
@@ -17,7 +17,7 @@ import tempfile
 import time
 from pathlib import Path
 
-PROFILE_PREFIX = "hoi4-workshop-checker-"
+PROFILE_PREFIX = "hoi4-mod-manager-"
 
 
 def powershell(command):

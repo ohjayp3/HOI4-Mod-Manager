@@ -1,6 +1,6 @@
 """Smoke test for a built app (or the script): start, load the page, check, fix, stop.
 
-    python tests/smoke_app.py dist/HOI4WorkshopChecker.exe
+    python tests/smoke_app.py dist/HOI4ModManager.exe
     python tests/smoke_app.py python hoi4_ugc_app.pyw
 
 No browser is needed: the test plays the part of the window.
@@ -56,7 +56,7 @@ def main(cmd):
             assert res.status == 303, res.status
             cookie = res.getheader("Set-Cookie").split(";")[0]
             res, page = req("GET", "/", cookie=cookie)
-            assert res.status == 200 and b"Workshop Checker" in page and b'rel="icon"' in page, "page not served"
+            assert res.status == 200 and b"HOI4 Mod Manager" in page and b'rel="icon"' in page, "page not served"
             folders = {"workshopDirs": [str(ws)], "modDir": str(md)}
             res, raw = req("POST", "/api/check", folders, cookie)
             check = json.loads(raw)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""HOI4 Workshop Checker - the app window.
+"""HOI4 Mod Manager - the app window.
 
-Double-click this file. It opens the checker in its own app-style window
+Double-click this file. It opens HOI4 Mod Manager in its own app-style window
 (Microsoft Edge or Google Chrome in "app" mode, or your normal browser if
 neither works). Behind the window runs a tiny web server that:
 
@@ -66,7 +66,8 @@ def _app_version() -> str:
 
 
 APP_VERSION = _app_version()
-PROFILE_PREFIX = "hoi4-workshop-checker-"
+PROFILE_PREFIX = "hoi4-mod-manager-"
+OLD_PROFILE_PREFIX = "hoi4-workshop-checker-"  # from before the rename; still cleaned up
 LAUNCH_TIMEOUT = 30      # seconds for the app window to load before using the default browser
 STARTUP_TIMEOUT = 300    # give up if no window ever connects
 PRESENCE_GRACE = 10      # seconds with no open window (e.g. during a reload) before quitting
@@ -176,7 +177,7 @@ def local_json(m: core.LocalMod, game_version: Optional[str] = None) -> Dict[str
         details = (f"Not from the Workshop: its .mod file points into the downloaded Workshop mod {m.workshop_id}'s "
                    f"folder ({m.location}). Steam can change or remove those files, so a copy of your own is safer.")
     else:
-        details = f"Your own mod (not from the Workshop), loaded from {m.location}. The checker never changes it."
+        details = f"Your own mod (not from the Workshop), loaded from {m.location}. The app never changes it."
         if m.detail:
             details += f" {m.detail}"
     return {
@@ -193,15 +194,53 @@ def local_json(m: core.LocalMod, game_version: Optional[str] = None) -> Dict[str
     }
 
 
-def default_settings_path() -> Path:
-    """Where the folders you used last time are remembered."""
+def settings_folders() -> Tuple[Path, Path]:
+    """(the settings folder, the one used before the app was renamed from HOI4 Workshop Checker)."""
     if sys.platform.startswith("win"):
         base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
-        return base / "HOI4 Workshop Checker" / "settings.json"
+        return base / "HOI4 Mod Manager", base / "HOI4 Workshop Checker"
     if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "HOI4 Workshop Checker" / "settings.json"
+        base = Path.home() / "Library" / "Application Support"
+        return base / "HOI4 Mod Manager", base / "HOI4 Workshop Checker"
     base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return base / "hoi4-workshop-checker" / "settings.json"
+    return base / "hoi4-mod-manager", base / "hoi4-workshop-checker"
+
+
+def _merge_folder(src: Path, dst: Path) -> None:
+    """Move everything in ``src`` into ``dst`` (merging subfolders, never overwriting), then remove ``src``."""
+    for item in src.iterdir():
+        target = dst / item.name
+        if item.is_dir() and not item.is_symlink() and target.is_dir():
+            _merge_folder(item, target)
+        elif not target.exists():
+            item.rename(target)
+    src.rmdir()  # raises if something couldn't be moved; the caller then keeps using what it can
+
+
+def default_settings_path() -> Path:
+    """Where the folders you used last time are remembered (and the launcher backups are kept).
+
+    The folder from before the rename is moved to the new name the first time, so
+    remembered folders, switches and backups carry over. If it can't be moved
+    (e.g. it's in use), it's simply used where it is.
+    """
+    new, old = settings_folders()
+    if new.exists() and not new.is_dir():
+        return old / "settings.json"  # something else has the new name: keep the old folder
+    if (new / "settings.json").exists() or not (old / "settings.json").is_file():
+        return new / "settings.json"  # already moved, or nothing to carry over
+    try:
+        if new.is_dir():
+            # A new folder exists already: move the old folder's contents into it (backups too).
+            _merge_folder(old, new)
+        else:
+            old.rename(new)
+    except OSError:
+        # In use, or another copy of the app moved it a moment ago: use whichever holds the settings.
+        if (new / "settings.json").exists():
+            return new / "settings.json"
+        return old / "settings.json"
+    return new / "settings.json"
 
 
 def load_settings(path: Optional[Path]) -> Dict[str, Any]:
@@ -527,9 +566,11 @@ class Session:
             result = self._result(results, mod_dir, dirs, emptied, game_dir)
             found = Path(result["game"]["folder"]) if result["game"] else game_dir
             result["launcher"] = self._launcher(found)
-        # Remember these folders for next time.
-        self._save(workshopDirs=[str(d) for d in dirs], modDir=str(mod_dir),
-                   gameDir=str(game_dir) if game_dir else "")
+        # Remember the folders you chose for next time. Folders that were simply found automatically
+        # aren't saved, so they're looked for again (e.g. a Steam library added later is picked up).
+        chosen_dirs = [] if [str(d) for d in dirs] == auto else [str(d) for d in dirs]
+        chosen_mod = "" if mod_dir == self.default_mod_dir else str(mod_dir)
+        self._save(workshopDirs=chosen_dirs, modDir=chosen_mod, gameDir=str(game_dir) if game_dir else "")
         return result
 
     def apply(self, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -934,15 +975,16 @@ def remove_profile(profile: str, attempts: int = 5) -> None:
 def clean_old_profiles(max_age: float = 24 * 3600) -> None:
     """Remove temporary browser profiles left behind by earlier runs."""
     now = time.time()
-    for path in glob.glob(os.path.join(tempfile.gettempdir(), PROFILE_PREFIX + "*")):
-        try:
-            if now - os.path.getmtime(path) > max_age:
-                if os.path.isdir(path):
-                    shutil.rmtree(path, ignore_errors=True)
-                else:
-                    os.unlink(path)
-        except OSError:
-            pass
+    for prefix in (PROFILE_PREFIX, OLD_PROFILE_PREFIX):
+        for path in glob.glob(os.path.join(tempfile.gettempdir(), prefix + "*")):
+            try:
+                if now - os.path.getmtime(path) > max_age:
+                    if os.path.isdir(path):
+                        shutil.rmtree(path, ignore_errors=True)
+                    else:
+                        os.unlink(path)
+            except OSError:
+                pass
 
 
 # --------------------------------------------------------------------------
@@ -950,9 +992,9 @@ def clean_old_profiles(max_age: float = 24 * 3600) -> None:
 # --------------------------------------------------------------------------
 
 _SCRIPT_RE = re.compile(rb"<script>(.*?)</script>", re.DOTALL)
-_GONE_PAGE = (b"<!doctype html><meta charset=utf-8><title>Workshop Checker</title>"
+_GONE_PAGE = (b"<!doctype html><meta charset=utf-8><title>HOI4 Mod Manager</title>"
               b"<body style='font:16px system-ui;padding:40px;background:#0b1020;color:#eef'>"
-              b"<h1>This window has expired</h1><p>Close it and start the Workshop Checker again.</p>")
+              b"<h1>This window has expired</h1><p>Close it and start the HOI4 Mod Manager again.</p>")
 
 
 def page_and_csp() -> Tuple[bytes, str]:
@@ -968,7 +1010,7 @@ def page_and_csp() -> Tuple[bytes, str]:
 
 def make_handler(session: Session):
     class Handler(BaseHTTPRequestHandler):
-        server_version = "HOI4WorkshopChecker"
+        server_version = "HOI4ModManager"
         sys_version = ""
         timeout = 30  # seconds to receive a request; stops half-open connections piling up
 
@@ -1159,7 +1201,7 @@ def start_server(session: Session, port: int = 0) -> ThreadingHTTPServer:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Open the HOI4 Workshop Checker window.")
+    parser = argparse.ArgumentParser(description="Open the HOI4 Mod Manager window.")
     parser.add_argument("--workshop-dir", type=Path, action="append", help="Workshop folder (repeatable).")
     parser.add_argument("--mod-dir", type=Path, help="HOI4 mod folder.")
     parser.add_argument("--port", type=int, default=0, help="Port to listen on (default: any free port).")

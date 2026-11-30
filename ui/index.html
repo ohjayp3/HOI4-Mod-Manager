@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Workshop Checker</title>
+<title>HOI4 Mod Manager</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cdefs%3E%3ClinearGradient id='bg' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%232dd4bf'/%3E%3Cstop offset='1' stop-color='%236366f1'/%3E%3C/linearGradient%3E%3ClinearGradient id='gloss' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23ffffff' stop-opacity='0.45'/%3E%3Cstop offset='0.5' stop-color='%23ffffff' stop-opacity='0'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='8' y='8' width='240' height='240' rx='60' fill='url(%23bg)'/%3E%3Crect x='8' y='8' width='240' height='240' rx='60' fill='url(%23gloss)'/%3E%3Crect x='9.5' y='9.5' width='237' height='237' rx='58.5' fill='none' stroke='%23ffffff' stroke-opacity='0.45' stroke-width='3'/%3E%3Cg fill='none' stroke='%23ffffff' stroke-width='17' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M128 46 62 74v44c0 39 28 71 66 80 38-9 66-41 66-80V74L128 46Z'/%3E%3Cpath d='m98 126 21 21 41-43'/%3E%3C/g%3E%3C/svg%3E">
 <style>
 :root {
@@ -121,7 +121,7 @@ button, input { font: inherit; color: inherit; }
 .glass > * { position: relative; }
 
 /* ---------- layout ---------- */
-.app { position: relative; z-index: 1; max-width: 1120px; margin: 0 auto; padding: 28px 24px 140px; }
+.app { position: relative; z-index: 1; max-width: 1120px; margin: 0 auto; padding: 28px 24px 60px; }
 header.top { display: flex; align-items: center; gap: 16px; margin-bottom: 22px; }
 .logo {
   width: 52px; height: 52px; border-radius: 16px; display: grid; place-items: center; flex: none;
@@ -147,22 +147,29 @@ header.top { display: flex; align-items: center; gap: 16px; margin-bottom: 22px;
 .local-chip .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 0 var(--ok); animation: pulse 2.4s infinite; }
 @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(74,222,128,0.6); } 70% { box-shadow: 0 0 0 9px rgba(74,222,128,0); } 100% { box-shadow: 0 0 0 0 rgba(74,222,128,0); } }
 
-/* steps */
-.steps { display: flex; gap: 10px; margin: 0 0 18px; padding: 0; list-style: none; flex-wrap: wrap; }
-.steps li {
-  display: inline-flex; align-items: center; gap: 10px; padding: 8px 16px 8px 8px;
-  border-radius: 999px; color: var(--text-3); font-size: 14px; transition: color .3s, background .3s;
+/* tabs */
+.tabs { display: inline-flex; gap: 4px; padding: 5px; margin: 0 0 18px; border-radius: 999px; }
+.tab {
+  padding: 9px 22px; border-radius: 999px; border: 0; background: none; cursor: pointer;
+  font-weight: 600; font-size: 14.5px; color: var(--text-2); transition: background .2s, color .2s;
 }
-.steps .n {
-  width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-weight: 600; font-size: 13px;
-  background: var(--glass-strong); border: 1px solid var(--glass-border);
-}
-.steps li.current { color: var(--text); }
-.steps li.current .n { background: linear-gradient(135deg, var(--accent-a), var(--accent-b)); color: var(--on-accent); border-color: transparent; }
-.steps li.done { color: var(--text-2); }
-.steps li.done .n { background: rgba(134, 239, 172, 0.3); background: color-mix(in srgb, var(--ok) 30%, transparent); border-color: color-mix(in srgb, var(--ok) 50%, transparent); }
+.tab:hover { color: var(--text); background: var(--row-hover); }
+.tab[aria-selected="true"] { color: var(--on-accent); background: linear-gradient(135deg, var(--accent-a), var(--accent-b));
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent-b) 35%, transparent), inset 0 1px 0 rgba(255,255,255,0.45); }
+.panel > * + * { margin-top: 16px; }
 
-.card { padding: 22px 24px; margin-bottom: 18px; }
+/* what needs doing (stays at the top while the list scrolls) */
+.summary {
+  position: sticky; top: 12px; z-index: 4;
+  display: flex; align-items: center; gap: 12px 20px; flex-wrap: wrap; padding: 18px 20px 18px 24px;
+}
+.summary-text { flex: 1 1 280px; min-width: 0; }
+.summary h2 { margin: 0; font: 600 19px/1.3 var(--display); }
+.summary p { margin: 2px 0 0; color: var(--text-2); font-size: 14px; }
+.summary[data-s] h2 { color: var(--text); }
+.summary-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
+
+.card { padding: 22px 24px; }
 .card h2 { margin: 0 0 4px; font: 600 17px/1.3 var(--display); }
 .card .lead { margin: 0 0 16px; color: var(--text-2); font-size: 14px; }
 
@@ -170,8 +177,9 @@ header.top { display: flex; align-items: center; gap: 16px; margin-bottom: 22px;
 .field { display: grid; grid-template-columns: 170px 1fr auto; gap: 12px; align-items: center; margin-bottom: 12px; }
 .field label { font-weight: 600; font-size: 14px; }
 .field .optional { font-weight: 400; color: var(--text-3); }
-.launcher-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 2px 0 4px 182px; }
-@media (max-width: 900px) { .launcher-row { margin-left: 0; } }
+.launcher-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin: 8px 0 0; }
+.launcher-row .switch { align-items: flex-start; }
+.launcher-row .switch .hint-inline { display: block; margin-top: 2px; }
 .switch { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; font-size: 14px; }
 .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .switch .track { position: relative; width: 40px; height: 24px; flex: none; border-radius: 999px; background: var(--field); border: 1px solid var(--field-border); transition: background .2s; }
@@ -200,7 +208,7 @@ header.top { display: flex; align-items: center; gap: 16px; margin-bottom: 22px;
   background: color-mix(in srgb, var(--fix) 12%, transparent); border: 1px solid color-mix(in srgb, var(--fix) 35%, transparent);
 }
 .notice b { color: var(--text); }
-.check-row { display: flex; align-items: center; gap: 14px; margin-top: 18px; flex-wrap: wrap; }
+.check-row { display: flex; align-items: center; gap: 14px; margin-top: 6px; flex-wrap: wrap; }
 .check-row .note { color: var(--text-3); font-size: 13px; }
 
 /* buttons */
@@ -239,15 +247,8 @@ header.top { display: flex; align-items: center; gap: 16px; margin-bottom: 22px;
 .btn.loading .spin { display: inline-block; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* tiles */
-.tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; margin-bottom: 18px; }
-.tile {
-  text-align: left; padding: 16px 18px 14px; cursor: pointer; border-radius: 20px;
-  transition: transform .18s ease, box-shadow .2s, border-color .2s;
-}
-.tile:hover { transform: translateY(-2px); }
-.tile.zero { opacity: 0.55; }
-.tile.zero .dot { box-shadow: none; }
+/* status colours */
+.dot { box-shadow: none; }
 .tile[aria-pressed="true"] { border-color: var(--c); border-color: color-mix(in srgb, var(--c) 70%, transparent); box-shadow: var(--glass-shadow), 0 0 0 3px color-mix(in srgb, var(--c) 30%, transparent), inset 0 1px 0 var(--glass-edge); }
 .tile .num { display: block; font: 600 32px/1.1 var(--display); letter-spacing: -0.02em; }
 .tile .lbl { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; margin-top: 4px; }
@@ -259,16 +260,27 @@ header.top { display: flex; align-items: center; gap: 16px; margin-bottom: 22px;
 [data-s="other"], [data-s="kept"], [data-s="broken"] { --c: var(--other); }
 [data-s="error"], [data-s="local-missing"], [data-s="local-error"] { --c: var(--error); }
 [data-s="local"] { --c: var(--accent-b); }
-.tiles.six { grid-template-columns: repeat(6, 1fr); }
-.upd.base { color: var(--fix); border-color: var(--fix); border-color: color-mix(in srgb, var(--fix) 45%, transparent); }
 [data-s="all"] { --c: var(--accent-a); }
+[data-s="conflict"] { --c: var(--orphan); }
+[data-s="update"] { --c: var(--accent-a); }
 
 /* mod list */
 .list-card { padding: 8px 8px 8px; }
-.list-head { display: flex; align-items: center; gap: 12px; padding: 12px 14px 10px; flex-wrap: wrap; }
-.list-head h2 { margin: 0; font: 600 17px/1.3 var(--display); }
-.list-head .count { color: var(--text-3); font-size: 13px; }
-.search { margin-left: auto; position: relative; width: min(320px, 100%); }
+.list-head { display: flex; flex-direction: column; gap: 12px; padding: 12px 14px 6px; }
+.filters { display: flex; gap: 8px; flex-wrap: wrap; }
+.chip {
+  display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 999px; cursor: pointer;
+  background: transparent; border: 1px solid var(--glass-border); font-weight: 600; font-size: 13.5px; color: var(--text-2);
+  transition: background .2s, color .2s, border-color .2s;
+}
+.chip:hover { background: var(--row-hover); color: var(--text); }
+.chip .n { font-weight: 600; font-size: 12.5px; padding: 1px 8px; border-radius: 999px; background: var(--glass-strong); color: var(--text-2); }
+.chip .dot { width: 8px; height: 8px; }
+.chip[aria-pressed="true"] { color: var(--text); border-color: color-mix(in srgb, var(--c) 70%, transparent);
+  background: color-mix(in srgb, var(--c) 16%, transparent); }
+.list-tools { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
+.count { margin: 0 18px 4px; color: var(--text-3); font-size: 12.5px; }
+.search { margin-left: auto; position: relative; width: min(300px, 100%); }
 .search .input { padding-left: 38px; font-family: var(--sans); font-size: 14px; border-radius: 999px; }
 .search svg { position: absolute; left: 13px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; opacity: .6; }
 ul.mods { list-style: none; margin: 0; padding: 0 4px 4px; }
@@ -276,31 +288,26 @@ ul.mods { list-style: none; margin: 0; padding: 0 4px 4px; }
 .mod + .mod { margin-top: 2px; }
 .mod:hover { background: var(--row-hover); }
 .mod > button {
-  width: 100%; display: grid; grid-template-columns: 12px 44px minmax(0, 1fr) auto 18px; align-items: center; gap: 14px;
+  width: 100%; display: grid; grid-template-columns: 44px minmax(0, 1fr) auto 18px; align-items: center; gap: 14px;
   padding: 11px 14px; background: none; border: 0; text-align: left; cursor: pointer; border-radius: 16px;
 }
 .mod .name, .mod .meta { display: block; }
 .mod .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mod .meta { font-size: 12.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mod .meta code { font-family: var(--mono); font-size: 12px; }
-.badges { display: inline-flex; align-items: center; gap: 8px; }
+.badges { display: inline-flex; align-items: center; gap: 6px; }
+/* small warning icons on a row; the words are in the tooltip and in the details */
+.flag { width: 26px; height: 26px; border-radius: 50%; display: inline-grid; place-items: center; flex: none;
+  color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); border: 1px solid color-mix(in srgb, var(--c) 35%, transparent); }
+.flag svg { width: 15px; height: 15px; }
+.flag[data-s="version"], .flag[data-s="base"], .flag[data-s="descriptor"] { --c: var(--fix); }
+.flag[data-s="gone"] { --c: var(--other); }
 .thumb { width: 44px; height: 44px; border-radius: 10px; object-fit: cover; display: block; border: 1px solid var(--glass-border); background: var(--field); }
 .thumb.ph { display: grid; place-items: center; font: 600 17px/1 var(--display); color: var(--text-2);
   background: var(--glass-strong);
   background: linear-gradient(135deg, color-mix(in srgb, var(--accent-a) 30%, transparent), color-mix(in srgb, var(--accent-b) 30%, transparent)); }
-.conf { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
-  color: var(--orphan); border: 1px solid var(--orphan); border-color: color-mix(in srgb, var(--orphan) 45%, transparent); white-space: nowrap; }
-.conf svg { width: 14px; height: 14px; }
-.version-filter.conflict-filter { color: var(--orphan); }
-.version-filter.conflict-filter[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--orphan), inset 0 1px 0 var(--glass-edge); }
-.upd { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px 3px 8px; border-radius: 999px; font-size: 12px; font-weight: 600;
-  color: var(--accent-a); border: 1px solid var(--accent-a); border-color: color-mix(in srgb, var(--accent-a) 45%, transparent); white-space: nowrap; }
-.upd svg { width: 14px; height: 14px; }
-.upd.gone { color: var(--text-3); border-color: var(--glass-border); }
-.version-filter.update-filter { color: var(--accent-a); }
-.version-filter.update-filter[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--accent-a), inset 0 1px 0 var(--glass-edge); }
 .more .btn.small { padding: 6px 12px; font-size: 13px; margin: 2px 0 8px; }
-.online-opts { display: grid; gap: 14px; padding: 2px 0 18px; }
+.online-opts { display: grid; gap: 14px; padding: 2px 0 12px; }
 .online-opts .switch { align-items: flex-start; }
 .online-opts .switch .track { margin-top: 1px; }
 .online-opts .switch .hint-inline { display: block; margin-top: 2px; }
@@ -310,18 +317,8 @@ ul.mods { list-style: none; margin: 0; padding: 0 4px 4px; }
 .sort { width: auto; padding: 7px 12px; font-family: var(--sans); font-size: 13px; border-radius: 999px; }
 .more ul.conflicts { margin: 4px 0 8px; padding-left: 20px; }
 .details-note { margin: -4px 4px 10px; font-size: 12.5px; color: var(--text-3); }
-.ver {
-  display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px 3px 8px; border-radius: 999px;
-  font: 600 12px/1.4 var(--mono); color: var(--text-2); border: 1px solid var(--glass-border); white-space: nowrap;
-}
-.ver svg { width: 14px; height: 14px; flex: none; }
-.ver.match { color: var(--ok); border-color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
-.ver.older, .ver.newer { color: var(--fix); border-color: var(--fix); border-color: color-mix(in srgb, var(--fix) 45%, transparent); }
 .game-chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; font-size: 13px; color: var(--text-2); border: 1px solid var(--glass-border); }
 .game-chip b { color: var(--text); font-family: var(--mono); font-weight: 600; }
-.version-filter { padding: 6px 12px; font-size: 13px; color: var(--fix); }
-.version-filter svg { width: 15px; height: 15px; }
-.version-filter[aria-pressed="true"] { background: var(--glass-strong); box-shadow: 0 0 0 2px var(--fix), inset 0 1px 0 var(--glass-edge); }
 .pill {
   display: inline-flex; align-items: center; padding: 4px 11px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
   color: var(--c); background: var(--glass-strong); border: 1px solid var(--glass-border);
@@ -329,7 +326,7 @@ ul.mods { list-style: none; margin: 0; padding: 0 4px 4px; }
 }
 .chev { width: 18px; height: 18px; opacity: .5; transition: transform .2s; }
 .mod.open .chev { transform: rotate(90deg); }
-.more { display: none; padding: 0 16px 14px 40px; color: var(--text-2); font-size: 13.5px; }
+.more { display: none; padding: 0 16px 14px 72px; color: var(--text-2); font-size: 13.5px; }
 .mod.open .more { display: block; animation: fade .2s ease; }
 .more p { margin: 0 0 6px; }
 .more code { font-family: var(--mono); font-size: 12.5px; word-break: break-all; }
@@ -350,8 +347,7 @@ ul.mods { list-style: none; margin: 0; padding: 0 4px 4px; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 
 /* activity */
-details.activity { padding: 6px 22px; }
-.history-list { padding: 0 0 16px; }
+.history-list { padding: 0; }
 .history-empty { margin: 0 0 6px; color: var(--text-2); font-size: 14px; }
 .run { padding: 12px 14px; border-radius: 16px; background: var(--row-hover); margin-bottom: 10px; }
 .run-head { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
@@ -365,22 +361,7 @@ details.activity { padding: 6px 22px; }
 .run li .a { color: var(--text-3); font-size: 12.5px; white-space: nowrap; }
 .run li .btn { padding: 4px 12px; font-size: 12.5px; }
 .launcher-history { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); font-size: 13px; }
-details.activity summary { cursor: pointer; padding: 12px 0; font-weight: 600; list-style: none; display: flex; align-items: center; gap: 10px; }
-details.activity summary::-webkit-details-marker { display: none; }
-details.activity summary .chev { opacity: .6; }
-details.activity[open] summary .chev { transform: rotate(90deg); }
-pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16px; border-radius: 14px; background: var(--field); border: 1px solid var(--field-border); font: 12.5px/1.55 var(--mono); color: var(--text-2); white-space: pre-wrap; word-break: break-word; }
-
-/* action dock */
-.dock {
-  position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 140%); z-index: 5;
-  width: min(1072px, calc(100% - 32px)); padding: 12px 12px 12px 22px; border-radius: 999px;
-  display: flex; align-items: center; gap: 10px; transition: transform .45s cubic-bezier(.2,.9,.25,1.15);
-}
-.dock.show { transform: translate(-50%, 0); }
-.dock:not(.show) { visibility: hidden; transition: transform .45s cubic-bezier(.2,.9,.25,1.15), visibility 0s .45s; }
-.dock .what { flex: 1; min-width: 0; font-size: 14px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dock .what b { color: var(--text); }
+pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; border-radius: 14px; background: var(--field); border: 1px solid var(--field-border); font: 12.5px/1.55 var(--mono); color: var(--text-2); white-space: pre-wrap; word-break: break-word; }
 
 /* modal */
 .scrim { position: fixed; inset: 0; z-index: 10; display: none; place-items: center; padding: 20px; background: var(--scrim); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
@@ -408,25 +389,27 @@ pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16p
 [hidden] { display: none !important; }
 
 @media (max-width: 900px) {
-  .tiles, .tiles.six { grid-template-columns: repeat(3, 1fr); }
   .field { grid-template-columns: 1fr auto; }
   .field label { grid-column: 1 / 3; }
   .field .hint { grid-column: 1 / 3; }
   .local-chip { display: none; }
 }
 @media (max-width: 560px) {
-  .app { padding: 18px 16px 170px; }
-  .tiles, .tiles.six { grid-template-columns: repeat(2, 1fr); }
-  .dock { flex-wrap: wrap; border-radius: 26px; justify-content: flex-end; }
-  .dock .what { flex-basis: 100%; white-space: normal; }
-  /* Badges go on a second line so the mod name keeps the full width. */
-  .mod > button { grid-template-columns: 12px 36px minmax(0, 1fr) 18px; column-gap: 10px; row-gap: 6px; }
-  .mod > button > .dot { grid-row: 1 / span 2; }
+  .app { padding: 18px 16px 60px; }
+  .tabs { display: flex; }
+  .tab { flex: 1; padding: 9px 10px; }
+  .summary { position: static; }
+  .summary-actions { width: 100%; justify-content: stretch; }
+  .summary-actions .btn { flex: 1 1 auto; }
+  .search { margin-left: 0; width: 100%; }
+  .more { padding-left: 16px; }
+  /* Icons and status go on a second line so the mod name keeps the full width. */
+  .mod > button { grid-template-columns: 36px minmax(0, 1fr) 18px; column-gap: 10px; row-gap: 6px; }
   .mod > button > .thumb { grid-row: 1 / span 2; }
-  .mod > button > .text { grid-column: 3; grid-row: 1; }
-  .mod > button > .badges { grid-column: 3; grid-row: 2; flex-wrap: wrap; justify-self: start; }
+  .mod > button > .text { grid-column: 2; grid-row: 1; }
+  .mod > button > .badges { grid-column: 2; grid-row: 2; flex-wrap: wrap; justify-self: start; }
   .mod > button > .badges:empty { display: none; }
-  .mod > button > .chev { grid-column: 4; grid-row: 1 / span 2; }
+  .mod > button > .chev { grid-column: 3; grid-row: 1 / span 2; }
   .thumb { width: 36px; height: 36px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -447,127 +430,143 @@ pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16p
       </svg>
     </div>
     <div class="titles">
-      <h1>Workshop Checker</h1>
-      <p>Keeps your Hearts of Iron IV workshop mods visible in the launcher</p>
+      <h1>HOI4 Mod Manager</h1>
+      <p>Keeps your Hearts of Iron IV mods visible in the launcher</p>
     </div>
     <div class="local-chip glass" tabindex="0" aria-describedby="local-tip">
       <span class="pulse" aria-hidden="true"></span><span id="local-label">Offline · nothing leaves your PC</span>
-      <span class="tip" role="tooltip" id="local-tip">The checker only reads and changes mod files on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.</span>
+      <span class="tip" role="tooltip" id="local-tip">The app only reads and changes mod files on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.</span>
     </div>
   </header>
 
+  <div class="tabs glass" role="tablist" aria-label="Sections">
+    <button class="tab" role="tab" id="tab-mods" aria-controls="panel-mods" aria-selected="true" data-tab="mods" type="button">Mods</button>
+    <button class="tab" role="tab" id="tab-history" aria-controls="panel-history" aria-selected="false" data-tab="history" type="button" tabindex="-1">History</button>
+    <button class="tab" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" data-tab="settings" type="button" tabindex="-1">Settings</button>
+  </div>
+
   <div class="notice app-update" id="app-update" role="status" hidden></div>
 
-  <ol class="steps" id="steps">
-    <li data-step="1"><span class="n">1</span>Folders</li>
-    <li data-step="2"><span class="n">2</span>Check</li>
-    <li data-step="3"><span class="n">3</span>Fix</li>
-  </ol>
-
-  <section class="card glass" aria-labelledby="folders-title">
-    <h2 id="folders-title">Your folders</h2>
-    <p class="lead" id="folders-lead">Found automatically. Change them only if they look wrong.</p>
+  <!-- Mods: what needs doing, then the list -->
+  <section class="panel" id="panel-mods" role="tabpanel" aria-labelledby="tab-mods">
     <div id="unreachable" class="notice" hidden></div>
-    <div class="field">
-      <label for="workshop">Workshop folder</label>
-      <input id="workshop" class="input" spellcheck="false" autocomplete="off" placeholder="…\steamapps\workshop\content\394360">
-      <button class="btn" type="button" data-browse="workshop">Browse…</button>
-      <div class="hint">Where Steam (or your workshop downloader) puts HOI4 workshop mods. Separate several folders with “ | ”.</div>
-    </div>
-    <div class="field">
-      <label for="moddir">HOI4 mod folder</label>
-      <input id="moddir" class="input" spellcheck="false" autocomplete="off" placeholder="…\Documents\Paradox Interactive\Hearts of Iron IV\mod">
-      <button class="btn" type="button" data-browse="moddir">Browse…</button>
-      <div class="hint">Where the launcher looks for mod files.</div>
-    </div>
-    <div class="field">
-      <label for="gamedir">Game folder <span class="optional">(optional)</span></label>
-      <input id="gamedir" class="input" spellcheck="false" autocomplete="off" placeholder="Found automatically when you press Check mods">
-      <button class="btn" type="button" data-browse="game">Browse…</button>
-      <div class="hint">Only used to compare each mod with your game version. Steam and GOG installs are found automatically; choose it here if yours isn't.</div>
-    </div>
-    <div class="launcher-row" id="launcher-row" hidden>
-      <label class="switch">
-        <input type="checkbox" id="keepgog">
-        <span class="track" aria-hidden="true"><span class="knob"></span></span>
-        <span>Keep the game launcher set to <b>GOG</b> <span class="hint-inline">(puts it back after game updates)</span></span>
-      </label>
-      <span class="launcher-status" id="launcher-status"></span>
-    </div>
-    <div class="check-row">
-      <button id="check" class="btn primary big" type="button"><span class="spin"></span><span class="label">Check mods</span></button>
-      <span class="note">Checking changes nothing.</span>
-    </div>
-  </section>
-
-  <div class="tiles" id="tiles" hidden></div>
-
-  <section class="list-card glass" aria-labelledby="list-title">
-    <div class="list-head">
-      <h2 id="list-title">Mods</h2>
-      <span class="count" id="count"></span>
-      <span class="game-chip" id="game-chip" hidden></span>
-      <button class="btn version-filter" id="version-filter" type="button" aria-pressed="false" hidden></button>
-      <button class="btn version-filter conflict-filter" id="conflict-filter" type="button" aria-pressed="false" hidden></button>
-      <button class="btn version-filter update-filter" id="update-filter" type="button" aria-pressed="false" hidden></button>
-      <label class="sort-wrap" id="sort-wrap" hidden><span>Sort</span>
-        <select id="sort" class="input sort">
-          <option value="status">Status</option>
-          <option value="name">Name</option>
-          <option value="size">Size</option>
-          <option value="updated">Recently updated</option>
-        </select>
-      </label>
-      <div class="search" id="search-wrap" hidden>
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-        <input id="search" class="input" type="search" placeholder="Search mods" aria-label="Search mods">
+    <div class="summary glass" id="summary" role="region" aria-label="What needs doing">
+      <div class="summary-text">
+        <h2 id="summary-title">Ready when you are</h2>
+        <p id="summary-sub">Press <b>Check mods</b> to see the status of every downloaded mod. Nothing changes until you choose to fix something.</p>
+      </div>
+      <div class="summary-actions">
+        <button class="btn ghost" id="open" type="button" hidden>Open mod folder</button>
+        <button class="btn danger" id="prune" type="button" hidden>Remove orphaned</button>
+        <button class="btn" id="go-settings" type="button" hidden>Open Settings</button>
+        <button class="btn" id="check" type="button"><span class="spin"></span><span class="label">Check mods</span></button>
+        <button class="btn primary" id="fix" type="button" hidden><span class="spin"></span><span class="label">Fix mods</span></button>
       </div>
     </div>
-    <p class="details-note" id="details-note" hidden></p>
-    <ul class="mods" id="mods"></ul>
-    <div class="empty" id="empty">
-      <div class="orb" aria-hidden="true"></div>
-      <h3>Ready when you are</h3>
-      <p>Press <b>Check mods</b> to see the status of every downloaded mod. Nothing is changed until you choose to fix something.</p>
+
+    <section class="list-card glass" id="list-card" aria-label="Mods" hidden>
+      <div class="list-head">
+        <div class="filters" id="filters" role="group" aria-label="Show"></div>
+        <div class="list-tools">
+          <span class="game-chip" id="game-chip"></span>
+          <label class="sort-wrap"><span>Sort</span>
+            <select id="sort" class="input sort">
+              <option value="status">Status</option>
+              <option value="name">Name</option>
+              <option value="size">Size</option>
+              <option value="updated">Recently updated</option>
+            </select>
+          </label>
+          <div class="search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="search" class="input" type="search" placeholder="Search mods" aria-label="Search mods">
+          </div>
+        </div>
+      </div>
+      <p class="details-note" id="details-note" hidden></p>
+      <p class="count" id="count" aria-live="polite"></p>
+      <ul class="mods" id="mods"></ul>
+      <div class="empty" id="empty" hidden></div>
+    </section>
+  </section>
+
+  <!-- History: undo past changes, and the activity log -->
+  <section class="panel" id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden>
+    <div class="card glass">
+      <h2>History &amp; undo</h2>
+      <p class="lead">Every time the app creates, updates or removes a file, it's listed here so you can undo it.</p>
+      <div id="history-list" class="history-list" aria-live="polite"></div>
+    </div>
+    <div class="card glass">
+      <h2>Activity log</h2>
+      <p class="lead">What the app did since you opened this window.</p>
+      <pre class="log" id="log" aria-live="off"></pre>
     </div>
   </section>
 
-  <details class="activity glass" id="online">
-    <summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>Online checks <span class="hint-inline">(optional, off unless you switch them on)</span></summary>
-    <div class="online-opts">
-      <label class="switch">
-        <input type="checkbox" id="mod-updates">
-        <span class="track" aria-hidden="true"><span class="knob"></span></span>
-        <span>Check the Steam Workshop for mod updates
-          <span class="hint-inline">After each check, asks Steam's public Workshop service when your mods were last updated. Only their workshop numbers are sent.</span></span>
-      </label>
-      <label class="switch">
-        <input type="checkbox" id="app-updates">
-        <span class="track" aria-hidden="true"><span class="knob"></span></span>
-        <span>Tell me when a new version of this checker is out
-          <span class="hint-inline">Asks GitHub once each time the checker starts. Nothing about you or your mods is sent.</span></span>
-      </label>
-      <span class="hint-inline" id="app-version"></span>
+  <!-- Settings: folders, the game launcher, online checks -->
+  <section class="panel" id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+    <div class="card glass">
+      <h2>Folders</h2>
+      <p class="lead" id="folders-lead">Found automatically. Change them only if they look wrong.</p>
+      <div class="field">
+        <label for="workshop">Workshop folder</label>
+        <input id="workshop" class="input" spellcheck="false" autocomplete="off" placeholder="…\steamapps\workshop\content\394360">
+        <button class="btn" type="button" data-browse="workshop">Browse…</button>
+        <div class="hint">Where Steam (or your workshop downloader) puts HOI4 workshop mods. Separate several folders with “ | ”.</div>
+      </div>
+      <div class="field">
+        <label for="moddir">HOI4 mod folder</label>
+        <input id="moddir" class="input" spellcheck="false" autocomplete="off" placeholder="…\Documents\Paradox Interactive\Hearts of Iron IV\mod">
+        <button class="btn" type="button" data-browse="moddir">Browse…</button>
+        <div class="hint">Where the launcher looks for mod files. Your own mods live here too.</div>
+      </div>
+      <div class="field">
+        <label for="gamedir">Game folder <span class="optional">(optional)</span></label>
+        <input id="gamedir" class="input" spellcheck="false" autocomplete="off" placeholder="Found automatically when you press Check mods">
+        <button class="btn" type="button" data-browse="game">Browse…</button>
+        <div class="hint">Only used to compare each mod with your game version. Steam and GOG installs are found automatically; choose it here if yours isn't.</div>
+      </div>
+      <div class="check-row">
+        <button class="btn primary" id="check-settings" type="button">Check mods with these folders</button>
+      </div>
     </div>
-  </details>
 
-  <details class="activity glass" id="history">
-    <summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>History &amp; undo</summary>
-    <div id="history-list" class="history-list" aria-live="polite"></div>
-  </details>
+    <div class="card glass">
+      <h2>Game launcher</h2>
+      <div class="launcher-row" id="launcher-row" hidden>
+        <label class="switch">
+          <input type="checkbox" id="keepgog">
+          <span class="track" aria-hidden="true"><span class="knob"></span></span>
+          <span>Keep the game launcher set to <b>GOG</b>
+            <span class="hint-inline">Puts it back after a game update resets it. The original file is backed up first.</span></span>
+        </label>
+        <span class="launcher-status" id="launcher-status"></span>
+      </div>
+      <p class="lead" id="launcher-missing">Your game wasn't found yet. Press Check mods, or choose the game folder above.</p>
+    </div>
 
-  <details class="activity glass" id="activity">
-    <summary><svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>Activity</summary>
-    <pre class="log" id="log" aria-live="off"></pre>
-  </details>
+    <div class="card glass">
+      <h2>Online checks</h2>
+      <p class="lead">Optional, and off unless you switch them on. Everything else works without the internet.</p>
+      <div class="online-opts">
+        <label class="switch">
+          <input type="checkbox" id="mod-updates">
+          <span class="track" aria-hidden="true"><span class="knob"></span></span>
+          <span>Check the Steam Workshop for mod updates
+            <span class="hint-inline">After each check, asks Steam's public Workshop service when your mods were last updated. Only their workshop numbers are sent.</span></span>
+        </label>
+        <label class="switch">
+          <input type="checkbox" id="app-updates">
+          <span class="track" aria-hidden="true"><span class="knob"></span></span>
+          <span>Tell me when a new version of this app is out
+            <span class="hint-inline">Asks GitHub once each time the app starts. Nothing about you or your mods is sent.</span></span>
+        </label>
+      </div>
+      <p class="hint-inline" id="app-version"></p>
+    </div>
+  </section>
 </main>
-
-<div class="dock glass" id="dock" role="region" aria-label="Actions">
-  <div class="what" id="what"></div>
-  <button class="btn ghost" id="open" type="button">Open mod folder</button>
-  <button class="btn danger" id="prune" type="button">Remove orphaned</button>
-  <button class="btn primary" id="fix" type="button"><span class="spin"></span><span class="label">Fix mods</span></button>
-</div>
 
 <div class="scrim" id="scrim">
   <div class="sheet glass" role="dialog" aria-modal="true" aria-labelledby="sheet-title" id="sheet">
@@ -583,18 +582,20 @@ pre.log { margin: 0 0 16px; max-height: 260px; overflow: auto; padding: 14px 16p
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
-const GROUPS = [
-  { key: "fix", label: "Need fixing", sub: "missing or outdated", statuses: ["missing", "outdated"] },
-  { key: "orphan", label: "Orphaned", sub: "mod folder is gone", statuses: ["orphan"] },
-  { key: "error", label: "Problems", sub: "could not be checked", statuses: ["error"] },
-  { key: "other", label: "Left alone", sub: "elsewhere or downloading", statuses: ["kept", "broken"] },
-  { key: "ok", label: "Up to date", sub: "nothing to do", statuses: ["ok"] },
-  // Only shown when you have any: mods not from the Workshop. The checker only reads them.
-  { key: "local", label: "Your mods", sub: "not from the Workshop", statuses: ["local", "local-missing", "local-error"] },
-];
+// Statuses you may want to act on (the "Needs attention" filter).
+const ATTENTION = ["missing", "outdated", "orphan", "error", "local-missing", "local-error"];
 const STATUS_TEXT = { missing: "Missing", outdated: "Outdated", orphan: "Orphaned", error: "Problem", kept: "Left alone", broken: "Downloading?", ok: "Up to date",
   local: "Your mod", "local-missing": "Can't load", "local-error": "Problem" };
 const ORDER = ["error", "local-error", "local-missing", "missing", "outdated", "orphan", "broken", "kept", "ok", "local"];
+// The filter buttons above the list. "always" ones show even at 0; the others only when they have mods.
+const FILTERS = [
+  { key: "all", label: "All", s: "all", always: true, test: () => true },
+  { key: "attention", label: "Needs attention", s: "fix", always: true, test: (m) => ATTENTION.includes(m.status) },
+  { key: "local", label: "Your mods", s: "local", test: (m) => !!m.local },
+  { key: "update", label: "Updates", s: "update", test: (m) => hasUpdate(m), loading: () => state.updatesLoading },
+  { key: "conflict", label: "Conflicts", s: "conflict", test: (m) => hasConflict(m), loading: () => state.detailsLoading },
+  { key: "version", label: "Other game version", s: "fix", test: (m) => isVersionMismatch(m) },
+];
 const ICONS = {
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
   warn: '<path d="M12 4 2.8 19.5h18.4L12 4Z"/><path d="M12 10v4.2M12 17h.01"/>',
@@ -608,7 +609,7 @@ const ICONS = {
 
 // gen changes whenever the folders change, so late answers for old folders are ignored.
 const state = { check: null, details: null, detailsLoading: false, updates: null, updatesLoading: false,
-  online: { modUpdates: false, appUpdates: false, version: "" }, sort: "status", filter: "all", query: "", busy: false, browsing: false, gen: 0, open: new Set(), closed: false };
+  online: { modUpdates: false, appUpdates: false, version: "" }, tab: "mods", noWorkshop: false, checking: false, sort: "status", filter: "all", query: "", busy: false, browsing: false, gen: 0, open: new Set(), closed: false };
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -638,7 +639,7 @@ async function api(path, body = {}) {
   try {
     res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-HOI4-Checker": "1" }, body: JSON.stringify(body) });
   } catch (e) {
-    throw new ApiError("offline", "The checker is not running any more. Close this window and start it again.");
+    throw new ApiError("offline", "The app is not running any more. Close this window and start it again.");
   }
   let data = {};
   try { data = await res.json(); } catch (e) { /* ignore */ }
@@ -664,13 +665,6 @@ function setLoading(button, on, label) {
   button.classList.toggle("loading", on);
   if (label) button.querySelector(".label").textContent = label;
 }
-function setSteps(current) {
-  for (const li of $("steps").children) {
-    const n = Number(li.dataset.step);
-    li.classList.toggle("current", n === current);
-    li.classList.toggle("done", n < current);
-  }
-}
 function workshopDirs() { return $("workshop").value.split("|").map((s) => s.trim()).filter(Boolean); }
 function modDir() { return $("moddir").value.trim(); }
 function gameDir() { return $("gamedir").value.trim(); }
@@ -686,11 +680,12 @@ function sheet({ title, body, icon = "info", tone = "all", buttons }) {
       $("scrim").classList.remove("show");
       document.removeEventListener("keydown", onKey);
       document.querySelector("main").inert = false;
-      $("dock").inert = !$("dock").classList.contains("show");
       resolve(value);
       // Return focus where it was, or to Check mods if that button is now disabled/hidden.
       setTimeout(() => {
-        const target = lastFocus && lastFocus.isConnected && !lastFocus.disabled && lastFocus.offsetParent !== null ? lastFocus : $("check");
+        const usable = (e) => e && e.isConnected && !e.disabled && e.offsetParent !== null;
+        // Back where it was; else the selected tab (always visible, unlike buttons in other tabs).
+        const target = usable(lastFocus) ? lastFocus : document.querySelector('.tab[aria-selected="true"]');
         target.focus();
       }, 0);
     };
@@ -708,7 +703,6 @@ function sheet({ title, body, icon = "info", tone = "all", buttons }) {
       el("button", { class: `btn ${b.kind || ""}`, type: "button", text: b.text, onclick: () => close(b.value) })));
     $("scrim").classList.add("show");
     document.querySelector("main").inert = true;
-    $("dock").inert = true;
     document.addEventListener("keydown", onKey);
     const primary = $("sheet-buttons").querySelector(".primary") || $("sheet-buttons").lastChild;
     primary.focus();
@@ -735,13 +729,6 @@ function versionText(m) {
 function samePatchLine(supported, game) {
   const a = (supported.match(/\d+/g) || []), b = (game.match(/\d+/g) || []);
   return a.length >= 3 && b.length >= 2 && a[0] === b[0] && a[1] === b[1];
-}
-function versionBadge(m) {
-  if (!m.supportedVersion) return null;
-  const known = m.compat === "match" || m.compat === "older" || m.compat === "newer";
-  const label = m.compat === "match" ? "matches your game" : m.compat === "older" ? "made for an older game version" : m.compat === "newer" ? "made for a newer game version" : "game version";
-  return el("span", { class: `ver ${known ? m.compat : ""}`, title: versionText(m), "aria-label": `${label}: ${m.supportedVersion}` },
-    known ? svg(m.compat === "match" ? "tick" : "warn") : null, m.supportedVersion);
 }
 function isVersionMismatch(m) { return m.compat === "older" || m.compat === "newer"; }
 
@@ -832,14 +819,6 @@ async function loadUpdates() {
   state.updatesLoading = false;
   renderList();
 }
-function updateBadge(m) {
-  const u = updateOf(m);
-  if (!u) return null;
-  if (u.state === "update") return el("span", { class: "upd", title: "A newer version is on the Steam Workshop. Open for details." }, svg("download"), "update");
-  if (u.state === "maybe") return el("span", { class: "upd", title: "May have a newer version on the Steam Workshop (judged from file dates). Open for details." }, svg("download"), "update?");
-  if (u.state === "gone") return el("span", { class: "upd gone", title: "Not on the Steam Workshop any more (removed or private)" }, "not on Workshop");
-  return null;
-}
 function updateLines(m) {
   const u = updateOf(m);
   const lines = [];
@@ -862,11 +841,6 @@ function updateLines(m) {
 }
 // Your own mod: which Workshop mod it's based on, and whether that one changed since you last changed yours.
 function baseOf(m) { const d = detailsOf(m); return m.local && d && d.basedOn ? d.basedOn : null; }
-function baseBadge(m) {
-  const b = baseOf(m);
-  return b && b.newer ? el("span", { class: "upd base", title: `${b.name} was updated after you last changed this mod. Open for details.` },
-    svg("download"), "base updated") : null;
-}
 function baseLines(m) {
   const b = baseOf(m);
   if (!b) return null;
@@ -889,11 +863,11 @@ function showOnline(online) {
   $("app-updates").checked = online.appUpdates;
   $("app-version").textContent = online.version === "source" ? "Running from the source files." : `This is version ${online.version}.`;
   const uses = [online.modUpdates ? "asks Steam when your mods were last updated (only their workshop numbers are sent)" : null,
-    online.appUpdates ? "asks GitHub whether a newer version of the checker is out" : null].filter(Boolean);
+    online.appUpdates ? "asks GitHub whether a newer version of the app is out" : null].filter(Boolean);
   $("local-label").textContent = uses.length ? "On this PC · online checks on" : "Offline · nothing leaves your PC";
   $("local-tip").textContent = uses.length
-    ? `The checker reads and changes mod files on this computer. Because you switched on online checks, it also ${uses.join(" and ")}. Nothing else is sent, and no website or other computer can control it. The green dot means it's running.`
-    : "The checker only reads and changes mod files on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.";
+    ? `The app reads and changes mod files on this computer. Because you switched on online checks, it also ${uses.join(" and ")}. Nothing else is sent, and no website or other computer can control it. The green dot means it's running.`
+    : "The app only reads and changes mod files on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.";
 }
 async function setOnline(key, on) {
   const box = $(key === "modUpdates" ? "mod-updates" : "app-updates");
@@ -922,7 +896,7 @@ async function checkAppUpdate() {
   const box = $("app-update");
   if (!res.update || !state.online.appUpdates) { box.hidden = true; return; }
   box.replaceChildren(svg("download"),
-    el("span", { class: "msg" }, el("b", { text: `Version ${res.update.version} of the checker is out.` }), ` You have ${res.current}.`),
+    el("span", { class: "msg" }, el("b", { text: `Version ${res.update.version} of HOI4 Mod Manager is out.` }), ` You have ${res.current}.`),
     el("button", { class: "btn", type: "button", text: "Open download page", onclick: () => openUrl({ kind: "release" }) }),
     el("button", { class: "btn ghost", type: "button", text: "Not now", onclick: () => { box.hidden = true; } }));
   box.querySelector("svg").style.cssText = "width:18px;height:18px;flex:none;color:var(--accent-a)";
@@ -950,84 +924,70 @@ function shortPath(p) {
   return parts.length > 3 ? "…" + sep + parts.slice(-3).join(sep) : p;
 }
 
-function renderVersionBar() {
-  const chip = $("game-chip"), filter = $("version-filter");
+function renderListHead() {
   const check = state.check;
-  chip.hidden = !check;
-  if (!check) { filter.hidden = true; $("conflict-filter").hidden = true; $("update-filter").hidden = true; $("sort-wrap").hidden = true; $("details-note").hidden = true; return; }
+  if (!check) return;
+  const chip = $("game-chip");
   if (check.game) {
     chip.replaceChildren("HOI4 ", el("b", { text: check.game.version }));
     chip.title = `Your game version, read from ${check.game.folder}`;
     $("gamedir").placeholder = `Found automatically: ${shortPath(check.game.folder)}`;
   } else {
     chip.replaceChildren("Game version not found");
-    chip.title = "Couldn't find your Hearts of Iron IV game folder, so mod versions can't be compared. Choose it under Your folders.";
+    chip.title = "Couldn't find your Hearts of Iron IV game folder, so mod versions can't be compared. Choose it in Settings.";
     $("gamedir").placeholder = "Not found automatically. Choose your game folder to compare versions";
   }
-  const n = check.mods.filter(isVersionMismatch).length;
-  if (!n && state.filter === "version") state.filter = "all";  // nothing left to show under it
-  filter.hidden = !n;
-  filter.setAttribute("aria-pressed", String(state.filter === "version"));
-  filter.replaceChildren(svg("warn"), `${n} made for another game version`);
-  const cf = $("conflict-filter");
-  const nc = check.mods.filter(hasConflict).length;
-  const waiting = state.filter === "conflict" && state.detailsLoading;
-  if (!nc && !waiting && state.filter === "conflict") state.filter = "all";  // none left, or they couldn't be worked out
-  cf.hidden = !nc && !waiting;
-  cf.setAttribute("aria-pressed", String(state.filter === "conflict"));
-  cf.replaceChildren(svg("conflict"), waiting ? "Looking for conflicts…" : `${nc} may conflict`);
-  const uf = $("update-filter");
-  const nu = check.mods.filter(hasUpdate).length;
-  const waitingU = state.filter === "update" && state.updatesLoading;
-  if (!nu && !waitingU && state.filter === "update") state.filter = "all";
-  uf.hidden = !nu && !waitingU;
-  uf.setAttribute("aria-pressed", String(state.filter === "update"));
-  const sure = check.mods.every((m) => !hasUpdate(m) || updateOf(m).state === "update");
-  uf.replaceChildren(svg("download"), waitingU ? "Asking Steam…"
-    : `${nu} ${sure ? (nu === 1 ? "has an update" : "have updates") : (nu === 1 ? "may have an update" : "may have updates")}`);
   const note = $("details-note");
   const skipped = state.details && state.details.conflictsSkipped;
   note.hidden = !skipped;
   note.textContent = skipped ? "Your mods have too many files to look for conflicts quickly, so conflicts aren't shown." : "";
-  $("sort-wrap").hidden = false;
+  renderFilters();
+}
+function renderFilters() {
+  const mods = state.check ? state.check.mods : [];
+  const chips = [];
+  for (const f of FILTERS) {
+    const n = mods.filter(f.test).length;
+    const waiting = state.filter === f.key && f.loading && f.loading();
+    if (!f.always && !n && !waiting) {
+      if (state.filter === f.key) state.filter = "all";  // none left (or they couldn't be worked out)
+      continue;
+    }
+    chips.push(el("button", { class: "chip", type: "button", "data-s": f.s, "data-filter": f.key, "aria-pressed": String(state.filter === f.key),
+      onclick: () => { state.filter = state.filter === f.key && f.key !== "all" ? "all" : f.key; renderList(); } },
+      f.key === "all" ? null : el("span", { class: "dot" }), f.label, el("span", { class: "n", text: waiting ? "…" : String(n) })));
+  }
+  $("filters").replaceChildren(...chips);
 }
 
-function groupOf(status) { return (GROUPS.find((g) => g.statuses.includes(status)) || GROUPS[3]).key; }
-
-function renderTiles() {
-  const tiles = $("tiles");
-  const mods = state.check ? state.check.mods : [];
-  tiles.hidden = !state.check;
-  const count = (g) => mods.filter((m) => g.statuses.includes(m.status)).length;
-  const shown = GROUPS.filter((g) => g.key !== "local" || count(g) > 0);
-  tiles.classList.toggle("six", shown.length === 6);
-  tiles.replaceChildren(...shown.map((g) => {
-    const n = count(g);
-    return el("button", { class: `tile glass${n ? "" : " zero"}`, type: "button", "data-s": g.key, "aria-pressed": String(state.filter === g.key),
-      onclick: () => { state.filter = state.filter === g.key ? "all" : g.key; renderTiles(); renderList(); } },
-      el("span", { class: "num", text: String(n) }),
-      el("span", { class: "lbl" }, el("span", { class: "dot" }), g.label),
-      el("span", { class: "sub", text: g.sub }));
-  }));
+/* Small icons on a row for things worth a look; the full story is in the details. */
+function flags(m) {
+  const out = [];
+  // Short label for screen readers (the full story is in the details); the longer text shows on hover.
+  const add = (kind, icon, label, text) => out.push(el("span", { class: "flag", "data-s": kind, "data-flag": kind, role: "img", title: text, "aria-label": label }, svg(icon)));
+  if (isVersionMismatch(m)) add("version", "warn", "Other game version", versionText(m));
+  if (hasConflict(m)) add("conflict", "conflict", "May conflict", "May conflict with other mods. Open for details.");
+  const u = updateOf(m);
+  if (u && u.state === "update") add("update", "download", "Update on Workshop", "A newer version is on the Steam Workshop. Open for details.");
+  if (u && u.state === "maybe") add("update", "download", "Maybe an update", "May have a newer version on the Steam Workshop (judged from file dates). Open for details.");
+  if (u && u.state === "gone") add("gone", "info", "Not on Workshop", "Not on the Steam Workshop any more (removed or made private).");
+  const b = baseOf(m);
+  if (b && b.newer) add("base", "download", "Base mod updated", `${b.name} was updated after you last changed this mod. Open for details.`);
+  if (m.problems.length) add("descriptor", "warn", "Descriptor problem", "This mod's descriptor.mod is malformed. Open for details.");
+  return out;
 }
 
 function renderList() {
-  renderVersionBar();
   const list = $("mods");
   const empty = $("empty");
-  $("search-wrap").hidden = !state.check;
-  if (!state.check) {
-    list.replaceChildren();
-    empty.hidden = false;
-    $("count").textContent = "";
-    return;
-  }
+  $("list-card").hidden = !state.check;
+  if (!state.check) { list.replaceChildren(); return; }
+  renderListHead();
   const q = state.query.toLowerCase();
+  const filter = FILTERS.find((f) => f.key === state.filter) || FILTERS[0];
   const mods = state.check.mods
-    .filter((m) => state.filter === "all" || (state.filter === "version" ? isVersionMismatch(m)
-      : state.filter === "conflict" ? hasConflict(m) : state.filter === "update" ? hasUpdate(m)
-      : groupOf(m.status) === state.filter))
-    .filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.includes(q));
+    .filter(filter.test)
+    .filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q));
   sortMods(mods);
   const total = state.check.mods.length;
   $("count").textContent = mods.length === total ? `${total} mods` : `${mods.length} of ${total} mods`;
@@ -1037,7 +997,9 @@ function renderList() {
       empty.replaceChildren(el("h3", { text: "Looking for conflicts…" }), el("p", { text: "This can take a moment with many mods." }));
     } else if (total && state.filter === "update" && state.updatesLoading) {
       empty.replaceChildren(el("h3", { text: "Asking the Steam Workshop…" }), el("p", { text: "This usually takes a few seconds." }));
-    } else empty.replaceChildren(el("h3", { text: total ? "No mods match" : "No workshop mods found" }),
+    } else if (total && state.filter === "attention" && !q) {
+      empty.replaceChildren(el("h3", { text: "Nothing needs attention" }), el("p", { text: "Every mod is fine. Pick All to see them." }));
+    } else empty.replaceChildren(el("h3", { text: total ? "No mods match" : "No mods found" }),
       el("p", { text: total ? "Try another search or filter." : "Subscribe to mods on the Steam Workshop, let Steam download them, then check again." }));
   }
   list.replaceChildren(...mods.map((m, index) => {
@@ -1061,62 +1023,91 @@ function renderList() {
     const item = el("li", { class: `mod${isOpen ? " open" : ""}`, "data-s": m.status },
       el("button", { type: "button", "aria-expanded": String(isOpen), "aria-controls": moreId,
         onclick: () => { state.open.has(key) ? state.open.delete(key) : state.open.add(key); renderList(); } },
-        el("span", { class: "dot" }),
         thumbFor(m),
         el("span", { class: "text" }, el("span", { class: "name", text: m.name }),
           el("span", { class: "meta" }, el("code", { text: m.local ? m.file : m.id }),
             d ? `  ·  ${fmtSize(d.size)}` : "",
-            d && d.updated ? `  ·  ${m.local ? "changed" : "updated"} ${fmtDate(d.updated)}` : "",
-            m.problems.length ? "  ·  descriptor needs attention" : "")),
-        el("span", { class: "badges" },
-          hasConflict(m) ? el("span", { class: "conf", title: "May conflict with other mods. Open for details." }, svg("conflict"), "conflicts") : null,
-          baseBadge(m), updateBadge(m), versionBadge(m), el("span", { class: "pill", text: STATUS_TEXT[m.status] || m.status })),
+            d && d.updated ? `  ·  ${m.local ? "changed" : "updated"} ${fmtDate(d.updated)}` : "")),
+        el("span", { class: "badges" }, flags(m), el("span", { class: "pill", text: STATUS_TEXT[m.status] || m.status })),
         svg("chev", "chev")),
       more);
     return item;
   }));
 }
 
-function renderDock() {
-  const dock = $("dock");
+// The summary card: what needs doing, and the buttons to do it.
+function renderSummary() {
   const c = state.check ? state.check.counts : {};
   const fixN = (c.missing || 0) + (c.outdated || 0);
   const orphanN = c.orphan || 0;
-  dock.classList.toggle("show", !!state.check);
-  if (!$("scrim").classList.contains("show")) dock.inert = !state.check;
   for (const b of document.querySelectorAll("#history-list .btn")) b.disabled = state.busy || state.closed || !state.historyFolder;
-  const locked = state.busy || state.browsing || state.closed;
+  // Folders can be changed while a check runs (its answer is then dropped), not during a fix or undo.
+  const locked = (state.busy && !state.checking) || state.browsing || state.closed;
   for (const id of ["workshop", "moddir", "gamedir"]) $(id).readOnly = locked;
   for (const b of document.querySelectorAll("[data-browse]")) b.disabled = locked;
-  $("fix").disabled = state.busy || state.closed || !fixN;
-  $("prune").disabled = state.busy || state.closed || !orphanN;
+  $("fix").hidden = !fixN; $("prune").hidden = !orphanN; $("open").hidden = !state.check;
+  $("fix").disabled = state.busy || state.closed;
+  $("prune").disabled = state.busy || state.closed;
   $("open").disabled = state.closed;
-  $("check").disabled = state.busy || state.browsing || state.closed;
-  $("fix").querySelector(".label").textContent = fixN ? `Fix ${fixN} mod${fixN === 1 ? "" : "s"}` : "Nothing to fix";
-  $("prune").textContent = orphanN ? `Remove ${orphanN} orphaned…` : "No orphaned files";
-  const what = $("what");
-  if (!state.check) { what.textContent = ""; return; }
-  if (fixN || orphanN) {
+  $("check").disabled = $("check-settings").disabled = state.busy || state.browsing || state.closed;
+  $("fix").querySelector(".label").textContent = `Fix ${fixN} mod${fixN === 1 ? "" : "s"}`;
+  $("prune").textContent = `Remove ${orphanN} orphaned…`;
+  // The main button is the one you'd press next.
+  $("check").classList.toggle("primary", !fixN && !state.noWorkshop);
+  $("go-settings").hidden = !(state.noWorkshop && !state.check);
+  const title = $("summary-title"), sub = $("summary-sub"), box = $("summary");
+  const problems = state.check ? state.check.mods.filter((m) => ["error", "local-missing", "local-error"].includes(m.status)).length : 0;
+  if (state.busy && !state.check) {
+    box.dataset.s = "all"; title.textContent = "Checking your mods…"; sub.textContent = "This only reads files. Nothing is changed.";
+  } else if (!state.check) {
+    delete box.dataset.s;
+    if (state.noWorkshop) {
+      title.textContent = "Choose your workshop folder";
+      sub.textContent = "It couldn't be found automatically. Open Settings and use Browse to choose it.";
+    } else {
+      title.textContent = "Ready when you are";
+      sub.replaceChildren("Press ", el("b", { text: "Check mods" }), " to see the status of every mod. Nothing changes until you choose to fix something.");
+      if (state.gen) sub.replaceChildren("Your folders changed. Press ", el("b", { text: "Check mods" }), " to look again.");
+    }
+  } else if (fixN || orphanN) {
+    box.dataset.s = "fix";
     const parts = [];
-    if (c.missing) parts.push(`${c.missing} to create`);
-    if (c.outdated) parts.push(`${c.outdated} to update`);
-    if (orphanN) parts.push(`${orphanN} orphaned`);
-    what.replaceChildren(el("b", { text: "Ready: " }), parts.join(" · "));
+    if (fixN) parts.push(`${fixN} mod${fixN === 1 ? " needs" : "s need"} fixing`);
+    if (orphanN) parts.push(`${orphanN} orphaned file${orphanN === 1 ? "" : "s"}`);
+    title.textContent = parts.join(" · ");
+    const what = [];
+    if (c.missing) what.push(`${c.missing} to create`);
+    if (c.outdated) what.push(`${c.outdated} to update`);
+    sub.textContent = (what.length ? what.join(", ") + ". " : "") + "Everything is backed up first, so you can undo it in History.";
   } else {
-    what.replaceChildren(el("b", { text: "All good. " }), "Every downloaded mod has an up-to-date file.");
+    box.dataset.s = problems ? "error" : "ok";
+    title.textContent = problems ? `Nothing to fix, but ${problems} mod${problems === 1 ? "" : "s"} need${problems === 1 ? "s" : ""} a look` : "All good";
+    sub.textContent = problems ? "Open Needs attention below to see why." : "Every downloaded mod has an up-to-date file for the launcher.";
   }
-  setSteps(fixN || orphanN ? 3 : (state.check ? 3 : 2));
 }
 
-function render() { renderTiles(); renderList(); renderDock(); }
+function render() { renderList(); renderSummary(); }
+
+/* ---------- tabs ---------- */
+function showTab(name) {
+  state.tab = name;
+  for (const t of document.querySelectorAll(".tab")) {
+    const on = t.dataset.tab === name;
+    t.setAttribute("aria-selected", String(on));
+    t.tabIndex = on ? 0 : -1;
+    $(t.getAttribute("aria-controls")).hidden = !on;
+  }
+  if (name === "history") loadHistory();
+  if (name === "settings") showPathEnds();
+}
 
 /* ---------- actions ---------- */
 async function check() {
   if (state.busy || state.browsing || state.closed) return;
   const gen = state.gen;
-  state.busy = true; renderDock();
+  state.busy = true; state.checking = true; renderSummary();
   setLoading($("check"), true, "Checking…");
-  $("mods").replaceChildren(...Array.from({ length: 6 }, () => el("li", { class: "skeleton" })));
+  if (state.check) $("mods").replaceChildren(...Array.from({ length: 6 }, () => el("li", { class: "skeleton" })));
   $("empty").hidden = true;
   try {
     const result = await api("/api/check", { workshopDirs: workshopDirs(), modDir: modDir(), gameDir: gameDir() });
@@ -1124,16 +1115,19 @@ async function check() {
     state.check = result; state.open.clear(); state.details = null; loadDetails(); loadUpdates();
     if (result.launcher !== undefined) showLauncher(result.launcher, true);
     const c = result.counts;
-    log(`Checked ${result.mods.length} mods: ` + GROUPS.map((g) => `${g.statuses.reduce((n, s) => n + (c[s] || 0), 0)} ${g.label.toLowerCase()}`).join(", "));
+    log(`Checked ${result.mods.length} mods: ` + Object.keys(c).sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b))
+      .map((k) => `${c[k]} ${(STATUS_TEXT[k] || k).toLowerCase()}`).join(", "));
     if (!result.modDirExists) toast("Your HOI4 mod folder doesn't exist yet. It can be created when you fix mods.", "fix");
   } catch (err) {
     if (gen !== state.gen) return;
     state.check = null;
     await errorSheet(err);
   } finally {
-    state.busy = false;
-    setLoading($("check"), false, state.check ? "Check again" : "Check mods");
-    render();
+    if (gen === state.gen) {  // a check started after the folders changed isn't this one's to end
+      state.busy = false; state.checking = false;
+      setLoading($("check"), false, state.check ? "Check again" : "Check mods");
+      render();
+    }
   }
 }
 
@@ -1151,7 +1145,7 @@ async function apply(prune) {
     if (!ok) return;
   }
   const body = { checkId: state.check.checkId, workshopDirs: workshopDirs(), modDir: modDir(), gameDir: gameDir(), prune };
-  state.busy = true; renderDock();
+  state.busy = true; renderSummary();
   const button = prune ? $("prune") : $("fix");
   if (!prune) setLoading(button, true, "Working…");
   try {
@@ -1198,7 +1192,7 @@ function showOutcome(result) {
     failed ? el("span", { "data-s": "error", text: `${failed} failed` }) : null,
     skipped.length ? el("span", { "data-s": "fix", text: `${skipped.length} skipped` }) : null);
   const body = [chips];
-  if (failed) body.push(el("p", { text: "Some files could not be changed. Open Activity at the bottom of the window for the details." }));
+  if (failed) body.push(el("p", { text: "Some files could not be changed. The Activity log in the History tab has the details." }));
   if (skipped.length) body.push(el("p", { text: "These changed after you pressed Check mods, so they were left untouched. Review them and fix again if needed: " + skipped.join(", ") }));
   if (backupDir) body.push(el("p", {}, "Previous versions were saved in ", el("code", { text: backupDir })));
   if (!failed && !skipped.length) body.push(el("p", { text: "Open the Paradox launcher to see your mods." }));
@@ -1209,16 +1203,16 @@ function showOutcome(result) {
 }
 
 async function browse(kind) {
-  if (state.busy || state.browsing || state.closed) return;
+  if ((state.busy && !state.checking) || state.browsing || state.closed) return;
   const input = { workshop: $("workshop"), moddir: $("moddir"), game: $("gamedir") }[kind];
-  state.browsing = true; renderDock();
+  state.browsing = true; renderSummary();
   const hint = setTimeout(() => toast("A folder window is open. If you can't see it, look behind this window or on the taskbar."), 1500);
   try {
     const current = input.value.split("|")[0].trim() || (kind === "game" && state.check && state.check.game ? state.check.game.folder : "");
     const res = await api("/api/browse", { kind, current });
     if (res.path) { input.value = res.path; invalidate(); showPathEnds(); }
   } catch (err) { await errorSheet(err); }
-  finally { clearTimeout(hint); state.browsing = false; renderDock(); }
+  finally { clearTimeout(hint); state.browsing = false; renderSummary(); }
 }
 /* ---------- history & undo ---------- */
 const DID = { create: "created", update: "updated", remove: "removed", changed: "previous version saved" };
@@ -1239,14 +1233,14 @@ function fmtTime(iso) {
 let historyLoads = 0, historyTimer = 0;
 function loadHistorySoon() {  // typing a path: one load once the typing pauses, not one per key
   clearTimeout(historyTimer);
-  if (!$("history").open || state.closed) return;
+  if (state.tab !== "history" || state.closed) return;
   state.historyFolder = null;
   for (const b of document.querySelectorAll("#history-list .btn")) b.disabled = true;
   historyTimer = setTimeout(loadHistory, 300);
 }
 async function loadHistory() {
   clearTimeout(historyTimer);
-  if (!$("history").open || state.closed) return;
+  if (state.tab !== "history" || state.closed) return;
   const box = $("history-list");
   const folder = modDir();
   const load = ++historyLoads;  // only the newest load may draw the list
@@ -1267,7 +1261,7 @@ function renderHistory(h) {
   const box = $("history-list");
   const parts = [];
   if (!h.runs.length) {
-    parts.push(el("p", { class: "history-empty", text: "Nothing yet. Every time the checker creates, updates or removes a file, it's listed here so you can undo it." }));
+    parts.push(el("p", { class: "history-empty", text: "Nothing yet. Changes the app makes will be listed here." }));
   }
   for (const run of h.runs) {
     const counts = {};
@@ -1306,24 +1300,24 @@ async function undo(run, changes) {
       el("p", { text: "The files as they are now are backed up first, so you can undo this too." })],
     buttons: [{ text: "Cancel", value: false }, { text: "Undo", kind: "primary", value: true }] });
   if (!ok) return;
-  state.busy = true; renderDock();
+  state.busy = true; renderSummary();
   try {
     const res = await api("/api/restore", { modDir: folder, runId: run.id, files: all ? null : changes.map((c) => c.file) });
     log(res.log);
-    if (res.failures) toast(`${res.failures} file(s) couldn't be restored. See Activity for details.`, "error");
+    if (res.failures) toast(`${res.failures} file(s) couldn't be restored. See the Activity log below for details.`, "error");
     else if (!res.restored.length) toast("Nothing to undo: these files are already as they were.", "all");
     else toast(`Undone: ${res.restored.length} file${res.restored.length === 1 ? "" : "s"} restored.`, "ok");
   } catch (err) {
     await errorSheet(err);
   } finally {
     state.busy = false;
-    renderDock();
+    renderSummary();
   }
   await loadHistory();
   // Focus would otherwise be lost (the button that opened the sheet was replaced).
-  const next = document.querySelector("#history-list .btn") || $("history").querySelector("summary");
+  const next = document.querySelector("#history-list .btn") || $("tab-history");
   if (next) next.focus();
-  if (state.check && folder === modDir()) { state.check = null; render(); check(); }  // show the files as they are now
+  if (state.check && folder === modDir()) { state.check = null; render(); check(); }  // show the files as they are now (in the Mods tab)
 }
 
 async function openFolder() {
@@ -1332,12 +1326,13 @@ async function openFolder() {
 }
 function invalidate() {
   state.gen++;
+  state.noWorkshop = !workshopDirs().length;
   loadHistorySoon();
-  if (!state.check && !state.busy) return;
+  if (!state.check && !state.busy) { renderSummary(); return; }
+  if (state.checking) { state.busy = false; state.checking = false; }  // that check's answer will be dropped
   state.check = null; state.filter = "all";
   toast("Folders changed. Press Check mods again.", "fix");
   setLoading($("check"), false, "Check mods");
-  setSteps(2);
   render();
 }
 
@@ -1345,6 +1340,7 @@ function invalidate() {
 function showLauncher(launcher, announce) {
   const row = $("launcher-row"), status = $("launcher-status");
   row.hidden = !launcher;
+  $("launcher-missing").hidden = !!launcher;
   if (!launcher) return;
   if (!gameDir()) $("gamedir").placeholder = `Found automatically: ${shortPath(launcher.folder)}`;
   $("keepgog").checked = launcher.keepGog;
@@ -1388,33 +1384,32 @@ function showPathEnds() {
 async function start() {
   for (const b of document.querySelectorAll("[data-browse]")) b.addEventListener("click", () => browse(b.dataset.browse));
   $("check").addEventListener("click", check);
-  $("conflict-filter").addEventListener("click", () => {
-    state.filter = state.filter === "conflict" ? "all" : "conflict";
-    renderTiles(); renderList();
-  });
+  $("check-settings").addEventListener("click", () => { showTab("mods"); check(); });
+  $("go-settings").addEventListener("click", () => { showTab("settings"); $("workshop").focus(); });
   $("sort").addEventListener("change", (e) => { state.sort = e.target.value; renderList(); });
-  $("version-filter").addEventListener("click", () => {
-    state.filter = state.filter === "version" ? "all" : "version";
-    renderTiles(); renderList();
-  });
+  const tabs = [...document.querySelectorAll(".tab")];
+  for (const t of tabs) {
+    t.addEventListener("click", () => showTab(t.dataset.tab));
+    t.addEventListener("keydown", (e) => {  // arrow keys, Home and End move between tabs
+      const i = tabs.indexOf(t);
+      const to = { ArrowRight: (i + 1) % tabs.length, ArrowLeft: (i - 1 + tabs.length) % tabs.length, Home: 0, End: tabs.length - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      showTab(tabs[to].dataset.tab); tabs[to].focus();
+    });
+  }
   $("fix").addEventListener("click", () => apply(false));
   $("prune").addEventListener("click", () => apply(true));
   $("open").addEventListener("click", openFolder);
   for (const id of ["workshop", "moddir", "gamedir"]) {
     $(id).addEventListener("input", invalidate);
-    $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") check(); });
+    $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") { showTab("mods"); check(); } });
     $(id).addEventListener("blur", showPathEnds);
   }
-  $("history").addEventListener("toggle", loadHistory);
   $("keepgog").addEventListener("change", (e) => setKeepGog(e.target.checked));
   $("mod-updates").addEventListener("change", (e) => setOnline("modUpdates", e.target.checked));
   $("app-updates").addEventListener("change", (e) => setOnline("appUpdates", e.target.checked));
-  $("update-filter").addEventListener("click", () => {
-    state.filter = state.filter === "update" ? "all" : "update";
-    renderTiles(); renderList();
-  });
   $("search").addEventListener("input", (e) => { state.query = e.target.value; renderList(); });
-  setSteps(1);
   render();
   try {
     const s = await api("/api/state");
@@ -1436,8 +1431,12 @@ async function start() {
       box.querySelector("svg").style.cssText = "width:18px;height:18px;flex:none;margin-top:2px;color:var(--fix)";
       box.hidden = false;
     }
-    if (s.workshopDirs.length) { setSteps(2); log(`Found workshop folder: ${s.workshopDirs.join(" | ")}`); $("check").focus(); }
-    else { log("Could not find the workshop folder automatically."); toast("Couldn't find your workshop folder automatically. Use Browse to choose it.", "fix"); }
+    if (s.workshopDirs.length) { log(`Found workshop folder: ${s.workshopDirs.join(" | ")}`); $("check").focus(); }
+    else { state.noWorkshop = true; log("Could not find the workshop folder automatically."); render(); }
+    stayConnected();
+    // Checking only reads files, so it starts by itself when the folders are known. Fixing still waits for you.
+    if (s.workshopDirs.length && s.modDir) check();
+    return;
   } catch (err) { await errorSheet(err); }
   stayConnected();
 }
@@ -1461,9 +1460,9 @@ async function stayConnected() {
 function showClosed() {
   if (state.closed) return;
   state.closed = true;
-  renderDock();
-  sheet({ title: "The checker has stopped", icon: "info", tone: "other",
-    body: el("p", { text: "This window is no longer connected. Close it and start the Workshop Checker again." }),
+  renderSummary();
+  sheet({ title: "The app has stopped", icon: "info", tone: "other",
+    body: el("p", { text: "This window is no longer connected. Close it and start the HOI4 Mod Manager again." }),
     buttons: [{ text: "Close window", kind: "primary", value: true }] }).then(() => window.close());
 }
 start();

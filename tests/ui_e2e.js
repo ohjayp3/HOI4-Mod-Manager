@@ -2,7 +2,7 @@
 // Optional, for developers: needs Node.js and Playwright (npm i playwright).
 //   node tests/ui_e2e.js            (uses "python3"; set PYTHON=... to change)
 // Environment:
-//   APP=path\to\HOI4WorkshopChecker.exe   test a built app instead of the script
+//   APP=path\to\HOI4ModManager.exe   test a built app instead of the script
 //   PW_CHANNEL=msedge                      use the installed Microsoft Edge instead of Playwright's Chromium
 "use strict";
 const { chromium } = require("playwright");
@@ -68,7 +68,7 @@ function startFakeApis() {
       asked.push({ url: req.url, body });
       res.setHeader("Content-Type", "application/json");
       if (req.url.startsWith("/github")) {
-        res.end(JSON.stringify({ tag_name: "v99.0", html_url: "https://github.com/ohjayp3/Hearts-of-Iron-Steam-Workshop-Checker/releases/tag/v99.0" }));
+        res.end(JSON.stringify({ tag_name: "v99.0", html_url: "https://github.com/ohjayp3/HOI4-Mod-Manager/releases/tag/v99.0" }));
         return;
       }
       const ids = [...new URLSearchParams(body).entries()].filter(([k]) => k.startsWith("publishedfileids")).map(([, v]) => v);
@@ -110,32 +110,52 @@ function startServer(ws, md, base, env = {}) {
   // Expected 4xx answers (tested on purpose) are logged by Chromium as "Failed to load resource".
   page.on("console", (m) => { if (m.type() === "error" && !m.text().startsWith("Failed to load resource")) errors.push(m.text()); });
   try {
+    // Small helpers for the tabbed window.
+    const tab = (name) => page.click(`#tab-${name}`);
+    const fillFolder = async (id, value) => { await tab("settings"); await page.fill(id, value); };
+    const checkMods = async () => { await tab("mods"); await page.click("#check"); };
+    const chip = (key) => `.chip[data-filter="${key}"]`;
+    const chipCount = async (key) => (await page.locator(chip(key)).count()) ? Number(await page.innerText(`${chip(key)} .n`)) : 0;
+    const rowOf = (name) => `.mod:has(.name:text-is(${JSON.stringify(name)}))`;
+    const flag = (name, kind) => `${rowOf(name)} .flag[data-flag="${kind}"]`;
+
     await page.goto(url);
     ok(new URL(page.url()).search === "", "one-time start-up code is removed from the address");
     await page.waitForFunction(() => document.getElementById("moddir").value !== "");
     ok(await page.inputValue("#workshop") === ws, "workshop folder filled in");
-    ok(await page.isVisible(".empty .orb"), "empty state before checking");
+    // Checking only reads, so it starts by itself; fixing waits for the user.
+    const autoChecked = await page.waitForSelector(".mod", { timeout: 15000 }).then(() => true, () => false);
+    ok(autoChecked && (await page.innerText("#summary-title")).includes("need fixing"), "mods are checked as soon as the window opens");
+    ok(!fs.existsSync(path.join(md, "ugc_100.mod")) && fs.existsSync(path.join(md, "ugc_900.mod")), "the automatic check changes nothing");
+    ok(await page.isVisible("#fix") && (await page.innerText("#check")).includes("Check again"), "fixing still waits for you");
+    ok(await page.isVisible("#panel-mods") && await page.isHidden("#panel-settings") && await page.isHidden("#panel-history"), "Mods tab shown first");
     ok(!(await page.isVisible("#local-tip")), "offline explanation hidden until asked for");
     await page.hover(".local-chip");
     await page.waitForTimeout(250);
     ok(await page.isVisible("#local-tip") && (await page.innerText("#local-tip")).includes("internet"), "hovering the offline label explains it");
     await page.mouse.move(5, 500);
-    ok(await page.evaluate(() => document.getElementById("dock").inert), "hidden action bar can't be reached with Tab");
+    // Tabs work with the keyboard too.
+    await page.focus("#tab-mods");
+    await page.keyboard.press("ArrowRight");
+    ok(await page.isVisible("#panel-history") && await page.evaluate(() => document.activeElement.id) === "tab-history", "arrow keys move between tabs");
+    await page.keyboard.press("ArrowRight");
+    ok(await page.isVisible("#panel-settings"), "Settings tab shows the settings");
 
     // "Keep the game launcher set to GOG": off by default, then on, then survives a game update.
     const settingsFile = path.join(game, "launcher-settings.json");
     const platform = () => JSON.parse(fs.readFileSync(settingsFile, "utf8")).distPlatform;
     ok(await page.isVisible("#launcher-row") && !(await page.isChecked("#keepgog")), "GOG option shown, off by default");
     ok(platform() === "steam", "launcher file untouched while the option is off");
-    await page.click(".switch");
+    await page.click("label:has(#keepgog)");
     await page.waitForFunction(() => document.getElementById("launcher-status").textContent.includes("Set back"));
     ok(platform() === "gog", "turning the option on sets the launcher to gog");
     fs.writeFileSync(settingsFile, JSON.stringify({ gameId: "hoi4", rawVersion: "v1.14.8", distPlatform: "steam" }));  // a game update
-    await page.click("#check");
+    await page.click("#check-settings");
     await page.waitForSelector(".mod");
+    ok(await page.isVisible("#panel-mods"), "Check mods with these folders goes to the Mods tab");
     ok(platform() === "gog", "after a game update, Check mods puts gog back");
     ok((await page.innerText("#toasts")).includes("reset the launcher"), "and says so");
-    await page.click("#check");  // back to a fresh check for the steps below
+    await checkMods();  // back to a fresh check for the steps below
     await page.waitForSelector(".mod");
 
     // A check answer that arrives after the folders changed must be ignored.
@@ -143,58 +163,86 @@ function startServer(ws, md, base, env = {}) {
     await page.click("#check");
     await page.evaluate(() => { const i = document.getElementById("moddir"); i.readOnly = false; i.value += "x"; i.dispatchEvent(new Event("input")); });
     await page.waitForTimeout(1300);
-    ok(await page.locator(".mod").count() === 0 && !(await page.isVisible("#dock.show")), "late check answer for old folders is ignored");
+    ok(await page.locator(".mod").count() === 0 && await page.isHidden("#list-card"), "late check answer for old folders is ignored");
     await page.unroute("**/api/check");
-    await page.fill("#moddir", md);
+    await fillFolder("#moddir", md);
 
+    // Without a workshop folder the summary points to Settings; typing one in updates it.
+    await fillFolder("#workshop", "");
+    await tab("mods");
+    ok((await page.innerText("#summary-title")) === "Choose your workshop folder" && await page.isVisible("#go-settings"), "no workshop folder: summary points to Settings");
+    await page.click("#go-settings");
+    ok(await page.isVisible("#panel-settings") && await page.evaluate(() => document.activeElement.id) === "workshop", "Open Settings goes to the workshop folder box");
+    await page.fill("#workshop", ws);
+    await tab("mods");
+    ok((await page.innerText("#summary-sub")).includes("folders changed") && await page.isHidden("#go-settings"), "summary updates once a folder is typed in");
+
+    // Folders can be changed while a check runs; that check's answer is then dropped.
+    await page.route("**/api/check", async (route) => { await new Promise((r) => setTimeout(r, 1000)); await route.continue(); });
+    await page.click("#check");
+    await tab("settings");
+    ok(!(await page.getAttribute("#moddir", "readonly") !== null), "folder boxes can be edited during a check");
+    await page.fill("#moddir", md + " ");
+    await page.fill("#moddir", md);
+    await page.waitForTimeout(1300);
+    await tab("mods");
+    ok(await page.isHidden("#list-card") && !(await page.isDisabled("#check")), "the old check's answer is dropped and Check mods can be pressed");
+    await page.unroute("**/api/check");
+
+    await tab("settings");
     await page.focus("#moddir");
     await page.keyboard.press("Enter");
     await page.waitForSelector(".mod");
+    ok(await page.isVisible("#panel-mods"), "Enter in a folder box checks and shows the Mods tab");
     ok(await page.locator(".mod").count() === 4, "four rows after check");
-    ok(await page.locator('.tile[data-s="fix"] .num').innerText() === "2", "need-fixing tile shows 2");
+    ok((await page.innerText("#summary-title")).includes("2 mods need fixing") && (await page.innerText("#summary-title")).includes("1 orphaned file"), "summary says what needs doing");
     ok(await page.locator(".mod .name", { hasText: "Beta <b>Mod</b>" }).count() === 1, "mod names are shown as text, not HTML");
-    ok(await page.isVisible("#dock.show"), "action dock visible");
+    ok(await page.isVisible("#fix") && await page.isVisible("#prune"), "fix and remove buttons shown");
     ok((await page.innerText("#game-chip")).includes("1.14.8"), "game version is shown");
-    await page.waitForSelector('.mod:has(.name:text-is("Alpha Mod")) img.thumb');
+    await page.waitForSelector(`${rowOf("Alpha Mod")} img.thumb`);
     const pictureLoaded = await page.waitForFunction(() => {
       const row = [...document.querySelectorAll(".mod")].find((r) => r.querySelector(".name").textContent === "Alpha Mod");
       const img = row && row.querySelector("img.thumb");
       return !!img && img.complete && img.naturalWidth > 0;
     }, null, { timeout: 5000 }).then(() => true, () => false);
     ok(pictureLoaded, "mod picture is shown");
-    ok(await page.locator('.mod:has(.name:text-is("Gamma Mod")) .thumb.ph').count() === 1, "mod without a picture gets a placeholder");
-    ok((await page.innerText('.mod:has(.name:text-is("Beta <b>Mod</b>")) .meta')).includes("KB"), "size is shown");
+    ok(await page.locator(`${rowOf("Gamma Mod")} .thumb.ph`).count() === 1, "mod without a picture gets a placeholder");
+    ok((await page.innerText(`${rowOf("Beta <b>Mod</b>")} .meta`)).includes("KB"), "size is shown");
     await page.selectOption("#sort", "size");
     ok((await page.locator(".mod .name").first().innerText()).startsWith("Beta"), "sort by size puts the biggest first");
     await page.selectOption("#sort", "name");
     ok((await page.locator(".mod .name").first().innerText()) === "Alpha Mod", "sort by name");
     await page.selectOption("#sort", "status");
-    ok((await page.innerText("#conflict-filter")).includes("2 may conflict"), "conflicts counted");
-    await page.click("#conflict-filter");
+    await page.waitForSelector(chip("conflict"));
+    ok(await chipCount("conflict") === 2, "conflicts counted");
+    await page.click(chip("conflict"));
     ok(await page.locator(".mod").count() === 2, "conflict filter shows only those mods");
-    await page.click('.mod:has(.name:text-is("Gamma Mod")) > button');
-    ok((await page.innerText('.mod:has(.name:text-is("Gamma Mod")) .more')).includes("common/ideas/shared.txt"), "conflict details name the shared file");
-    await page.click('.mod:has(.name:text-is("Gamma Mod")) > button');
-    await page.click("#conflict-filter");
+    ok(await page.locator(".flag[data-flag='conflict']").count() === 2, "conflicting mods carry a small conflict icon");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    ok((await page.innerText(`${rowOf("Gamma Mod")} .more`)).includes("common/ideas/shared.txt"), "conflict details name the shared file");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    await page.click(chip("conflict"));
     ok((await page.getAttribute("#gamedir", "placeholder")).startsWith("Found automatically"), "game folder box says where the game was found");
-    ok(await page.locator('.mod:has(.name:text-is("Alpha Mod")) .ver.match').count() === 1, "matching mod shows a tick (1.14.* on 1.14.8)");
-    ok(await page.locator('.mod:has(.name:text-is("Beta <b>Mod</b>")) .ver.older').count() === 1, "older mod shows a warning (1.13.* on 1.14.8)");
-    ok(await page.locator('.mod:has(.name:text-is("Gamma Mod")) .ver').count() === 0, "mod without a version shows no badge");
-    ok((await page.innerText("#version-filter")).includes("1 made for another game version"), "mismatch count shown");
-    await page.click("#version-filter");
+    ok(await page.locator(flag("Alpha Mod", "version")).count() === 0, "a mod that matches the game version gets no version icon");
+    ok(await page.locator(flag("Beta <b>Mod</b>", "version")).count() === 1, "older mod gets a version warning icon (1.13.* on 1.14.8)");
+    ok((await page.getAttribute(flag("Beta <b>Mod</b>", "version"), "title")).includes("older game version"), "the icon explains itself");
+    await page.click(`${rowOf("Alpha Mod")} > button`);
+    ok((await page.innerText(`${rowOf("Alpha Mod")} .more`)).includes("matches your game"), "details say the version matches");
+    await page.click(`${rowOf("Alpha Mod")} > button`);
+    ok(await chipCount("version") === 1, "mismatch count shown");
+    await page.click(chip("version"));
     ok(await page.locator(".mod").count() === 1, "version filter shows only mismatched mods");
-    await page.click("#version-filter");
+    await page.click(chip("version"));
     ok(await page.locator(".mod").count() === 4, "clicking the filter again shows all mods");
     ok((await page.innerText("#fix")).includes("Fix 2 mods"), "fix button counts mods");
 
-    await page.click('.tile[data-s="orphan"]');
-    ok(await page.locator(".mod").count() === 1, "orphan tile filters the list");
-    await page.click('.tile[data-s="orphan"]');
+    await page.click(chip("attention"));
+    ok(await page.locator(".mod").count() === 3, "Needs attention shows the missing and orphaned mods");
+    await page.click(chip("all"));
     await page.fill("#search", "gamma");
     ok(await page.locator(".mod").count() === 1, "search filters the list");
     await page.fill("#search", "");
 
-    ok(!(await page.evaluate(() => document.getElementById("dock").inert)), "action bar reachable once shown");
     await page.click('.mod[data-s="missing"] > button');
     ok(await page.isVisible('.mod.open .more'), "row expands to show details");
 
@@ -211,12 +259,12 @@ function startServer(ws, md, base, env = {}) {
     ok((await page.innerText("#sheet-title")) === "All done", "fix shows the result sheet");
     ok(fs.existsSync(path.join(md, "ugc_100.mod")) && fs.existsSync(path.join(md, "ugc_200.mod")), "files were created");
     await page.click("#sheet-buttons .primary");
-    ok(await page.locator('.tile[data-s="ok"] .num').innerText() === "3", "list refreshed after fixing");
+    ok(await page.locator('.mod[data-s="ok"]').count() === 3, "list refreshed after fixing");
     await page.waitForTimeout(50);
     ok(await page.evaluate(() => document.activeElement && !document.activeElement.disabled && document.activeElement !== document.body), "focus lands on a usable control after the sheet closes");
 
     // History & undo: the fix just made is listed and can be undone file by file or as a whole.
-    await page.click("#history summary");
+    await tab("history");
     await page.waitForSelector(".run");
     ok((await page.innerText(".run .what")).includes("2 created"), "history lists the run that created 2 files");
     await page.click('.run li:has-text("Alpha Mod") .btn');
@@ -225,20 +273,22 @@ function startServer(ws, md, base, env = {}) {
     await page.click("#sheet-buttons .primary");
     await page.waitForFunction(() => document.querySelectorAll(".run").length === 2);
     ok(!fs.existsSync(path.join(md, "ugc_100.mod")) && fs.existsSync(path.join(md, "ugc_200.mod")), "undoing one file removed only that file");
-    await page.waitForSelector(".mod");
-    ok(await page.locator('.mod:has(.name:text-is("Alpha Mod"))[data-s="missing"]').count() === 1, "list re-checked after undo");
+    await page.waitForFunction(() => state.check && !state.busy);
+    ok(await page.locator(`${rowOf("Alpha Mod")}[data-s="missing"]`).count() === 1, "list re-checked after undo");
     await page.click('.run:nth-child(1) .run-head .btn');
     await page.click("#sheet-buttons .primary");
     await page.waitForFunction(() => document.querySelectorAll(".run").length === 3);
     ok(fs.existsSync(path.join(md, "ugc_100.mod")), "undoing the undo brings the file back");
-    await page.fill("#moddir", path.join(base, "elsewhere", "mod"));
+    ok((await page.innerText("#log")).includes("restore"), "activity log is in the History tab");
+    await fillFolder("#moddir", path.join(base, "elsewhere", "mod"));
+    await tab("history");
     const followed = await page.waitForFunction(() => document.getElementById("history-list").textContent.includes("Nothing yet"),
       null, { timeout: 5000 }).then(() => true, () => false);
     ok(followed, "history follows the mod folder box");
-    await page.fill("#moddir", md);
+    await fillFolder("#moddir", md);
+    await tab("history");
     await page.waitForSelector(".run .btn:not([disabled])");
-    await page.click("#history summary");
-    await page.click("#check");
+    await checkMods();
     await page.waitForSelector(".mod");
 
     await page.click("#prune");
@@ -247,9 +297,14 @@ function startServer(ws, md, base, env = {}) {
     ok(!fs.existsSync(path.join(md, "ugc_900.mod")), "confirmed prune removes the orphan");
     ok(fs.readdirSync(path.join(md, "ugc_backups")).length >= 1, "backup folder created");
     await page.click("#sheet-buttons .primary");
+    ok((await page.innerText("#summary-title")) === "All good", "summary says all good when nothing needs doing");
+    await page.click(chip("attention"));
+    ok((await page.innerText("#empty")).includes("Nothing needs attention"), "Needs attention says so when it's empty");
+    await page.click(chip("all"));
 
-    await page.fill("#moddir", path.join(base, "elsewhere", "mod"));
-    ok(!(await page.isVisible("#dock.show")), "changing a folder clears the results");
+    await fillFolder("#moddir", path.join(base, "elsewhere", "mod"));
+    await tab("mods");
+    ok(await page.isHidden("#list-card") && await page.isHidden("#fix"), "changing a folder clears the results");
     await page.click("#check");
     await page.waitForSelector(".mod");
     await page.click("#fix");
@@ -258,34 +313,34 @@ function startServer(ws, md, base, env = {}) {
     await page.click("#sheet-buttons .btn:not(.primary)");
     ok(!fs.existsSync(path.join(base, "elsewhere")), "declining creates nothing");
 
-    await page.fill("#moddir", "relative\\path");
-    await page.click("#check");
+    await fillFolder("#moddir", "relative\\path");
+    await checkMods();
     await page.waitForSelector("#scrim.show");
     ok((await page.innerText("#sheet-body")).includes("full path"), "relative path gives a clear message");
     await page.click("#sheet-buttons .primary");
 
     // A game installed elsewhere (e.g. GOG) can be chosen; versions are then compared with it.
-    await page.fill("#moddir", md);
+    await fillFolder("#moddir", md);
     const gog = path.join(base, "GOG Games", "Hearts of Iron IV");
     fs.mkdirSync(gog, { recursive: true });
     fs.writeFileSync(path.join(gog, "launcher-settings.json"), JSON.stringify({ rawVersion: "1.20.1.0", distPlatform: "gog" }));
-    await page.fill("#gamedir", gog);
-    await page.click("#check");
+    await fillFolder("#gamedir", gog);
+    await checkMods();
     await page.waitForSelector(".mod");
     ok((await page.innerText("#game-chip")).includes("1.20.1.0"), "chosen game folder's version is used");
-    ok(await page.locator('.mod:has(.name:text-is("Alpha Mod")) .ver.older').count() === 1, "1.14.* mod is older than a 1.20 game");
-    await page.fill("#gamedir", path.join(base, "not-a-game"));
-    await page.click("#check");
+    ok(await page.locator(flag("Alpha Mod", "version")).count() === 1, "1.14.* mod is older than a 1.20 game");
+    await fillFolder("#gamedir", path.join(base, "not-a-game"));
+    await checkMods();
     await page.waitForSelector("#scrim.show");
     ok((await page.innerText("#sheet-body")).includes("game folder"), "a wrong game folder gives a clear message");
     await page.click("#sheet-buttons .primary");
-    await page.fill("#gamedir", "");
+    await fillFolder("#gamedir", "");
 
     // Conflict filter across a new check: while details load it says so; once the only overlap
     // left is a patch with the mod it's made for, nothing needs a look and the full list is back.
-    await page.click("#check");
-    await page.waitForFunction(() => document.getElementById("conflict-filter").textContent.includes("may conflict"));
-    await page.click("#conflict-filter");
+    await checkMods();
+    await page.waitForSelector(chip("conflict"));
+    await page.click(chip("conflict"));
     fs.unlinkSync(path.join(ws, "100", "common", "ideas", "shared.txt"));
     fs.mkdirSync(path.join(ws, "400", "common", "ideas"), { recursive: true });
     fs.writeFileSync(path.join(ws, "400", "descriptor.mod"), 'name="Gamma Patch"\ndependencies={ "Gamma Mod" }\n');
@@ -294,17 +349,17 @@ function startServer(ws, md, base, env = {}) {
     const held = new Promise((r) => { release = r; });
     await page.route("**/api/details", async (route) => { await held; await route.continue(); });
     await page.click("#check");
-    await page.waitForFunction(() => document.getElementById("conflict-filter").textContent.includes("Looking for conflicts"));
+    await page.waitForFunction(() => { const c = document.querySelector('.chip[data-filter="conflict"] .n'); return c && c.textContent === "…"; });
     ok((await page.innerText("#empty")).includes("Looking for conflicts"), "conflict filter says it's waiting while details load");
     release();
-    const shown = await page.waitForFunction(() => !document.getElementById("conflict-filter").textContent.includes("Looking")
+    const shown = await page.waitForFunction(() => !document.querySelector('.chip[data-filter="conflict"]')
       && [...document.querySelectorAll(".mod .name")].some((n) => n.textContent === "Gamma Patch"), null, { timeout: 10000 }).then(() => true, () => false);
     ok(shown && await page.locator(".mod").count() === await page.evaluate(() => state.check.mods.length), "full list is back after the new check");
-    ok(await page.isHidden("#conflict-filter"), "conflict filter goes away once nothing conflicts");
-    ok(await page.locator('.mod:has(.name:text-is("Gamma Mod")) .conf').count() === 0, "a patch and its mod aren't flagged");
-    await page.click('.mod:has(.name:text-is("Gamma Mod")) > button');
-    ok((await page.innerText('.mod:has(.name:text-is("Gamma Mod")) .more')).includes("Goes with Gamma Patch"), "the patch is explained");
-    await page.click('.mod:has(.name:text-is("Gamma Mod")) > button');
+    ok(await page.locator(chip("conflict")).count() === 0, "conflict filter goes away once nothing conflicts");
+    ok(await page.locator(flag("Gamma Mod", "conflict")).count() === 0, "a patch and its mod aren't flagged");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    ok((await page.innerText(`${rowOf("Gamma Mod")} .more`)).includes("Goes with Gamma Patch"), "the patch is explained");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
     await page.unroute("**/api/details");
     // Libraries too big to compare say so instead of silently showing no conflicts.
     await page.route("**/api/details", async (route) => {
@@ -318,39 +373,55 @@ function startServer(ws, md, base, env = {}) {
     ok((await page.innerText("#details-note")).includes("too many files"), "skipped conflict check is explained");
     await page.unroute("**/api/details");
 
+    // An error from a Settings switch: the sheet explains it, and focus isn't lost afterwards.
+    await page.route("**/api/settings", (route) => route.fulfill({ status: 500, json: { error: "settings", message: "Couldn't save that setting (test)." } }));
+    await tab("settings");
+    await page.click("label:has(#mod-updates)");
+    await page.waitForSelector("#scrim.show");
+    ok((await page.innerText("#sheet-body")).includes("Couldn't save that setting"), "a failed setting is explained");
+    await page.click("#sheet-buttons .primary");
+    await page.waitForTimeout(50);
+    ok(await page.evaluate(() => document.activeElement !== document.body && document.activeElement.offsetParent !== null), "focus lands on something visible after the sheet");
+    ok(!(await page.isChecked("#mod-updates")), "the switch goes back off");
+    await page.unroute("**/api/settings");
+    await tab("mods");
+
     // Optional online checks: off until switched on; nothing is asked before that.
     ok(fakes.asked.length === 0, "nothing goes online until a switch is turned on");
     ok((await page.innerText("#local-label")).includes("Offline"), "says it's offline");
-    await page.click("#online summary");
-    await page.click('label:has(#mod-updates)');
-    await page.waitForSelector('.mod:has(.name:text-is("Alpha Mod")) .upd');
+    await tab("settings");
+    await page.click("label:has(#mod-updates)");
+    await tab("mods");
+    await page.waitForSelector(flag("Alpha Mod", "update"));
     ok((await page.innerText("#local-label")).includes("online checks on"), "the offline label changes when online checks are on");
     ok(fakes.asked.every((a) => !a.body.includes(base) && !a.url.includes(base)), "only workshop numbers are sent");
-    ok(await page.locator(".upd:not(.gone)").count() === 2, "only mods with a newer version get the update badge");
-    ok((await page.innerText('.mod:has(.name:text-is("Alpha Mod")) .upd')) === "update", "Steam's record: a sure update");
-    ok((await page.innerText('.mod:has(.name:text-is("Gamma Mod")) .upd')) === "update?", "file dates only: a possible update");
-    ok((await page.innerText("#update-filter")).includes("2 may have updates"), "updates counted");
-    await page.click("#update-filter");
+    ok(await page.locator(".flag[data-flag='update']").count() === 2, "only mods with a newer version get the update icon");
+    ok((await page.getAttribute(flag("Alpha Mod", "update"), "title")).startsWith("A newer version"), "Steam's record: a sure update");
+    ok((await page.getAttribute(flag("Gamma Mod", "update"), "title")).startsWith("May have"), "file dates only: a possible update");
+    ok(await chipCount("update") === 2, "updates counted");
+    await page.click(chip("update"));
     ok(await page.locator(".mod").count() === 2, "update filter shows only those mods");
-    await page.click('.mod:has(.name:text-is("Gamma Mod")) > button');
-    ok((await page.innerText('.mod:has(.name:text-is("Gamma Mod")) .more')).includes("judged from file dates"), "possible update explained");
-    await page.click('.mod:has(.name:text-is("Gamma Mod")) > button');
-    await page.click('.mod:has(.name:text-is("Alpha Mod")) > button');
-    ok((await page.innerText('.mod:has(.name:text-is("Alpha Mod")) .more')).includes("newer version is on the Steam Workshop"), "update explained");
-    ok(await page.locator('.mod:has(.name:text-is("Alpha Mod")) .more button:text-is("Open on Steam Workshop")').count() === 1, "link to the Workshop page");
-    await page.click('.mod:has(.name:text-is("Alpha Mod")) > button');
-    await page.click('label:has(#app-updates)');
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    ok((await page.innerText(`${rowOf("Gamma Mod")} .more`)).includes("judged from file dates"), "possible update explained");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    await page.click(`${rowOf("Alpha Mod")} > button`);
+    ok((await page.innerText(`${rowOf("Alpha Mod")} .more`)).includes("newer version is on the Steam Workshop"), "update explained");
+    ok(await page.locator(`${rowOf("Alpha Mod")} .more button:text-is("Open on Steam Workshop")`).count() === 1, "link to the Workshop page");
+    await page.click(`${rowOf("Alpha Mod")} > button`);
+    await tab("settings");
+    await page.click("label:has(#app-updates)");
     await page.waitForSelector("#app-update:not([hidden])");
     ok((await page.innerText("#app-update")).includes("v99.0"), "new checker version announced");
-    await page.click('label:has(#mod-updates)');
-    await page.click('label:has(#app-updates)');
+    await page.click("label:has(#mod-updates)");
+    await page.click("label:has(#app-updates)");
     await page.waitForFunction(() => document.getElementById("local-label").textContent.includes("Offline"));
-    ok(await page.locator(".upd").count() === 0 && await page.isHidden("#update-filter") && await page.isHidden("#app-update"),
+    await tab("mods");
+    ok(await page.locator(".flag[data-flag='update']").count() === 0 && await page.locator(chip("update")).count() === 0 && await page.isHidden("#app-update"),
       "switching off removes the online information");
     ok(await page.locator(".mod").count() === await page.evaluate(() => state.check.mods.length), "and the full list is back");
 
     // Your own mod (not from the Workshop): listed under "Your mods", based on Gamma, never changed.
-    ok(await page.locator('.tile[data-s="local"]').count() === 0, "no Your mods tile without own mods");
+    ok(await page.locator(chip("local")).count() === 0, "no Your mods filter without own mods");
     const mine = path.join(md, "my_edit");
     fs.mkdirSync(path.join(mine, "common", "ideas"), { recursive: true });
     fs.writeFileSync(path.join(mine, "common", "ideas", "shared.txt"), "my version");
@@ -360,26 +431,30 @@ function startServer(ws, md, base, env = {}) {
     const outer = 'name="My Gamma Edit"\npath="mod/my_edit"\nsupported_version="1.14.*"\n';
     fs.writeFileSync(path.join(md, "my_edit.mod"), outer);
     await page.click("#check");
-    await page.waitForSelector('.mod:has(.name:text-is("My Gamma Edit"))');
-    ok((await page.innerText('.tile[data-s="local"]')).includes("1"), "Your mods tile counts it");
-    const row = '.mod:has(.name:text-is("My Gamma Edit"))';
+    await page.waitForSelector(rowOf("My Gamma Edit"));
+    ok(await chipCount("local") === 1, "Your mods filter counts it");
+    const row = rowOf("My Gamma Edit");
     ok((await page.innerText(`${row} .pill`)) === "Your mod" && (await page.innerText(`${row} .meta`)).includes("my_edit.mod"),
       "own mod is labelled and shows its file");
-    const badge = await page.waitForSelector(`${row} .upd.base`, { timeout: 5000 }).then(() => true, () => false);
-    ok(badge, "base updated badge shown");
+    const badge = await page.waitForSelector(flag("My Gamma Edit", "base"), { timeout: 5000 }).then(() => true, () => false);
+    ok(badge, "base updated icon shown");
     await page.click(`${row} > button`);
     const more = await page.innerText(`${row} .more`);
     ok(more.includes("Based on Gamma Mod") && more.includes("after you last changed this mod"), "based-on and its update explained");
     ok(!more.includes("Open on Steam Workshop"), "no Workshop link for your own mod");
     await page.click(`${row} > button`);
-    await page.click('.tile[data-s="local"]');
-    ok(await page.locator(".mod").count() === 1, "Your mods tile filters to your own mods");
-    await page.click('.tile[data-s="local"]');
+    await page.click(chip("local"));
+    ok(await page.locator(".mod").count() === 1, "Your mods filter shows only your own mods");
+    await page.click(chip("local"));
     ok(fs.readFileSync(path.join(md, "my_edit.mod"), "utf8") === outer, "own mod's file untouched");
 
     await page.setViewportSize({ width: 390, height: 800 });
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-    ok(!overflow, "no sideways scrolling on a narrow window");
+    for (const name of ["mods", "history", "settings"]) {
+      await tab(name);
+      const wide = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+      ok(!wide, `no sideways scrolling on a narrow window (${name} tab)`);
+    }
+    await tab("mods");
     await page.evaluate(() => { for (const n of document.querySelectorAll(".mod .name")) n.textContent += " with a long realistic name"; });
     const nameWidths = await page.$$eval(".mod .name", (els) => els.map((e) => e.getBoundingClientRect().width));
     ok(nameWidths.length > 0 && Math.min(...nameWidths) > 150, `mod names keep their width on a phone (${nameWidths.map(Math.round).join(", ")} px)`);
