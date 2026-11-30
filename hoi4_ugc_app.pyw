@@ -530,6 +530,8 @@ class Session:
             "folders": {r.workshop_id: r.mod_folder for r in results if r.mod_folder is not None},
             "names": {r.workshop_id: r.name for r in results},
             "dependencies": {m.id: m.dependencies for m in locals_},
+            # The .mod file of each listed mod, to match it with the launcher's playset.
+            "files": {**{r.workshop_id: r.ugc_path.name for r in results}, **{m.id: m.file.name for m in locals_}},
         }
         # Your own mods' folders are read for details, pictures and conflicts too (only read).
         for m in locals_:
@@ -691,6 +693,34 @@ class Session:
             except IndexError:
                 pass
         return times
+
+    def playset(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Which listed mods are on in the launcher's active playset (only reads; see core.read_playsets)."""
+        checked = self.checked
+        if checked is None or body.get("checkId") != checked["id"]:
+            raise ApiError(409, "stale", "Press Check mods again.")
+        info = core.read_playsets(checked["modDir"].parent)
+        by_file = {name.lower(): mid for mid, name in checked["files"].items()}
+        mods: Dict[str, Any] = {}
+        not_listed = []
+        for entry in info.entries:
+            mid = by_file.get(entry.file.lower())
+            if mid is None:
+                not_listed.append({"name": entry.name, "file": entry.file, "enabled": entry.enabled})
+            else:
+                mods[mid] = {"enabled": entry.enabled, "position": entry.position}
+        if info.error:
+            log(f"playset: {info.error}" + (f" ({info.found})" if info.found else ""))
+        return {
+            "checkId": checked["id"],
+            "found": info.database is not None,
+            "playset": info.active,
+            "playsets": info.playsets,
+            "mods": mods,
+            "notListed": not_listed,
+            "error": info.error,
+            "detail": info.found,
+        }
 
     def thumbnail(self, wid: str) -> Optional[Tuple[bytes, str]]:
         """A mod's picture as (bytes, type), only for mods from the latest check."""
@@ -1165,6 +1195,7 @@ def make_handler(session: Session):
                 "/api/settings": session.settings,
                 "/api/history": session.history,
                 "/api/details": session.details,
+                "/api/playset": session.playset,
                 "/api/updates": session.updates,
                 "/api/app-update": session.app_update,
                 "/api/open-url": session.open_url,

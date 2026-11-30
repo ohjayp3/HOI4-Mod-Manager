@@ -1574,6 +1574,131 @@ def image_type(data: bytes) -> Optional[str]:
 
 
 # --------------------------------------------------------------------------
+# The Paradox launcher's playsets (read only)
+# --------------------------------------------------------------------------
+
+LAUNCHER_DATABASES = ("launcher-v2.sqlite", "launcher-v2_openbeta.sqlite")
+# The tables and columns this reads. If the launcher's database doesn't have them all,
+# nothing is read (and nothing could ever be written) rather than guessing.
+_PLAYSET_SCHEMA = {
+    "playsets": ("id", "name", "isActive"),
+    "playsets_mods": ("playsetId", "modId", "enabled", "position"),
+    "mods": ("id", "gameRegistryId"),
+}
+
+
+@dataclass
+class PlaysetEntry:
+    file: str                  # the .mod file the game loads, e.g. "ugc_123.mod" or "mymod.mod"
+    name: str
+    enabled: bool              # switched on in the playset
+    position: int              # load order in the playset (0 = first)
+
+
+@dataclass
+class LauncherPlaysets:
+    database: Optional[Path] = None   # the launcher database that was read
+    active: Optional[str] = None      # the active playset's name
+    playsets: List[str] = field(default_factory=list)  # every playset's name
+    entries: List[PlaysetEntry] = field(default_factory=list)  # the active playset's mods
+    error: Optional[str] = None       # why it couldn't be read (None when it was, or there's no launcher yet)
+    found: Optional[str] = None       # what the database looked like, when its layout was unexpected
+
+
+def find_launcher_database(user_dir: Path) -> Optional[Path]:
+    """The launcher's database in the game's user folder (the one next to ``mod``); the newest if both exist."""
+    found = []
+    for name in LAUNCHER_DATABASES:
+        path = user_dir / name
+        try:
+            if path.is_file():
+                found.append((path.stat().st_mtime, path))
+        except OSError:
+            continue
+    return max(found)[1] if found else None
+
+
+def _mod_file(registry_id: Any) -> Optional[str]:
+    """``mod/ugc_123.mod`` -> ``ugc_123.mod``: the .mod file name the launcher's entry stands for."""
+    if not isinstance(registry_id, str):
+        return None
+    name = registry_id.replace("\\", "/").rsplit("/", 1)[-1]
+    return name if name.lower().endswith(".mod") and name not in (".mod",) else None
+
+
+def read_playsets(user_dir: Path) -> LauncherPlaysets:
+    """Which mods are in the launcher's active playset, switched on or off, in load order.
+
+    Only reads: the database (and its journal files) is copied to a temporary folder
+    first and the copy is read, so the launcher's own files are never opened for
+    writing or locked, even while the launcher runs.
+    """
+    import sqlite3
+    import tempfile
+
+    result = LauncherPlaysets()
+    database = find_launcher_database(user_dir)
+    if database is None:
+        return result  # no launcher database yet: nothing to show
+    result.database = database
+    with tempfile.TemporaryDirectory(prefix="hoi4-mod-manager-playsets-") as tmp:
+        copy = Path(tmp) / database.name
+        try:
+            shutil.copyfile(database, copy)
+            # Changes the launcher hasn't merged into the main file yet. (Its "-shm" index isn't
+            # copied: SQLite rebuilds that itself, and a copy taken mid-write could be inconsistent.)
+            wal = database.with_name(database.name + "-wal")
+            if wal.is_file():
+                shutil.copyfile(wal, copy.with_name(copy.name + "-wal"))
+        except OSError as exc:
+            result.error = f"couldn't copy the launcher's database: {describe_os_error(exc)}"
+            return result
+        try:
+            connection = sqlite3.connect(str(copy))
+        except sqlite3.Error as exc:
+            result.error = f"couldn't open the launcher's database: {exc}"
+            return result
+        try:
+            columns = {}
+            for table in _PLAYSET_SCHEMA:
+                columns[table] = [row[1] for row in connection.execute(f"PRAGMA table_info({table})")]
+            missing = [f"{t}.{c}" for t, wanted in _PLAYSET_SCHEMA.items() for c in wanted if c not in columns[t]]
+            if missing:
+                tables = [r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+                result.error = "the launcher's database is laid out differently than expected"
+                result.found = (f"missing {', '.join(missing)}; tables: {', '.join(tables) or 'none'}; "
+                                + "; ".join(f"{t}({', '.join(c)})" for t, c in columns.items() if c))
+                return result
+            playsets = connection.execute("SELECT id, name, isActive FROM playsets ORDER BY rowid").fetchall()
+            result.playsets = [str(name) for _, name, _ in playsets if name is not None]
+            active = [(pid, name) for pid, name, is_active in playsets if is_active in (1, True, "1", "true")]
+            if not active:
+                return result  # no active playset (the launcher may not have been used yet)
+            playset_id, result.active = active[0][0], str(active[0][1])
+            display = "displayName" in columns["mods"]
+            rows = connection.execute(
+                "SELECT m.gameRegistryId, " + ("m.displayName" if display else "NULL") + ", pm.enabled, pm.position"
+                " FROM playsets_mods AS pm JOIN mods AS m ON m.id = pm.modId"
+                " WHERE pm.playsetId = ? ORDER BY pm.position", (playset_id,)).fetchall()
+        except sqlite3.Error as exc:
+            result.error = f"couldn't read the launcher's database: {exc}"
+            return result
+        finally:
+            connection.close()
+    for order, (registry_id, name, enabled, position) in enumerate(rows):
+        file = _mod_file(registry_id)
+        if file is None:
+            continue
+        try:
+            pos = int(position)
+        except (TypeError, ValueError):
+            pos = order
+        on = enabled is None or enabled in (1, True, "1", "true")  # the launcher's default is "on"
+        result.entries.append(PlaysetEntry(file, str(name) if name else file, on, pos))
+    return result
+
+
+# --------------------------------------------------------------------------
 # Optional online checks (only when switched on in the app)
 # --------------------------------------------------------------------------
 

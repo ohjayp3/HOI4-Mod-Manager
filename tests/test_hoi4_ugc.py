@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/fake_api.py
 
 import hoi4_ugc  # noqa: E402
 from fake_api import FakeApi, steam_reply  # noqa: E402
+from launcher_db import make_launcher_db  # noqa: E402
 
 
 def run_main(args):
@@ -1607,3 +1608,73 @@ class LocalModTests(Base):
         (self.mod_dir / "linked").symlink_to(self.workshop / "123", target_is_directory=True)
         (self.mod_dir / "linked.mod").write_text('name="Linked"\npath="mod/linked"\n')
         self.assertEqual(self.local()["linked.mod"].workshop_id, "123")
+
+
+class PlaysetTests(unittest.TestCase):
+    """Reading the Paradox launcher's playsets: only ever reads, never changes the launcher's files."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.user = Path(self.tmp.name)
+        self.mods = {"mod/ugc_1.mod": "One", "mod/ugc_2.mod": "Two", "mod/mine.mod": "Mine", "mod/ugc_9.mod": "Nine"}
+
+    def snapshot(self):
+        return {p.name: p.read_bytes() for p in self.user.iterdir() if p.is_file()}
+
+    def test_active_playset_in_load_order(self):
+        make_launcher_db(self.user, [("Other", False, [("mod/ugc_9.mod", True)]),
+                                     ("Main", True, [("mod/ugc_2.mod", True), ("mod/mine.mod", False), ("mod/ugc_1.mod", True)])],
+                         self.mods)
+        before = self.snapshot()
+        info = hoi4_ugc.read_playsets(self.user)
+        self.assertIsNone(info.error)
+        self.assertEqual((info.active, info.playsets), ("Main", ["Other", "Main"]))
+        self.assertEqual([(e.file, e.name, e.enabled, e.position) for e in info.entries],
+                         [("ugc_2.mod", "Two", True, 0), ("mine.mod", "Mine", False, 1), ("ugc_1.mod", "One", True, 2)])
+        self.assertEqual(self.snapshot(), before)  # nothing changed or added next to the launcher's database
+
+    def test_changes_still_in_the_journal_are_seen_and_the_launcher_is_not_disturbed(self):
+        con = make_launcher_db(self.user, [("Main", True, [("mod/ugc_1.mod", True)])], self.mods, wal=True)
+        try:
+            self.assertTrue((self.user / "launcher-v2.sqlite-wal").is_file())  # the launcher is still "running"
+            before = self.snapshot()
+            info = hoi4_ugc.read_playsets(self.user)
+            self.assertEqual([(e.file, e.enabled) for e in info.entries], [("ugc_1.mod", True)])
+            self.assertEqual(self.snapshot(), before)
+            con.execute("UPDATE playsets_mods SET enabled = 0")  # the launcher can still write afterwards
+            con.commit()
+        finally:
+            con.close()
+
+    def test_no_launcher_yet_or_no_active_playset(self):
+        info = hoi4_ugc.read_playsets(self.user)
+        self.assertEqual((info.database, info.error, info.entries), (None, None, []))
+        make_launcher_db(self.user, [("Main", False, [("mod/ugc_1.mod", True)])], self.mods)
+        info = hoi4_ugc.read_playsets(self.user)
+        self.assertEqual((info.active, info.error, info.entries, info.playsets), (None, None, [], ["Main"]))
+
+    def test_an_unexpected_layout_is_reported_not_guessed(self):
+        import sqlite3
+        con = sqlite3.connect(str(self.user / "launcher-v2.sqlite"))
+        con.executescript("CREATE TABLE playsets (id TEXT, title TEXT); CREATE TABLE mods (id TEXT);")
+        con.close()
+        info = hoi4_ugc.read_playsets(self.user)
+        self.assertIn("laid out differently", info.error)
+        self.assertIn("playsets.name", info.found)
+        self.assertIn("tables: mods, playsets", info.found)
+        self.assertEqual(info.entries, [])
+
+    def test_not_a_database(self):
+        (self.user / "launcher-v2.sqlite").write_bytes(b"this is not a database" * 50)
+        info = hoi4_ugc.read_playsets(self.user)
+        self.assertIn("couldn't read", info.error)
+
+    def test_the_newest_of_the_normal_and_beta_launcher_is_used(self):
+        make_launcher_db(self.user, [("Normal", True, [])], self.mods)
+        beta = self.user / "beta"
+        beta.mkdir()
+        make_launcher_db(beta, [("Beta", True, [])], self.mods)
+        (beta / "launcher-v2.sqlite").rename(self.user / "launcher-v2_openbeta.sqlite")
+        os.utime(self.user / "launcher-v2.sqlite", (1_000_000, 1_000_000))
+        self.assertEqual(hoi4_ugc.read_playsets(self.user).active, "Beta")

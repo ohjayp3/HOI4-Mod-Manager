@@ -469,6 +469,7 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
         <div class="filters" id="filters" role="group" aria-label="Show"></div>
         <div class="list-tools">
           <span class="game-chip" id="game-chip"></span>
+          <span class="game-chip" id="playset-chip" hidden></span>
           <label class="sort-wrap"><span>Sort</span>
             <select id="sort" class="input sort">
               <option value="status">Status</option>
@@ -484,6 +485,7 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
         </div>
       </div>
       <p class="details-note" id="details-note" hidden></p>
+      <p class="details-note" id="playset-note" hidden></p>
       <p class="count" id="count" aria-live="polite"></p>
       <ul class="mods" id="mods"></ul>
       <div class="empty" id="empty" hidden></div>
@@ -591,6 +593,7 @@ const ORDER = ["error", "local-error", "local-missing", "missing", "outdated", "
 const FILTERS = [
   { key: "all", label: "All", s: "all", always: true, test: () => true },
   { key: "attention", label: "Needs attention", s: "fix", always: true, test: (m) => ATTENTION.includes(m.status) },
+  { key: "on", label: "Turned on", s: "ok", test: (m) => isOn(m) },
   { key: "local", label: "Your mods", s: "local", test: (m) => !!m.local },
   { key: "update", label: "Updates", s: "update", test: (m) => hasUpdate(m), loading: () => state.updatesLoading },
   { key: "conflict", label: "Conflicts", s: "conflict", test: (m) => hasConflict(m), loading: () => state.detailsLoading },
@@ -608,7 +611,7 @@ const ICONS = {
 };
 
 // gen changes whenever the folders change, so late answers for old folders are ignored.
-const state = { check: null, details: null, detailsLoading: false, updates: null, updatesLoading: false,
+const state = { check: null, details: null, detailsLoading: false, updates: null, updatesLoading: false, playset: null,
   online: { modUpdates: false, appUpdates: false, version: "" }, tab: "mods", noWorkshop: false, checking: false, sort: "status", filter: "all", query: "", busy: false, browsing: false, gen: 0, open: new Set(), closed: false };
 
 function el(tag, attrs = {}, ...children) {
@@ -903,6 +906,54 @@ async function checkAppUpdate() {
   box.hidden = false;
 }
 
+/* ---------- the launcher's playset (read only) ---------- */
+function playsetOf(m) { return state.playset && state.playset.mods[m.id] ? state.playset.mods[m.id] : null; }
+function isOn(m) { const p = playsetOf(m); return !!(p && p.enabled); }
+async function loadPlayset() {
+  if (!state.check) return;
+  const id = state.check.checkId;
+  state.playset = null; state.playsetInfo = null;
+  let res = null;
+  try { res = await api("/api/playset", { checkId: id }); }
+  catch (err) { /* the list works without it */ }
+  if (!state.check || state.check.checkId !== id) return;
+  state.playset = res && res.found && !res.error && res.playset ? res : null;
+  if (res && res.error && !state.playsetErrorLogged) {  // once per window, not after every check
+    state.playsetErrorLogged = true;
+    log(`Couldn't read the launcher's playsets: ${res.error}.` + (res.detail ? ` What was found: ${res.detail}` : ""));
+  }
+  state.playsetInfo = res;
+  renderList();
+}
+function playsetLine(m) {
+  const ps = state.playset;
+  if (!ps) return null;
+  const p = playsetOf(m);
+  if (!p) return el("p", { text: `Not in your playset "${ps.playset}" in the launcher.` });
+  if (!p.enabled) return el("p", { text: `In your playset "${ps.playset}", but turned off.` });
+  return el("p", { text: `Turned on in your playset "${ps.playset}" (number ${p.position + 1} in the load order).` });
+}
+function renderPlaysetInfo() {
+  const chip = $("playset-chip"), note = $("playset-note"), info = state.playsetInfo;
+  chip.hidden = !info || !info.found;
+  note.hidden = true;
+  if (!info || !info.found) return;
+  if (info.error) {
+    chip.textContent = "Playset couldn't be read";
+    chip.title = `The launcher's playsets couldn't be read: ${info.error}. The Activity log in the History tab has the details.`;
+    return;
+  }
+  if (!info.playset) { chip.textContent = "No active playset"; chip.title = "The launcher has no active playset yet."; return; }
+  chip.replaceChildren("Playset ", el("b", { text: info.playset }));
+  chip.title = info.playsets.length > 1 ? `Your active playset in the launcher. Others: ${info.playsets.filter((n) => n !== info.playset).join(", ")}` : "Your active playset in the launcher";
+  const missing = info.notListed;
+  if (missing.length) {
+    note.hidden = false;
+    note.textContent = `Your playset also has ${missing.length} mod${missing.length === 1 ? "" : "s"} that ${missing.length === 1 ? "isn't" : "aren't"} in this list (not downloaded, or ${missing.length === 1 ? "its" : "their"} .mod file is missing): ` +
+      missing.map((x) => x.name + (x.enabled ? "" : " (turned off)")).join(", ") + ".";
+  }
+}
+
 function sortMods(mods) {
   const byStatus = (a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || a.name.localeCompare(b.name);
   const num = (m, key) => { const d = detailsOf(m); return d && d[key] != null ? d[key] : null; };
@@ -941,6 +992,7 @@ function renderListHead() {
   const skipped = state.details && state.details.conflictsSkipped;
   note.hidden = !skipped;
   note.textContent = skipped ? "Your mods have too many files to look for conflicts quickly, so conflicts aren't shown." : "";
+  renderPlaysetInfo();
   renderFilters();
 }
 function renderFilters() {
@@ -1011,6 +1063,7 @@ function renderList() {
       el("p", { class: isVersionMismatch(m) ? "warn" : "", text: versionText(m) }),
       m.oldLocation && m.status === "outdated" ? el("p", {}, "Currently points to ", el("code", { text: m.oldLocation })) : null,
       m.problems.length ? el("p", { class: "warn", text: "Note: this mod's descriptor.mod is malformed. " + m.problems.join("; ") }) : null,
+      playsetLine(m),
       baseLines(m),
       conflictLines(m),
       updateLines(m),
@@ -1027,7 +1080,8 @@ function renderList() {
         el("span", { class: "text" }, el("span", { class: "name", text: m.name }),
           el("span", { class: "meta" }, el("code", { text: m.local ? m.file : m.id }),
             d ? `  ·  ${fmtSize(d.size)}` : "",
-            d && d.updated ? `  ·  ${m.local ? "changed" : "updated"} ${fmtDate(d.updated)}` : "")),
+            d && d.updated ? `  ·  ${m.local ? "changed" : "updated"} ${fmtDate(d.updated)}` : "",
+            isOn(m) ? "  ·  turned on" : "")),
         el("span", { class: "badges" }, flags(m), el("span", { class: "pill", text: STATUS_TEXT[m.status] || m.status })),
         svg("chev", "chev")),
       more);
@@ -1112,7 +1166,7 @@ async function check() {
   try {
     const result = await api("/api/check", { workshopDirs: workshopDirs(), modDir: modDir(), gameDir: gameDir() });
     if (gen !== state.gen) return;  // folders changed while checking: this answer is out of date
-    state.check = result; state.open.clear(); state.details = null; loadDetails(); loadUpdates();
+    state.check = result; state.open.clear(); state.details = null; loadDetails(); loadUpdates(); loadPlayset();
     if (result.launcher !== undefined) showLauncher(result.launcher, true);
     const c = result.counts;
     log(`Checked ${result.mods.length} mods: ` + Object.keys(c).sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b))
@@ -1160,7 +1214,7 @@ async function apply(prune) {
       if (!create) return;
       result = await api("/api/apply", { ...body, createModDir: true });
     }
-    state.check = result; state.open.clear(); state.details = null; loadDetails(); loadUpdates();
+    state.check = result; state.open.clear(); state.details = null; loadDetails(); loadUpdates(); loadPlayset();
     log(result.log);
     state.busy = false;
     setLoading($("fix"), false);
