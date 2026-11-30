@@ -1732,3 +1732,40 @@ class PlaysetTests(unittest.TestCase):
         os.utime(self.user / "launcher-v2.sqlite", (1_000_000, 1_000_000))  # main file old...
         (self.user / "launcher-v2.sqlite-wal").write_bytes(b"")  # ...but its journal was just written
         self.assertEqual(hoi4_ugc.find_launcher_database(self.user).name, "launcher-v2.sqlite")
+
+    def test_a_change_with_the_same_size_and_time_is_still_noticed(self):
+        import sqlite3
+        make_launcher_db(self.user, [("Main", True, [("mod/ugc_1.mod", True)])], self.mods)
+        db = self.user / "launcher-v2.sqlite"
+        real_copy = shutil.copyfile
+        saves = []
+
+        def copy_then_the_launcher_saves_invisibly(src, dst):
+            out = real_copy(src, dst)
+            if not saves:  # same size, same timestamps: only the contents tell
+                stat = db.stat()
+                con = sqlite3.connect(str(db))
+                con.execute("UPDATE playsets_mods SET enabled = 0")
+                con.commit()
+                con.close()
+                os.utime(db, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                self.assertEqual(db.stat().st_size, stat.st_size)
+                saves.append(1)
+            return out
+
+        with mock.patch.object(hoi4_ugc.shutil, "copyfile", copy_then_the_launcher_saves_invisibly):
+            info = hoi4_ugc.read_playsets(self.user)
+        self.assertEqual([(e.file, e.enabled) for e in info.entries], [("ugc_1.mod", False)])  # the saved state
+
+    def test_an_empty_or_zeroed_leftover_journal_is_not_a_save_in_progress(self):
+        make_launcher_db(self.user, [("Main", True, [("mod/ugc_1.mod", True)])], self.mods)
+        for leftover in (b"", b"\0" * 512):
+            (self.user / "launcher-v2.sqlite-journal").write_bytes(leftover)
+            self.assertIsNone(hoi4_ugc.read_playsets(self.user).error)
+
+    def test_a_file_that_is_not_a_database_is_reported_without_retrying(self):
+        (self.user / "launcher-v2.sqlite").write_bytes(b"this is not a database" * 50)
+        with mock.patch.object(hoi4_ugc, "_snapshot", wraps=hoi4_ugc._snapshot) as snap:
+            info = hoi4_ugc.read_playsets(self.user)
+        self.assertIn("not a database", info.error)
+        self.assertEqual(snap.call_count, 1)

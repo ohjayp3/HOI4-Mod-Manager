@@ -1631,6 +1631,27 @@ SNAPSHOT_TRIES = 6        # attempts to copy the database while the launcher isn
 SNAPSHOT_WAIT = 0.25      # seconds between attempts
 
 
+def _same_bytes(a: Path, b: Path) -> bool:
+    """Whether two files have exactly the same contents (read again, so it doesn't rely on timestamps)."""
+    with open(a, "rb") as fa, open(b, "rb") as fb:
+        while True:
+            x, y = fa.read(1 << 20), fb.read(1 << 20)
+            if x != y:
+                return False
+            if not x:
+                return True
+
+
+def _save_in_progress(journal: Path) -> bool:
+    """A rollback journal that holds a save in progress (not an empty or zeroed leftover)."""
+    try:
+        with open(journal, "rb") as fh:
+            head = fh.read(8)
+    except FileNotFoundError:
+        return False
+    return any(head)
+
+
 def _file_state(path: Path) -> Optional[Tuple[int, int]]:
     """(size, change time) of a file, or None if it doesn't exist."""
     try:
@@ -1651,9 +1672,11 @@ def _mod_file(registry_id: Any) -> Optional[str]:
 def _snapshot(database: Path, copy: Path) -> bool:
     """Copy the database and its -wal journal into ``copy``; False if the launcher was saving meanwhile.
 
-    A copy taken while the launcher writes could mix old and new pages, so the files'
-    sizes and change times are compared before and after copying, and a "-journal" file
-    (a save in progress) means "try again". Raises OSError if the files can't be read.
+    A copy taken while the launcher writes could mix old and new pages. So a save in
+    progress (a "-journal" with content) means "try again", and after copying, the files'
+    sizes and change times are compared with before and their contents are read again and
+    compared with the copy (timestamps alone can lag behind for a file kept open). Raises
+    OSError if the files can't be read.
     """
     wal = database.with_name(database.name + "-wal")
     journal = database.with_name(database.name + "-journal")
@@ -1662,7 +1685,7 @@ def _snapshot(database: Path, copy: Path) -> bool:
         return _file_state(database), _file_state(wal), _file_state(journal)
 
     before = states()
-    if before[0] is None or before[2] is not None:
+    if before[0] is None or _save_in_progress(journal):
         return False
     shutil.copyfile(database, copy)
     copy_wal = copy.with_name(copy.name + "-wal")
@@ -1675,7 +1698,12 @@ def _snapshot(database: Path, copy: Path) -> bool:
             shutil.copyfile(wal, copy_wal)
         except FileNotFoundError:
             return False  # merged and removed while copying
-    return states() == before
+    if states() != before or _save_in_progress(journal):
+        return False
+    try:
+        return _same_bytes(database, copy) and (before[1] is None or _same_bytes(wal, copy_wal))
+    except FileNotFoundError:
+        return False
 
 
 def _read_copy(copy: Path, result: LauncherPlaysets) -> None:
@@ -1759,6 +1787,8 @@ def read_playsets(user_dir: Path) -> LauncherPlaysets:
                 _read_copy(copy, result)
             except sqlite3.Error as exc:
                 problem = f"couldn't read the launcher's database: {exc}"
+                if "not a database" in str(exc):
+                    break  # it's not a half-saved copy: trying again won't help
                 continue
             return result
     return LauncherPlaysets(database=database, error=problem)
