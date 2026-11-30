@@ -214,10 +214,23 @@ def default_settings_path() -> Path:
     (e.g. it's in use), it's simply used where it is.
     """
     new, old = settings_folders()
+    if new.exists() and not new.is_dir():
+        return old / "settings.json"  # something else has the new name: keep the old folder
+    if (new / "settings.json").exists() or not (old / "settings.json").is_file():
+        return new / "settings.json"  # already moved, or nothing to carry over
     try:
-        if not new.exists() and old.is_dir():
+        if new.is_dir():
+            # An (empty) new folder exists already: move the old folder's contents into it.
+            for item in old.iterdir():
+                if not (new / item.name).exists():
+                    item.rename(new / item.name)
+            old.rmdir()
+        else:
             old.rename(new)
     except OSError:
+        # In use, or another copy of the app moved it a moment ago: use whichever holds the settings.
+        if (new / "settings.json").exists():
+            return new / "settings.json"
         return old / "settings.json"
     return new / "settings.json"
 

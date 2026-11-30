@@ -1745,7 +1745,7 @@ def fetch_latest_release() -> Dict[str, str]:
         data = _fetch_json(_test_url("HOI4_CHECKER_GITHUB_API", GITHUB_LATEST_URL))
     except OnlineError as exc:
         if exc.status == 404:  # GitHub says this for private projects and for ones with no release yet
-            raise OnlineError("GitHub has no public release of the checker to compare with "
+            raise OnlineError("GitHub has no public release of the app to compare with "
                               "(its project page may be private)", 404)
         raise
     if not isinstance(data, dict):

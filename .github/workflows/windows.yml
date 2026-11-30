@@ -111,9 +111,11 @@ jobs:
           1. Download **HOI4ModManager.exe** below.
           2. Double-click it. No installation and no Python needed.
           3. The first time, Windows may say **"Windows protected your PC"** because the app is new and not code-signed. Click **More info**, then **Run anyway**.
-          4. If your antivirus removes or blocks the file, that is a false alarm that is common for small unsigned apps. You can restore it from the antivirus quarantine, or run the checker from the source code instead (see the README).
+          4. If your antivirus removes or blocks the file, that is a false alarm that is common for small unsigned apps. You can restore it from the antivirus quarantine, or run the app from the source code instead (see the README).
 
-          The checker opens in its own window. Press **Check mods**, review the list, then **Fix**. Every changed or removed file is backed up first.
+          The app opens in its own window and checks your mods straight away. Review the list, then press **Fix**. Every changed or removed file is backed up first, and can be undone in the History tab.
+
+          Upgrading from HOI4 Workshop Checker (v1.3 or older)? Your settings carry over automatically, and you can delete the old `HOI4WorkshopChecker.exe`.
 
           `HOI4ModManager.exe.sha256` lets you verify the download if you want to.
           EOF

@@ -456,6 +456,29 @@ class ApiTests(ServerTestCase):
             (base / "HOI4 Mod Manager").rename(old)
             with mock.patch.object(Path, "rename", side_effect=PermissionError(13, "in use")):
                 self.assertEqual(app.default_settings_path(), old / "settings.json")
+            # An empty new folder already there: the old contents still move into it.
+            (base / "HOI4 Mod Manager").mkdir()
+            self.assertEqual(app.default_settings_path(), base / "HOI4 Mod Manager" / "settings.json")
+            self.assertEqual(app.load_settings(base / "HOI4 Mod Manager" / "settings.json"), {"modDir": "C:/mods"})
+            self.assertTrue((base / "HOI4 Mod Manager" / "backups").is_dir())
+            self.assertFalse(old.exists())
+            # Another copy of the app moved it just now: this one uses the new folder too.
+            (base / "HOI4 Mod Manager").rename(old)
+            def moved_by_someone_else(self_path, target):
+                real_rename(self_path, target)
+                raise FileNotFoundError(2, "gone")
+            real_rename = Path.rename
+            with mock.patch.object(Path, "rename", moved_by_someone_else):
+                self.assertEqual(app.default_settings_path(), base / "HOI4 Mod Manager" / "settings.json")
+            # Something that isn't a folder has the new name: the old folder keeps being used.
+            new_dir = base / "HOI4 Mod Manager"
+            for p in sorted(new_dir.rglob("*"), reverse=True):
+                p.unlink() if p.is_file() else p.rmdir()
+            new_dir.rmdir()
+            (old / "backups").mkdir(parents=True)
+            (old / "settings.json").write_text("{}", encoding="utf-8")
+            new_dir.write_text("not a folder")
+            self.assertEqual(app.default_settings_path(), old / "settings.json")
 
     def test_non_ascii_names(self):
         self.add_mod("1", 'name="Kaiserreich – Österreich 🎖"\n')

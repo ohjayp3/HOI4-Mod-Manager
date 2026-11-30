@@ -88,13 +88,13 @@ goto end
 
 :noworkshop
 echo.
-echo The checker could not find your HOI4 workshop folder.
+echo HOI4 Mod Manager could not find your HOI4 workshop folder.
 echo See README.md for how to pass it with --workshop-dir.
 goto end
 
 :failed
 echo.
-echo The checker stopped before finishing - see the message above.
+echo HOI4 Mod Manager stopped before finishing - see the message above.
 echo No files were changed after that point.
 goto end
 
