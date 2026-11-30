@@ -10,9 +10,8 @@ A **Fix & Play** button, plus an optional desktop shortcut, that in one go:
 2. creates and updates the ugc mod files,
 3. then starts Hearts of Iron IV.
 
-Launching the game through it would mean never having to remember to open the checker after a game update.
+Launching the game through it would mean never having to remember to open the app after a game update.
 
-XX: warn when a mod's descriptor lists another mod it needs that isn't downloaded. Low priority: most HOI4 mods don't use dependencies, apart from big overhauls.
 ## Next up: playset viewer and creator
 
 **Before starting:** the user tries v1.6 on their PC and confirms that it shows their playset correctly (its name, which mods are turned on) and that turning a mod off in the app shows as off in the launcher. If anything is wrong, fix the reading/switching first (History → Activity log has the details).
