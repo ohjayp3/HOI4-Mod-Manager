@@ -1600,3 +1600,10 @@ class LocalModTests(Base):
         self.assertIn("YOUR OWN MODS (not from the Workshop; only listed, never changed): 2", out)
         self.assertIn("mine.mod  Mine", out)
         self.assertIn("broken.mod  Broken  - PROBLEM:", out)
+
+    @unittest.skipIf(sys.platform.startswith("win"), "symlinks need extra rights on Windows")
+    def test_a_link_into_a_workshop_mod_is_recognised(self):
+        self.add_mod("123", 'name="W"\n')
+        (self.mod_dir / "linked").symlink_to(self.workshop / "123", target_is_directory=True)
+        (self.mod_dir / "linked.mod").write_text('name="Linked"\npath="mod/linked"\n')
+        self.assertEqual(self.local()["linked.mod"].workshop_id, "123")

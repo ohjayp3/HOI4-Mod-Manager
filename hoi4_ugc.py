@@ -925,9 +925,9 @@ def scan_local(mod_dir: Path, workshop_dirs: Iterable[Path] = ()) -> List[LocalM
     except OSError:
         return []
     workshop_dirs = list(workshop_dirs)
-    workshop = [os.path.normcase(os.path.normpath(str(absolute(d)))) for d in workshop_dirs]
+    workshop = [_real(absolute(d)) for d in workshop_dirs]
     # Folders a mod's path= mustn't cover: reading them for details would mean reading everything.
-    must_not_contain = [_real(mod_dir), _real(base)] + [_real(absolute(d)) for d in workshop_dirs]
+    must_not_contain = [_real(mod_dir), _real(base)] + workshop
     found: List[LocalMod] = []
     for file in files:
         try:
@@ -969,10 +969,10 @@ def scan_local(mod_dir: Path, workshop_dirs: Iterable[Path] = ()) -> List[LocalM
                 mod.folder = None  # e.g. path="." or "C:/": details would have to read the whole drive
                 mod.detail = (f"It points to {mod.location}, a very broad folder (it holds your mod folder, a "
                               "Workshop folder or a whole drive), so its size, picture and conflicts aren't worked out.")
-            norm = normalise_location(mod.location, base)
+            # Into a downloaded Workshop mod's folder? (Links and junctions followed.)
             for d in workshop:
-                if _is_inside(norm, [d]) and norm != d:
-                    first = os.path.relpath(norm, d).split(os.sep)[0]
+                if _is_inside(real, [d]) and real != d:
+                    first = os.path.relpath(real, d).split(os.sep)[0]
                     if _DIGITS.fullmatch(first):
                         mod.workshop_id = first
                         break
@@ -1195,7 +1195,7 @@ def _read_run(folder: Path) -> Optional[HistoryRun]:
             if not isinstance(c, dict):
                 continue
             file, action, bak = c.get("file"), c.get("action"), c.get("backup")
-            if not (isinstance(file, str) and _UGC_NAME.fullmatch(file)) or action not in ("create", "update", "remove"):
+            if not (isinstance(file, str) and is_ugc_name(file)) or action not in ("create", "update", "remove"):
                 continue
             if file in seen:
                 continue  # the first entry for a file holds what was there before the run
@@ -1217,7 +1217,7 @@ def _read_run(folder: Path) -> Optional[HistoryRun]:
         baks = []
     first: Dict[str, Tuple[int, str]] = {}
     for bak in baks:
-        m2 = re.fullmatch(r"(ugc_[0-9]+\.mod)(?:\.(\d+))?\.bak", bak)
+        m2 = re.fullmatch(r"(ugc_[0-9]+\.mod)(?:\.(\d+))?\.bak", bak, re.IGNORECASE if os.name == "nt" else 0)
         if m2:
             n = int(m2.group(2) or 1)
             if m2.group(1) not in first or n < first[m2.group(1)][0]:

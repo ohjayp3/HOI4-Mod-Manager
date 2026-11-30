@@ -567,7 +567,8 @@ class Session:
             cached = self.details_cache
             if cached is not None and cached["checkId"] == checked["id"]:
                 return cached
-            files = self._mod_files(checked)
+            cache = self.files_cache  # the one this check's readings are kept in (a Check replaces it)
+            files = self._mod_files(checked, cache=cache)
             steam_times = self._steam_times(checked)
             # Your mod's own .mod file can list dependencies too. Added to a copy: the cached reading of the
             # folder is shared (two .mod files can point at one folder) and reused after Fix or Undo.
@@ -577,7 +578,7 @@ class Session:
                         files[mid], dependencies=files[mid].dependencies + [d for d in deps if d not in files[mid].dependencies])
             conflicts = core.find_conflicts(files, checked["names"])
             if conflicts is None:  # too many to compare: don't keep millions of paths around until the next Check
-                for info in list(files.values()) + list(self.files_cache.values()):
+                for info in list(files.values()) + list(cache.values()):
                     if info.game_files:
                         info.game_files = set()
                         info.too_many = True
@@ -612,9 +613,11 @@ class Session:
             self.details_cache = result
             return result
 
-    def _mod_files(self, checked: Dict[str, Any], workshop_only: bool = False) -> Dict[str, core.ModFiles]:
+    def _mod_files(self, checked: Dict[str, Any], workshop_only: bool = False,
+                   cache: Optional[Dict[str, core.ModFiles]] = None) -> Dict[str, core.ModFiles]:
         """Size, files and times of each mod of a check (call with details_lock held)."""
-        cache = self.files_cache  # a Check replaces it; results read before that mustn't go in the new one
+        if cache is None:
+            cache = self.files_cache  # a Check replaces it; results read before that mustn't go in the new one
         files: Dict[str, core.ModFiles] = {}
         budget = core.MAX_CONFLICT_FILES  # game file paths kept for the whole library, not per mod
         for wid, folder in sorted(checked["folders"].items()):
