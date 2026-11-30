@@ -872,6 +872,90 @@ _RUN_ID = re.compile(r"(\d{8})-(\d{6})(?:-(\d+))?")
 _UGC_NAME = re.compile(r"ugc_[0-9]+\.mod")
 
 
+# --------------------------------------------------------------------------
+# Your own mods (not from the Workshop): only read, never changed
+# --------------------------------------------------------------------------
+
+LOCAL_ID_PREFIX = "local:"
+
+
+@dataclass
+class LocalMod:
+    """A mod the launcher loads from a ``.mod`` file that isn't a ugc file, e.g. one you made."""
+    file: Path                     # its .mod file in the mod folder
+    name: str
+    status: str                    # local (its folder or zip is there) | local-missing | error
+    detail: str = ""
+    location: Optional[str] = None  # path= or archive= as written
+    folder: Optional[Path] = None   # its folder on disk (None for a zip, or when missing)
+    supported_version: Optional[str] = None
+    dependencies: List[str] = field(default_factory=list)  # names, lower-case
+    workshop_id: Optional[str] = None  # set when it points into a downloaded Workshop mod's folder
+    problems: List[str] = field(default_factory=list)
+
+    @property
+    def id(self) -> str:
+        return LOCAL_ID_PREFIX + self.file.name
+
+
+def scan_local(mod_dir: Path, workshop_dirs: Iterable[Path] = ()) -> List[LocalMod]:
+    """Every ``.mod`` file in the mod folder that isn't a ugc file, and where it points.
+
+    Nothing is ever written: these mods are only shown so you're aware of them.
+    """
+    mod_dir = absolute(mod_dir)
+    base = mod_dir.parent  # relative paths in .mod files are relative to the game's user folder
+    try:
+        files = sorted(p for p in mod_dir.glob("*.mod") if not _UGC_NAME.fullmatch(p.name))
+    except OSError:
+        return []
+    workshop = [os.path.normcase(os.path.normpath(str(absolute(d)))) for d in workshop_dirs]
+    found: List[LocalMod] = []
+    for file in files:
+        try:
+            if not file.is_file():
+                continue
+            text = read_text(file)
+        except OSError as exc:
+            found.append(LocalMod(file, file.stem, "error", detail=f"cannot read: {describe_os_error(exc)}"))
+            continue
+        pairs, problems = parse_pairs(text)
+        info = parse_descriptor(text)
+        mod = LocalMod(file, mod_name(text, file.stem), "local", problems=problems,
+                       supported_version=info.get("supported_version"))
+        for pair in pairs:
+            if pair.key.lower() == "dependencies" and pair.value is None:
+                mod.dependencies += [n for n in _block_names(pair.raw) if n not in mod.dependencies]
+        key = "path" if info.get("path") else "archive" if info.get("archive") else None
+        if key is None:
+            mod.status = "local-missing"
+            mod.detail = "Its .mod file has no path= or archive= line, so the launcher can't load it."
+            found.append(mod)
+            continue
+        mod.location = info[key]
+        disk = location_on_disk(mod.location, base)
+        exists = _exists(disk)
+        if exists is None:
+            mod.status, mod.detail = "error", f"couldn't check {mod.location}"
+        elif not exists:
+            mod.status = "local-missing"
+            mod.detail = f"It points to {mod.location}, which doesn't exist, so the launcher can't load it."
+        elif key == "path" and not disk.is_dir():
+            mod.status = "local-missing"
+            mod.detail = f"path= should be a folder, but {mod.location} is a file."
+        else:
+            mod.folder = disk if key == "path" else None
+            norm = normalise_location(mod.location, base)
+            for d in workshop:
+                if _is_inside(norm, [d]) and norm != d:
+                    first = os.path.relpath(norm, d).split(os.sep)[0]
+                    if _DIGITS.fullmatch(first):
+                        mod.workshop_id = first
+                        break
+        found.append(mod)
+    return found
+
+
 class Backup:
     """Keeps a copy of every ugc file before it is overwritten or removed, and a
     record (``changes.json``) of what the run did, so it can be undone later."""
@@ -1403,6 +1487,29 @@ def find_conflicts(mods: Dict[str, ModFiles], names: Optional[Dict[str, str]] = 
     return result
 
 
+def based_on(mine: ModFiles, dependencies: Iterable[str], workshop: Dict[str, ModFiles],
+             names: Dict[str, str]) -> Optional[Tuple[str, str]]:
+    """Which downloaded Workshop mod one of your own mods is based on: ``(id, how)``.
+
+    ``how`` is "dependencies" when your mod lists it by name, or "files" when at
+    least half of your mod's game files are also in it (the one sharing most wins).
+    """
+    wanted = set(dependencies)
+    for wid in sorted(workshop):
+        if names.get(wid, "").strip().lower() in wanted:
+            return wid, "dependencies"
+    if not mine.game_files:
+        return None
+    best, shared = None, 0
+    for wid in sorted(workshop):
+        n = len(mine.game_files & workshop[wid].game_files)
+        if n > shared:
+            best, shared = wid, n
+    if best is not None and shared * 2 >= len(mine.game_files):
+        return best, "files"
+    return None
+
+
 def find_thumbnail(folder: Path) -> Optional[Path]:
     """The mod's preview picture (its descriptor's ``picture``, else thumbnail.png), if safe to show."""
     names: List[str] = []
@@ -1701,6 +1808,20 @@ def print_report(results: List[ModStatus], verbose: bool = False, brief: bool = 
     print("\n" + summary_line(results))
 
 
+def print_local(mods: List[LocalMod]) -> None:
+    """Your own (non-Workshop) mods: listed so you're aware of them, never changed."""
+    if not mods:
+        return
+    print(f"\nYOUR OWN MODS (not from the Workshop; only listed, never changed): {len(mods)}")
+    for m in mods:
+        line = f"  {m.file.name}  {m.name}"
+        if m.status != "local":
+            line += f"  - PROBLEM: {m.detail}"
+        elif m.workshop_id:
+            line += f"  - points into the downloaded Workshop mod {m.workshop_id}"
+        print(line)
+
+
 # --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
@@ -1778,6 +1899,8 @@ def _run(args: argparse.Namespace) -> int:
 
     results = scan(workshop_dirs, mod_dir, emptied)
     print_report(results, verbose=args.verbose, brief=args.brief)
+    if not args.brief and mod_dir_exists:
+        print_local(scan_local(mod_dir, workshop_dirs))
     had_errors = any(r.status == "error" for r in results)
 
     if args.check:

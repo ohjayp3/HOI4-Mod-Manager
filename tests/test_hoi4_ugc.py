@@ -1486,3 +1486,91 @@ class OnlineTests(unittest.TestCase):
             for _ in replies:
                 with self.assertRaises(hoi4_ugc.OnlineError):
                     hoi4_ugc.fetch_workshop_details(["1"])
+
+
+class LocalModTests(Base):
+    """Your own mods (a .mod file that isn't a ugc file): listed, never changed."""
+
+    def own_mod(self, name, outer, files=None):
+        folder = self.mod_dir / name
+        for rel, data in (files or {}).items():
+            path = folder / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(data, encoding="utf-8")
+        (self.mod_dir / f"{name}.mod").write_text(outer, encoding="utf-8")
+        return folder
+
+    def local(self):
+        return {m.file.name: m for m in hoi4_ugc.scan_local(self.mod_dir, [self.workshop])}
+
+    def test_kinds_of_own_mods(self):
+        folder = self.own_mod("mine", 'name="My Mod"\npath="mod/mine"\nsupported_version="1.14.*"\n'
+                                      'dependencies={ "Big Mod" }\n', {"descriptor.mod": 'name="My Mod"\n'})
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (self.mod_dir / "absolute.mod").write_text(f'name="Abs"\npath="{elsewhere.as_posix()}"\n')
+        (self.mod_dir / "zipped.zip").write_bytes(b"PK")
+        (self.mod_dir / "zipped.mod").write_text('name="Zip"\narchive="mod/zipped.zip"\n')
+        (self.mod_dir / "gone.mod").write_text('name="Gone"\npath="mod/not-here"\n')
+        (self.mod_dir / "nopath.mod").write_text('name="No path"\n')
+        (self.mod_dir / "afile.mod").write_text('name="A file"\npath="mod/zipped.zip"\n')
+        self.write_ugc("5", 'name="Workshop"\npath="x"\n')  # ugc files aren't your own mods
+        found = self.local()
+        self.assertEqual(sorted(found), ["absolute.mod", "afile.mod", "gone.mod", "mine.mod", "nopath.mod", "zipped.mod"])
+        mine = found["mine.mod"]
+        self.assertEqual((mine.status, mine.name, mine.folder, mine.supported_version, mine.dependencies, mine.id),
+                         ("local", "My Mod", folder, "1.14.*", ["big mod"], "local:mine.mod"))
+        self.assertEqual((found["absolute.mod"].status, found["absolute.mod"].folder), ("local", elsewhere))
+        self.assertEqual((found["zipped.mod"].status, found["zipped.mod"].folder), ("local", None))
+        for name in ("gone.mod", "nopath.mod", "afile.mod"):
+            self.assertEqual(found[name].status, "local-missing", name)
+            self.assertIn("launcher can't load it" if name != "afile.mod" else "is a file", found[name].detail)
+
+    def test_pointing_into_a_workshop_mod(self):
+        self.add_mod("123", 'name="W"\n')
+        (self.mod_dir / "copy.mod").write_text(f'name="Copy"\npath="{(self.workshop / "123").as_posix()}"\n')
+        self.assertEqual(self.local()["copy.mod"].workshop_id, "123")
+
+    def test_unreadable_and_odd_names(self):
+        (self.mod_dir / "émoji ✓.mod").write_text('name="Ünïcode"\npath="mod/x"\n', encoding="utf-8")
+        (self.mod_dir / "folder.mod").mkdir()  # a folder named like a .mod file is skipped
+        found = self.local()
+        self.assertEqual(list(found), ["émoji ✓.mod"])
+        self.assertEqual(found["émoji ✓.mod"].name, "Ünïcode")
+        with mock.patch.object(hoi4_ugc, "read_text", side_effect=PermissionError(13, "Permission denied")):
+            self.assertEqual(self.local()["émoji ✓.mod"].status, "error")
+        self.assertEqual(hoi4_ugc.scan_local(self.root / "no-such-folder"), [])
+
+    def test_fix_and_prune_never_touch_your_own_mods(self):
+        self.add_mod("1", 'name="A"\n')
+        self.write_ugc("9", f'name="Gone"\npath="{(self.workshop / "9").as_posix()}"\n')  # an orphan to prune
+        self.own_mod("mine", 'name="Mine"\npath="mod/mine"\n', {"common/a.txt": "x"})
+        (self.mod_dir / "broken.mod").write_text('name="Broken"\npath="mod/nowhere"\n')
+        before = {p.name: p.read_bytes() for p in self.mod_dir.glob("*.mod") if not p.name.startswith("ugc_")}
+        quiet(hoi4_ugc.apply, hoi4_ugc.scan([self.workshop], self.mod_dir), self.mod_dir, prune=True, dry_run=False)
+        after = {p.name: p.read_bytes() for p in self.mod_dir.glob("*.mod") if not p.name.startswith("ugc_")}
+        self.assertEqual(after, before)
+        self.assertTrue((self.mod_dir / "mine" / "common" / "a.txt").exists())
+        self.assertFalse((self.mod_dir / "ugc_9.mod").exists())  # the orphan was pruned, as before
+        self.assertEqual(sorted(c.file for r in hoi4_ugc.list_history(self.mod_dir) for c in r.changes),
+                         ["ugc_1.mod", "ugc_9.mod"])
+
+    def test_based_on(self):
+        mine = hoi4_ugc.ModFiles(game_files={"common/a.txt", "common/b.txt", "common/c.txt", "common/mine.txt"})
+        workshop = {"1": hoi4_ugc.ModFiles(game_files={"common/a.txt"}),
+                    "2": hoi4_ugc.ModFiles(game_files={"common/a.txt", "common/b.txt", "common/z.txt"}),
+                    "3": hoi4_ugc.ModFiles(game_files={"common/a.txt", "common/b.txt"})}
+        names = {"1": "Big Mod", "2": "Two", "3": "Three"}
+        self.assertEqual(hoi4_ugc.based_on(mine, ["big mod"], workshop, names), ("1", "dependencies"))
+        self.assertEqual(hoi4_ugc.based_on(mine, [], workshop, names), ("2", "files"))  # most shared; ties: lowest id
+        del workshop["2"], workshop["3"]
+        self.assertIsNone(hoi4_ugc.based_on(mine, [], workshop, names))  # 1 of 4 files: not enough
+        self.assertIsNone(hoi4_ugc.based_on(hoi4_ugc.ModFiles(), [], workshop, names))
+
+    def test_command_line_lists_your_own_mods(self):
+        self.own_mod("mine", 'name="Mine"\npath="mod/mine"\n', {"descriptor.mod": 'name="Mine"\n'})
+        (self.mod_dir / "broken.mod").write_text('name="Broken"\n')
+        code, out = run_main(self.args("--check"))
+        self.assertIn("YOUR OWN MODS (not from the Workshop; only listed, never changed): 2", out)
+        self.assertIn("mine.mod  Mine", out)
+        self.assertIn("broken.mod  Broken  - PROBLEM:", out)

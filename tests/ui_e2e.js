@@ -349,6 +349,34 @@ function startServer(ws, md, base, env = {}) {
       "switching off removes the online information");
     ok(await page.locator(".mod").count() === await page.evaluate(() => state.check.mods.length), "and the full list is back");
 
+    // Your own mod (not from the Workshop): listed under "Your mods", based on Gamma, never changed.
+    ok(await page.locator('.tile[data-s="local"]').count() === 0, "no Your mods tile without own mods");
+    const mine = path.join(md, "my_edit");
+    fs.mkdirSync(path.join(mine, "common", "ideas"), { recursive: true });
+    fs.writeFileSync(path.join(mine, "common", "ideas", "shared.txt"), "my version");
+    fs.writeFileSync(path.join(mine, "common", "ideas", "mine.txt"), "mine");
+    const longAgo = new Date("2020-01-01T00:00:00Z");
+    for (const f of ["shared.txt", "mine.txt"]) fs.utimesSync(path.join(mine, "common", "ideas", f), longAgo, longAgo);
+    const outer = 'name="My Gamma Edit"\npath="mod/my_edit"\nsupported_version="1.14.*"\n';
+    fs.writeFileSync(path.join(md, "my_edit.mod"), outer);
+    await page.click("#check");
+    await page.waitForSelector('.mod:has(.name:text-is("My Gamma Edit"))');
+    ok((await page.innerText('.tile[data-s="local"]')).includes("1"), "Your mods tile counts it");
+    const row = '.mod:has(.name:text-is("My Gamma Edit"))';
+    ok((await page.innerText(`${row} .pill`)) === "Your mod" && (await page.innerText(`${row} .meta`)).includes("my_edit.mod"),
+      "own mod is labelled and shows its file");
+    const badge = await page.waitForSelector(`${row} .upd.base`, { timeout: 5000 }).then(() => true, () => false);
+    ok(badge, "base updated badge shown");
+    await page.click(`${row} > button`);
+    const more = await page.innerText(`${row} .more`);
+    ok(more.includes("Based on Gamma Mod") && more.includes("after you last changed this mod"), "based-on and its update explained");
+    ok(!more.includes("Open on Steam Workshop"), "no Workshop link for your own mod");
+    await page.click(`${row} > button`);
+    await page.click('.tile[data-s="local"]');
+    ok(await page.locator(".mod").count() === 1, "Your mods tile filters to your own mods");
+    await page.click('.tile[data-s="local"]');
+    ok(fs.readFileSync(path.join(md, "my_edit.mod"), "utf8") === outer, "own mod's file untouched");
+
     await page.setViewportSize({ width: 390, height: 800 });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
     ok(!overflow, "no sideways scrolling on a narrow window");

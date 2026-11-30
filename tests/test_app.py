@@ -850,3 +850,66 @@ class OnlineTests(ServerTestCase):
                         {"kind": "url", "url": "https://evil.example"}, {}):
                 self.assertEqual(self.post("/api/open-url", bad)[0], 400)
             self.assertEqual(opened.call_count, 2)
+
+
+class LocalModTests(ServerTestCase):
+    def own_mod(self, name, outer, files):
+        folder = self.mod_dir / name
+        for rel, data in files.items():
+            path = folder / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data if isinstance(data, bytes) else data.encode())
+        (self.mod_dir / f"{name}.mod").write_text(outer, encoding="utf-8")
+        return folder
+
+    def test_your_own_mods_are_listed_with_details_and_never_changed(self):
+        base = self.add_mod("1", 'name="Big Mod"\nsupported_version="1.14.*"\n')
+        (base / "common" / "ideas").mkdir(parents=True)
+        for n in range(3):
+            (base / "common" / "ideas" / f"{n}.txt").write_text("orig")
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 30
+        mine = self.own_mod("mine", 'name="My Edit"\npath="mod/mine"\nsupported_version="1.14.*"\n',
+                            {"descriptor.mod": 'name="My Edit"\n', "thumbnail.png": png,
+                             "common/ideas/0.txt": "mine", "common/ideas/1.txt": "mine"})
+        old = time.time() - 30 * 86400  # you last changed your mod a month ago; Big Mod is newer
+        for p in mine.rglob("*"):
+            os.utime(p, (old, old))
+        (self.mod_dir / "broken.mod").write_text('name="Broken"\npath="mod/nowhere"\n')
+        outer_before = (self.mod_dir / "mine.mod").read_bytes()
+
+        check = self.check()
+        mods = {m["id"]: m for m in check["mods"]}
+        self.assertEqual((mods["local:mine.mod"]["status"], mods["local:mine.mod"]["local"],
+                          mods["local:mine.mod"]["file"], mods["local:mine.mod"]["name"]),
+                         ("local", True, "mine.mod", "My Edit"))
+        self.assertIn("never changes it", mods["local:mine.mod"]["details"])
+        self.assertEqual(mods["local:broken.mod"]["status"], "local-missing")
+        self.assertEqual((check["counts"]["local"], check["counts"]["local-missing"], check["counts"]["missing"]),
+                         (1, 1, 1))
+
+        details = self.post("/api/details", {"checkId": check["checkId"]})[1]
+        d = details["mods"]["local:mine.mod"]
+        self.assertEqual(d["basedOn"]["id"], "1")
+        self.assertEqual((d["basedOn"]["name"], d["basedOn"]["how"], d["basedOn"]["newer"]), ("Big Mod", "files", True))
+        self.assertEqual(d["conflicts"][0]["id"], "1")  # using both in one playset would clash
+        self.assertEqual(d["conflicts"][0]["files"], 2)
+        self.assertNotIn("local:broken.mod", details["mods"])  # nothing to read for it
+        status, body, _ = self.request("GET", f"/thumb?id=local:mine.mod&v={d['thumb']}", custom=False)
+        self.assertEqual((status, body), (200, png))
+        self.assertEqual(self.request("GET", f"/thumb?id=local:other.mod&v={d['thumb']}", custom=False)[0], 404)
+
+        fixed = self.post("/api/apply", self.folders(checkId=check["checkId"], prune=True))[1]
+        self.assertEqual(fixed["failures"], 0)
+        self.assertEqual((self.mod_dir / "mine.mod").read_bytes(), outer_before)
+        self.assertTrue((self.mod_dir / "broken.mod").exists())
+        self.assertEqual(sorted(p.name for p in self.mod_dir.glob("*.mod")), ["broken.mod", "mine.mod", "ugc_1.mod"])
+
+    def test_a_mod_that_lists_its_base_is_not_a_conflict(self):
+        base = self.add_mod("1", 'name="Big Mod"\n')
+        (base / "common").mkdir()
+        (base / "common" / "a.txt").write_text("orig")
+        self.own_mod("sub", 'name="Sub"\npath="mod/sub"\ndependencies={ "Big Mod" }\n', {"common/a.txt": "mine"})
+        check = self.check()
+        d = self.post("/api/details", {"checkId": check["checkId"]})[1]["mods"]["local:sub.mod"]
+        self.assertEqual((d["basedOn"]["how"], d["conflicts"][0]["intended"]), ("dependencies", True))
+        self.assertFalse(d["basedOn"]["newer"])  # just written: not older than Big Mod
