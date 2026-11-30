@@ -439,11 +439,11 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
     </div>
   </header>
 
-  <nav class="tabs glass" role="tablist" aria-label="Sections">
+  <div class="tabs glass" role="tablist" aria-label="Sections">
     <button class="tab" role="tab" id="tab-mods" aria-controls="panel-mods" aria-selected="true" data-tab="mods" type="button">Mods</button>
     <button class="tab" role="tab" id="tab-history" aria-controls="panel-history" aria-selected="false" data-tab="history" type="button" tabindex="-1">History</button>
     <button class="tab" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" data-tab="settings" type="button" tabindex="-1">Settings</button>
-  </nav>
+  </div>
 
   <div class="notice app-update" id="app-update" role="status" hidden></div>
 
@@ -609,7 +609,7 @@ const ICONS = {
 
 // gen changes whenever the folders change, so late answers for old folders are ignored.
 const state = { check: null, details: null, detailsLoading: false, updates: null, updatesLoading: false,
-  online: { modUpdates: false, appUpdates: false, version: "" }, tab: "mods", noWorkshop: false, sort: "status", filter: "all", query: "", busy: false, browsing: false, gen: 0, open: new Set(), closed: false };
+  online: { modUpdates: false, appUpdates: false, version: "" }, tab: "mods", noWorkshop: false, checking: false, sort: "status", filter: "all", query: "", busy: false, browsing: false, gen: 0, open: new Set(), closed: false };
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -683,7 +683,9 @@ function sheet({ title, body, icon = "info", tone = "all", buttons }) {
       resolve(value);
       // Return focus where it was, or to Check mods if that button is now disabled/hidden.
       setTimeout(() => {
-        const target = lastFocus && lastFocus.isConnected && !lastFocus.disabled && lastFocus.offsetParent !== null ? lastFocus : $("check");
+        const usable = (e) => e && e.isConnected && !e.disabled && e.offsetParent !== null;
+        // Back where it was; else the selected tab (always visible, unlike buttons in other tabs).
+        const target = usable(lastFocus) ? lastFocus : document.querySelector('.tab[aria-selected="true"]');
         target.focus();
       }, 0);
     };
@@ -961,16 +963,17 @@ function renderFilters() {
 /* Small icons on a row for things worth a look; the full story is in the details. */
 function flags(m) {
   const out = [];
-  const add = (kind, icon, text) => out.push(el("span", { class: "flag", "data-s": kind, "data-flag": kind, role: "img", title: text, "aria-label": text }, svg(icon)));
-  if (isVersionMismatch(m)) add("version", "warn", versionText(m));
-  if (hasConflict(m)) add("conflict", "conflict", "May conflict with other mods. Open for details.");
+  // Short label for screen readers (the full story is in the details); the longer text shows on hover.
+  const add = (kind, icon, label, text) => out.push(el("span", { class: "flag", "data-s": kind, "data-flag": kind, role: "img", title: text, "aria-label": label }, svg(icon)));
+  if (isVersionMismatch(m)) add("version", "warn", "Other game version", versionText(m));
+  if (hasConflict(m)) add("conflict", "conflict", "May conflict", "May conflict with other mods. Open for details.");
   const u = updateOf(m);
-  if (u && u.state === "update") add("update", "download", "A newer version is on the Steam Workshop. Open for details.");
-  if (u && u.state === "maybe") add("update", "download", "May have a newer version on the Steam Workshop (judged from file dates). Open for details.");
-  if (u && u.state === "gone") add("gone", "info", "Not on the Steam Workshop any more (removed or made private).");
+  if (u && u.state === "update") add("update", "download", "Update on Workshop", "A newer version is on the Steam Workshop. Open for details.");
+  if (u && u.state === "maybe") add("update", "download", "Maybe an update", "May have a newer version on the Steam Workshop (judged from file dates). Open for details.");
+  if (u && u.state === "gone") add("gone", "info", "Not on Workshop", "Not on the Steam Workshop any more (removed or made private).");
   const b = baseOf(m);
-  if (b && b.newer) add("base", "download", `${b.name} was updated after you last changed this mod. Open for details.`);
-  if (m.problems.length) add("descriptor", "warn", "This mod's descriptor.mod is malformed. Open for details.");
+  if (b && b.newer) add("base", "download", "Base mod updated", `${b.name} was updated after you last changed this mod. Open for details.`);
+  if (m.problems.length) add("descriptor", "warn", "Descriptor problem", "This mod's descriptor.mod is malformed. Open for details.");
   return out;
 }
 
@@ -1038,7 +1041,8 @@ function renderSummary() {
   const fixN = (c.missing || 0) + (c.outdated || 0);
   const orphanN = c.orphan || 0;
   for (const b of document.querySelectorAll("#history-list .btn")) b.disabled = state.busy || state.closed || !state.historyFolder;
-  const locked = state.busy || state.browsing || state.closed;
+  // Folders can be changed while a check runs (its answer is then dropped), not during a fix or undo.
+  const locked = (state.busy && !state.checking) || state.browsing || state.closed;
   for (const id of ["workshop", "moddir", "gamedir"]) $(id).readOnly = locked;
   for (const b of document.querySelectorAll("[data-browse]")) b.disabled = locked;
   $("fix").hidden = !fixN; $("prune").hidden = !orphanN; $("open").hidden = !state.check;
@@ -1077,7 +1081,7 @@ function renderSummary() {
     sub.textContent = (what.length ? what.join(", ") + ". " : "") + "Everything is backed up first, so you can undo it in History.";
   } else {
     box.dataset.s = problems ? "error" : "ok";
-    title.textContent = problems ? `All fixed, but ${problems} mod${problems === 1 ? "" : "s"} need${problems === 1 ? "s" : ""} a look` : "All good";
+    title.textContent = problems ? `Nothing to fix, but ${problems} mod${problems === 1 ? "" : "s"} need${problems === 1 ? "s" : ""} a look` : "All good";
     sub.textContent = problems ? "Open Needs attention below to see why." : "Every downloaded mod has an up-to-date file for the launcher.";
   }
 }
@@ -1101,7 +1105,7 @@ function showTab(name) {
 async function check() {
   if (state.busy || state.browsing || state.closed) return;
   const gen = state.gen;
-  state.busy = true; renderSummary();
+  state.busy = true; state.checking = true; renderSummary();
   setLoading($("check"), true, "Checking…");
   if (state.check) $("mods").replaceChildren(...Array.from({ length: 6 }, () => el("li", { class: "skeleton" })));
   $("empty").hidden = true;
@@ -1119,9 +1123,11 @@ async function check() {
     state.check = null;
     await errorSheet(err);
   } finally {
-    state.busy = false;
-    setLoading($("check"), false, state.check ? "Check again" : "Check mods");
-    render();
+    if (gen === state.gen) {  // a check started after the folders changed isn't this one's to end
+      state.busy = false; state.checking = false;
+      setLoading($("check"), false, state.check ? "Check again" : "Check mods");
+      render();
+    }
   }
 }
 
@@ -1197,7 +1203,7 @@ function showOutcome(result) {
 }
 
 async function browse(kind) {
-  if (state.busy || state.browsing || state.closed) return;
+  if ((state.busy && !state.checking) || state.browsing || state.closed) return;
   const input = { workshop: $("workshop"), moddir: $("moddir"), game: $("gamedir") }[kind];
   state.browsing = true; renderSummary();
   const hint = setTimeout(() => toast("A folder window is open. If you can't see it, look behind this window or on the taskbar."), 1500);
@@ -1255,7 +1261,7 @@ function renderHistory(h) {
   const box = $("history-list");
   const parts = [];
   if (!h.runs.length) {
-    parts.push(el("p", { class: "history-empty", text: "Nothing yet." }));
+    parts.push(el("p", { class: "history-empty", text: "Nothing yet. Changes the checker makes will be listed here." }));
   }
   for (const run of h.runs) {
     const counts = {};
@@ -1322,7 +1328,8 @@ function invalidate() {
   state.gen++;
   state.noWorkshop = !workshopDirs().length;
   loadHistorySoon();
-  if (!state.check && !state.busy) return;
+  if (!state.check && !state.busy) { renderSummary(); return; }
+  if (state.checking) { state.busy = false; state.checking = false; }  // that check's answer will be dropped
   state.check = null; state.filter = "all";
   toast("Folders changed. Press Check mods again.", "fix");
   setLoading($("check"), false, "Check mods");
@@ -1383,11 +1390,12 @@ async function start() {
   const tabs = [...document.querySelectorAll(".tab")];
   for (const t of tabs) {
     t.addEventListener("click", () => showTab(t.dataset.tab));
-    t.addEventListener("keydown", (e) => {  // arrow keys move between tabs
-      const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-      if (!step) return;
-      const next = tabs[(tabs.indexOf(t) + step + tabs.length) % tabs.length];
-      showTab(next.dataset.tab); next.focus();
+    t.addEventListener("keydown", (e) => {  // arrow keys, Home and End move between tabs
+      const i = tabs.indexOf(t);
+      const to = { ArrowRight: (i + 1) % tabs.length, ArrowLeft: (i - 1 + tabs.length) % tabs.length, Home: 0, End: tabs.length - 1 }[e.key];
+      if (to === undefined) return;
+      e.preventDefault();
+      showTab(tabs[to].dataset.tab); tabs[to].focus();
     });
   }
   $("fix").addEventListener("click", () => apply(false));

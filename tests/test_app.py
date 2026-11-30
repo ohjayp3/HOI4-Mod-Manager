@@ -224,6 +224,9 @@ class ApiTests(ServerTestCase):
         gog = Path(self.tmp.name) / "GOG" / "Hearts of Iron IV"
         gog.mkdir(parents=True)
         (gog / "launcher-settings.json").write_text('{"rawVersion": "1.20.1.0"}', encoding="utf-8")
+        # Folders the user chose (not the ones found automatically).
+        self.session.auto_dirs = [Path(self.tmp.name) / "found" / "394360"]
+        self.session.default_mod_dir = Path(self.tmp.name) / "found" / "mod"
         self.post("/api/check", self.folders(gameDir=str(gog)))
         saved = json.loads(settings.read_text(encoding="utf-8"))
         self.assertEqual(saved, {"workshopDirs": [str(self.workshop)], "modDir": str(self.mod_dir), "gameDir": str(gog)})
@@ -236,6 +239,17 @@ class ApiTests(ServerTestCase):
         settings.write_text(json.dumps({"workshopDirs": [str(self.workshop / "gone")], "gameDir": "/nope"}))
         state = self.post("/api/state")[1]
         self.assertEqual((state["workshopDirs"], state["gameDir"], state["remembered"]), ([], "", False))
+
+    def test_folders_found_automatically_are_not_saved(self):
+        settings = Path(self.tmp.name) / "config" / "settings.json"
+        self.session.settings_file = settings
+        self.post("/api/check", self.folders())  # the same folders the checker found itself
+        saved = json.loads(settings.read_text(encoding="utf-8"))
+        self.assertEqual((saved["workshopDirs"], saved["modDir"]), ([], ""))  # looked for again next time
+        self.session.explicit_folders = False
+        state = self.post("/api/state")[1]
+        self.assertEqual((state["workshopDirs"], state["modDir"], state["remembered"]),
+                         ([str(self.workshop)], str(self.mod_dir), False))
 
     def steam_game(self, platform):
         game = core.library_of(self.workshop) / "steamapps" / "common" / "Hearts of Iron IV"

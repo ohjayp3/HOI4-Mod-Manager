@@ -167,6 +167,29 @@ function startServer(ws, md, base, env = {}) {
     await page.unroute("**/api/check");
     await fillFolder("#moddir", md);
 
+    // Without a workshop folder the summary points to Settings; typing one in updates it.
+    await fillFolder("#workshop", "");
+    await tab("mods");
+    ok((await page.innerText("#summary-title")) === "Choose your workshop folder" && await page.isVisible("#go-settings"), "no workshop folder: summary points to Settings");
+    await page.click("#go-settings");
+    ok(await page.isVisible("#panel-settings") && await page.evaluate(() => document.activeElement.id) === "workshop", "Open Settings goes to the workshop folder box");
+    await page.fill("#workshop", ws);
+    await tab("mods");
+    ok((await page.innerText("#summary-sub")).includes("folders changed") && await page.isHidden("#go-settings"), "summary updates once a folder is typed in");
+
+    // Folders can be changed while a check runs; that check's answer is then dropped.
+    await page.route("**/api/check", async (route) => { await new Promise((r) => setTimeout(r, 1000)); await route.continue(); });
+    await page.click("#check");
+    await tab("settings");
+    ok(!(await page.getAttribute("#moddir", "readonly") !== null), "folder boxes can be edited during a check");
+    await page.fill("#moddir", md + " ");
+    await page.fill("#moddir", md);
+    await page.waitForTimeout(1300);
+    await tab("mods");
+    ok(await page.isHidden("#list-card") && !(await page.isDisabled("#check")), "the old check's answer is dropped and Check mods can be pressed");
+    await page.unroute("**/api/check");
+
+    await tab("settings");
     await page.focus("#moddir");
     await page.keyboard.press("Enter");
     await page.waitForSelector(".mod");
@@ -275,6 +298,9 @@ function startServer(ws, md, base, env = {}) {
     ok(fs.readdirSync(path.join(md, "ugc_backups")).length >= 1, "backup folder created");
     await page.click("#sheet-buttons .primary");
     ok((await page.innerText("#summary-title")) === "All good", "summary says all good when nothing needs doing");
+    await page.click(chip("attention"));
+    ok((await page.innerText("#empty")).includes("Nothing needs attention"), "Needs attention says so when it's empty");
+    await page.click(chip("all"));
 
     await fillFolder("#moddir", path.join(base, "elsewhere", "mod"));
     await tab("mods");
@@ -346,6 +372,19 @@ function startServer(ws, md, base, env = {}) {
     await page.waitForSelector("#details-note:not([hidden])");
     ok((await page.innerText("#details-note")).includes("too many files"), "skipped conflict check is explained");
     await page.unroute("**/api/details");
+
+    // An error from a Settings switch: the sheet explains it, and focus isn't lost afterwards.
+    await page.route("**/api/settings", (route) => route.fulfill({ status: 500, json: { error: "settings", message: "Couldn't save that setting (test)." } }));
+    await tab("settings");
+    await page.click("label:has(#mod-updates)");
+    await page.waitForSelector("#scrim.show");
+    ok((await page.innerText("#sheet-body")).includes("Couldn't save that setting"), "a failed setting is explained");
+    await page.click("#sheet-buttons .primary");
+    await page.waitForTimeout(50);
+    ok(await page.evaluate(() => document.activeElement !== document.body && document.activeElement.offsetParent !== null), "focus lands on something visible after the sheet");
+    ok(!(await page.isChecked("#mod-updates")), "the switch goes back off");
+    await page.unroute("**/api/settings");
+    await tab("mods");
 
     // Optional online checks: off until switched on; nothing is asked before that.
     ok(fakes.asked.length === 0, "nothing goes online until a switch is turned on");

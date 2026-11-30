@@ -527,9 +527,11 @@ class Session:
             result = self._result(results, mod_dir, dirs, emptied, game_dir)
             found = Path(result["game"]["folder"]) if result["game"] else game_dir
             result["launcher"] = self._launcher(found)
-        # Remember these folders for next time.
-        self._save(workshopDirs=[str(d) for d in dirs], modDir=str(mod_dir),
-                   gameDir=str(game_dir) if game_dir else "")
+        # Remember the folders you chose for next time. Folders that were simply found automatically
+        # aren't saved, so they're looked for again (e.g. a Steam library added later is picked up).
+        chosen_dirs = [] if [str(d) for d in dirs] == auto else [str(d) for d in dirs]
+        chosen_mod = "" if mod_dir == self.default_mod_dir else str(mod_dir)
+        self._save(workshopDirs=chosen_dirs, modDir=chosen_mod, gameDir=str(game_dir) if game_dir else "")
         return result
 
     def apply(self, body: Dict[str, Any]) -> Dict[str, Any]:
