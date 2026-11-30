@@ -123,8 +123,11 @@ function startServer(ws, md, base, env = {}) {
     ok(new URL(page.url()).search === "", "one-time start-up code is removed from the address");
     await page.waitForFunction(() => document.getElementById("moddir").value !== "");
     ok(await page.inputValue("#workshop") === ws, "workshop folder filled in");
-    ok((await page.innerText("#summary-title")).includes("Ready when you are") && await page.isHidden("#list-card"), "before checking: one clear next step");
-    ok(await page.isHidden("#fix") && await page.isHidden("#prune"), "no fix buttons before a check");
+    // Checking only reads, so it starts by itself; fixing waits for the user.
+    const autoChecked = await page.waitForSelector(".mod", { timeout: 15000 }).then(() => true, () => false);
+    ok(autoChecked && (await page.innerText("#summary-title")).includes("need fixing"), "mods are checked as soon as the window opens");
+    ok(!fs.existsSync(path.join(md, "ugc_100.mod")) && fs.existsSync(path.join(md, "ugc_900.mod")), "the automatic check changes nothing");
+    ok(await page.isVisible("#fix") && (await page.innerText("#check")).includes("Check again"), "fixing still waits for you");
     ok(await page.isVisible("#panel-mods") && await page.isHidden("#panel-settings") && await page.isHidden("#panel-history"), "Mods tab shown first");
     ok(!(await page.isVisible("#local-tip")), "offline explanation hidden until asked for");
     await page.hover(".local-chip");

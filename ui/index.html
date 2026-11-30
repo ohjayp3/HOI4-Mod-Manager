@@ -1063,6 +1063,7 @@ function renderSummary() {
     } else {
       title.textContent = "Ready when you are";
       sub.replaceChildren("Press ", el("b", { text: "Check mods" }), " to see the status of every mod. Nothing changes until you choose to fix something.");
+      if (state.gen) sub.replaceChildren("Your folders changed. Press ", el("b", { text: "Check mods" }), " to look again.");
     }
   } else if (fixN || orphanN) {
     box.dataset.s = "fix";
@@ -1424,6 +1425,10 @@ async function start() {
     }
     if (s.workshopDirs.length) { log(`Found workshop folder: ${s.workshopDirs.join(" | ")}`); $("check").focus(); }
     else { state.noWorkshop = true; log("Could not find the workshop folder automatically."); render(); }
+    stayConnected();
+    // Checking only reads files, so it starts by itself when the folders are known. Fixing still waits for you.
+    if (s.workshopDirs.length && s.modDir) check();
+    return;
   } catch (err) { await errorSheet(err); }
   stayConnected();
 }
