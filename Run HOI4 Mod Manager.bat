@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title HOI4 Workshop Checker
+title HOI4 Mod Manager
 
 rem pushd instead of cd, so this also works from a network share.
 set "PUSHED="

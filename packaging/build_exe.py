@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the single-file app: dist/HOI4WorkshopChecker.exe (on Windows).
+"""Build the single-file app: dist/HOI4ModManager.exe (on Windows).
 
     pip install -r packaging/requirements-build.txt
     python packaging/build_exe.py
@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-NAME = "HOI4WorkshopChecker"
+NAME = "HOI4ModManager"
 
 
 def main() -> int:
@@ -68,8 +68,8 @@ def write_version_file() -> Path:
                     OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
   kids=[
     StringFileInfo([StringTable('040904B0', [
-      StringStruct('ProductName', 'HOI4 Workshop Checker'),
-      StringStruct('FileDescription', 'HOI4 Workshop Checker'),
+      StringStruct('ProductName', 'HOI4 Mod Manager'),
+      StringStruct('FileDescription', 'HOI4 Mod Manager'),
       StringStruct('FileVersion', {version!r}),
       StringStruct('ProductVersion', {version!r}),
       StringStruct('OriginalFilename', '{NAME}.exe'),

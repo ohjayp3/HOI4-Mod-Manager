@@ -435,8 +435,27 @@ class ApiTests(ServerTestCase):
 
     def test_settings_location(self):
         with mock.patch.object(app.sys, "platform", "win32"), mock.patch.dict(app.os.environ, {"APPDATA": "C:/AppData"}):
-            self.assertEqual(app.default_settings_path(), Path("C:/AppData") / "HOI4 Workshop Checker" / "settings.json")
+            new, old = app.settings_folders()
+            self.assertEqual((new, old), (Path("C:/AppData") / "HOI4 Mod Manager", Path("C:/AppData") / "HOI4 Workshop Checker"))
         self.assertEqual(app.load_settings(None), {})  # remembering switched off
+
+    def test_settings_from_before_the_rename_carry_over(self):
+        base = Path(self.tmp.name) / "appdata"
+        old = base / "HOI4 Workshop Checker"
+        (old / "backups").mkdir(parents=True)
+        (old / "settings.json").write_text('{"modDir": "C:/mods"}', encoding="utf-8")
+        (old / "backups" / "launcher-settings.20261127-101010.json.bak").write_text("{}", encoding="utf-8")
+        with mock.patch.object(app.sys, "platform", "win32"), mock.patch.dict(app.os.environ, {"APPDATA": str(base)}):
+            path = app.default_settings_path()
+            self.assertEqual(path, base / "HOI4 Mod Manager" / "settings.json")
+            self.assertEqual(app.load_settings(path), {"modDir": "C:/mods"})  # remembered folders kept
+            self.assertTrue((base / "HOI4 Mod Manager" / "backups" / "launcher-settings.20261127-101010.json.bak").is_file())
+            self.assertFalse(old.exists())
+            self.assertEqual(app.default_settings_path(), path)  # nothing to move the second time
+            # If the old folder can't be moved (e.g. in use), it's used where it is.
+            (base / "HOI4 Mod Manager").rename(old)
+            with mock.patch.object(Path, "rename", side_effect=PermissionError(13, "in use")):
+                self.assertEqual(app.default_settings_path(), old / "settings.json")
 
     def test_non_ascii_names(self):
         self.add_mod("1", 'name="Kaiserreich – Österreich 🎖"\n')

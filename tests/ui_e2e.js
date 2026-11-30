@@ -2,7 +2,7 @@
 // Optional, for developers: needs Node.js and Playwright (npm i playwright).
 //   node tests/ui_e2e.js            (uses "python3"; set PYTHON=... to change)
 // Environment:
-//   APP=path\to\HOI4WorkshopChecker.exe   test a built app instead of the script
+//   APP=path\to\HOI4ModManager.exe   test a built app instead of the script
 //   PW_CHANNEL=msedge                      use the installed Microsoft Edge instead of Playwright's Chromium
 "use strict";
 const { chromium } = require("playwright");
@@ -68,7 +68,7 @@ function startFakeApis() {
       asked.push({ url: req.url, body });
       res.setHeader("Content-Type", "application/json");
       if (req.url.startsWith("/github")) {
-        res.end(JSON.stringify({ tag_name: "v99.0", html_url: "https://github.com/ohjayp3/Hearts-of-Iron-Steam-Workshop-Checker/releases/tag/v99.0" }));
+        res.end(JSON.stringify({ tag_name: "v99.0", html_url: "https://github.com/ohjayp3/HOI4-Mod-Manager/releases/tag/v99.0" }));
         return;
       }
       const ids = [...new URLSearchParams(body).entries()].filter(([k]) => k.startsWith("publishedfileids")).map(([, v]) => v);

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Workshop Checker</title>
+<title>HOI4 Mod Manager</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cdefs%3E%3ClinearGradient id='bg' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%232dd4bf'/%3E%3Cstop offset='1' stop-color='%236366f1'/%3E%3C/linearGradient%3E%3ClinearGradient id='gloss' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23ffffff' stop-opacity='0.45'/%3E%3Cstop offset='0.5' stop-color='%23ffffff' stop-opacity='0'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='8' y='8' width='240' height='240' rx='60' fill='url(%23bg)'/%3E%3Crect x='8' y='8' width='240' height='240' rx='60' fill='url(%23gloss)'/%3E%3Crect x='9.5' y='9.5' width='237' height='237' rx='58.5' fill='none' stroke='%23ffffff' stroke-opacity='0.45' stroke-width='3'/%3E%3Cg fill='none' stroke='%23ffffff' stroke-width='17' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M128 46 62 74v44c0 39 28 71 66 80 38-9 66-41 66-80V74L128 46Z'/%3E%3Cpath d='m98 126 21 21 41-43'/%3E%3C/g%3E%3C/svg%3E">
 <style>
 :root {
@@ -430,12 +430,12 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
       </svg>
     </div>
     <div class="titles">
-      <h1>Workshop Checker</h1>
+      <h1>HOI4 Mod Manager</h1>
       <p>Keeps your Hearts of Iron IV mods visible in the launcher</p>
     </div>
     <div class="local-chip glass" tabindex="0" aria-describedby="local-tip">
       <span class="pulse" aria-hidden="true"></span><span id="local-label">Offline · nothing leaves your PC</span>
-      <span class="tip" role="tooltip" id="local-tip">The checker only reads and changes mod files on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.</span>
+      <span class="tip" role="tooltip" id="local-tip">The app only reads and changes mod files on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.</span>
     </div>
   </header>
 
@@ -494,12 +494,12 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
   <section class="panel" id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden>
     <div class="card glass">
       <h2>History &amp; undo</h2>
-      <p class="lead">Every time the checker creates, updates or removes a file, it's listed here so you can undo it.</p>
+      <p class="lead">Every time the app creates, updates or removes a file, it's listed here so you can undo it.</p>
       <div id="history-list" class="history-list" aria-live="polite"></div>
     </div>
     <div class="card glass">
       <h2>Activity log</h2>
-      <p class="lead">What the checker did since you opened this window.</p>
+      <p class="lead">What the app did since you opened this window.</p>
       <pre class="log" id="log" aria-live="off"></pre>
     </div>
   </section>
@@ -559,8 +559,8 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
         <label class="switch">
           <input type="checkbox" id="app-updates">
           <span class="track" aria-hidden="true"><span class="knob"></span></span>
-          <span>Tell me when a new version of this checker is out
-            <span class="hint-inline">Asks GitHub once each time the checker starts. Nothing about you or your mods is sent.</span></span>
+          <span>Tell me when a new version of this app is out
+            <span class="hint-inline">Asks GitHub once each time the app starts. Nothing about you or your mods is sent.</span></span>
         </label>
       </div>
       <p class="hint-inline" id="app-version"></p>
@@ -639,7 +639,7 @@ async function api(path, body = {}) {
   try {
     res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-HOI4-Checker": "1" }, body: JSON.stringify(body) });
   } catch (e) {
-    throw new ApiError("offline", "The checker is not running any more. Close this window and start it again.");
+    throw new ApiError("offline", "The app is not running any more. Close this window and start it again.");
   }
   let data = {};
   try { data = await res.json(); } catch (e) { /* ignore */ }
@@ -863,11 +863,11 @@ function showOnline(online) {
   $("app-updates").checked = online.appUpdates;
   $("app-version").textContent = online.version === "source" ? "Running from the source files." : `This is version ${online.version}.`;
   const uses = [online.modUpdates ? "asks Steam when your mods were last updated (only their workshop numbers are sent)" : null,
-    online.appUpdates ? "asks GitHub whether a newer version of the checker is out" : null].filter(Boolean);
+    online.appUpdates ? "asks GitHub whether a newer version of the app is out" : null].filter(Boolean);
   $("local-label").textContent = uses.length ? "On this PC · online checks on" : "Offline · nothing leaves your PC";
   $("local-tip").textContent = uses.length
-    ? `The checker reads and changes mod files on this computer. Because you switched on online checks, it also ${uses.join(" and ")}. Nothing else is sent, and no website or other computer can control it. The green dot means it's running.`
-    : "The checker only reads and changes mod files on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.";
+    ? `The app reads and changes mod files on this computer. Because you switched on online checks, it also ${uses.join(" and ")}. Nothing else is sent, and no website or other computer can control it. The green dot means it's running.`
+    : "The app only reads and changes mod files on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.";
 }
 async function setOnline(key, on) {
   const box = $(key === "modUpdates" ? "mod-updates" : "app-updates");
@@ -896,7 +896,7 @@ async function checkAppUpdate() {
   const box = $("app-update");
   if (!res.update || !state.online.appUpdates) { box.hidden = true; return; }
   box.replaceChildren(svg("download"),
-    el("span", { class: "msg" }, el("b", { text: `Version ${res.update.version} of the checker is out.` }), ` You have ${res.current}.`),
+    el("span", { class: "msg" }, el("b", { text: `Version ${res.update.version} of HOI4 Mod Manager is out.` }), ` You have ${res.current}.`),
     el("button", { class: "btn", type: "button", text: "Open download page", onclick: () => openUrl({ kind: "release" }) }),
     el("button", { class: "btn ghost", type: "button", text: "Not now", onclick: () => { box.hidden = true; } }));
   box.querySelector("svg").style.cssText = "width:18px;height:18px;flex:none;color:var(--accent-a)";
@@ -1261,7 +1261,7 @@ function renderHistory(h) {
   const box = $("history-list");
   const parts = [];
   if (!h.runs.length) {
-    parts.push(el("p", { class: "history-empty", text: "Nothing yet. Changes the checker makes will be listed here." }));
+    parts.push(el("p", { class: "history-empty", text: "Nothing yet. Changes the app makes will be listed here." }));
   }
   for (const run of h.runs) {
     const counts = {};
@@ -1461,8 +1461,8 @@ function showClosed() {
   if (state.closed) return;
   state.closed = true;
   renderSummary();
-  sheet({ title: "The checker has stopped", icon: "info", tone: "other",
-    body: el("p", { text: "This window is no longer connected. Close it and start the Workshop Checker again." }),
+  sheet({ title: "The app has stopped", icon: "info", tone: "other",
+    body: el("p", { text: "This window is no longer connected. Close it and start the HOI4 Mod Manager again." }),
     buttons: [{ text: "Close window", kind: "primary", value: true }] }).then(() => window.close());
 }
 start();

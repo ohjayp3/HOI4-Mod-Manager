@@ -1356,7 +1356,7 @@ class OnlineTests(unittest.TestCase):
         method, _, body, headers = fake.requests[0]
         self.assertEqual(method, "POST")
         self.assertEqual(body, "itemcount=2&publishedfileids%5B0%5D=1&publishedfileids%5B1%5D=2")
-        self.assertEqual(headers.get("User-Agent"), "HOI4WorkshopChecker")  # nothing personal
+        self.assertEqual(headers.get("User-Agent"), "HOI4ModManager")  # nothing personal
 
     def test_workshop_details_ignores_items_not_asked_for(self):
         def reply(path, body):

@@ -1,50 +1,52 @@
-# Hearts-of-Iron-Steam-Workshop-Checker
+# HOI4 Mod Manager
 
-Creates `ugc_<id>.mod` files for the Hearts of Iron IV Steam Workshop mods you have downloaded, so the Paradox launcher picks them all up.
+A small app that looks after your Hearts of Iron IV mods: it keeps your Steam Workshop mods visible in the Paradox launcher, shows your own mods too, and warns about mods made for another game version, mods that may conflict, and (if you switch it on) Workshop updates. Everything it changes can be undone. (Formerly called HOI4 Workshop Checker.)
+
+At its core, it creates `ugc_<id>.mod` files for the Workshop mods you have downloaded, so the launcher picks them all up.
 
 Steam downloads workshop mods to `steamapps/workshop/content/394360/<id>/`. The launcher only lists a mod if a matching `ugc_<id>.mod` exists in your HOI4 `mod` folder. When those files go missing or break (after a launcher reset, a reinstall, or moving Steam libraries), this script rebuilds them from each mod's `descriptor.mod`.
 
 ## Download (easiest)
 
-1. Open the [**Releases**](../../releases/latest) page and download **HOI4WorkshopChecker.exe**.
+1. Open the [**Releases**](../../releases/latest) page and download **HOI4ModManager.exe**.
 2. Double-click it. No installation and no Python needed.
 3. The first time, Windows may show **"Windows protected your PC"**, because the app is new and not code-signed. Click **More info**, then **Run anyway**.
-4. If your antivirus removes or blocks the file, that's a false alarm that's common for small unsigned apps made with Python. Restore it from the antivirus quarantine, or run the checker from the source code instead (see below).
+4. If your antivirus removes or blocks the file, that's a false alarm that's common for small unsigned apps made with Python. Restore it from the antivirus quarantine, or run the app from the source code instead (see below).
 
-The checker opens in its own window (see "The checker app" below for how to use it). Every release is built and tested automatically on Windows by GitHub Actions from the code in this repository.
+The app opens in its own window (see "Using the app" below). Every release is built and tested automatically on Windows by GitHub Actions from the code in this repository.
 
 ## Requirements
 
 Only for running from the source code: Python 3.8 or newer. No third-party packages. (The `.exe` from Releases needs nothing.)
 
-## The checker app (running from source)
+## Using the app
 
-Double-click **`hoi4_ugc_app.pyw`**. The checker opens in its own window with a frosted-glass design (it follows Windows' light or dark mode).
+Double-click **`HOI4ModManager.exe`** (or **`hoi4_ugc_app.pyw`** when running from the source code). The app opens in its own window with a frosted-glass design (it follows Windows' light or dark mode).
 
 The window has three tabs:
 - **Mods**: your mods are checked as soon as the window opens (checking only reads files; press **Check again** after Steam downloads something). A summary at the top says what needs doing, with the buttons to do it: **Fix N mods** creates and updates files, and **Remove N orphaned…** cleans up files for mods whose folder is gone (it shows you the list and asks first). Below it, every mod is listed with one coloured status, problems first. Small icons on a row point out things worth a look (another game version, a conflict, an update); hover over one for what it means, or click the mod for its full details. The buttons above the list (**All**, **Needs attention**, **Your mods**, **Updates**, **Conflicts**, **Other game version**) filter it, and there's a search box and **Sort**. Checking changes nothing.
-- **History**: everything the checker changed, with undo, and the activity log.
+- **History**: everything the app changed, with undo, and the activity log.
 - **Settings**: your folders (filled in for you; use **Browse…** only if they look wrong), the game launcher option and the optional online checks.
 
 **Mod details**: after a check, each mod shows its preview picture (its `thumbnail.png`, or the picture its descriptor names), its size on disk and when it was last updated (from Steam's own record of the installed version, or else the date of its newest file). Use **Sort** above the list to order mods by status, name, size or most recently updated. If some of a mod's files can't be read, its details say so. **Open on Steam Workshop** in a mod's details opens its Workshop page in your browser.
 
-**Conflict hints**: the checker flags mods that change the same game files (for example both ship `common/national_focus/germany.txt`), or where one mod's `replace_path` replaces a folder another mod has files in (`replace_path` covers that folder only, not its subfolders). Click **Conflicts** above the list to see only those mods, and open a mod for the details. A conflict only matters if you use both mods in the same playset; where two mods change the same file, the one loaded last in the launcher wins. A submod or compatibility patch that lists the other mod under `dependencies` is expected to change its files, so that pair isn't flagged. Files at the top of a mod folder (descriptor, picture, readme) aren't game content and are ignored. With a very large library (over 500,000 game files), conflicts aren't worked out and the list says so.
+**Conflict hints**: the app flags mods that change the same game files (for example both ship `common/national_focus/germany.txt`), or where one mod's `replace_path` replaces a folder another mod has files in (`replace_path` covers that folder only, not its subfolders). Click **Conflicts** above the list to see only those mods, and open a mod for the details. A conflict only matters if you use both mods in the same playset; where two mods change the same file, the one loaded last in the launcher wins. A submod or compatibility patch that lists the other mod under `dependencies` is expected to change its files, so that pair isn't flagged. Files at the top of a mod folder (descriptor, picture, readme) aren't game content and are ignored. With a very large library (over 500,000 game files), conflicts aren't worked out and the list says so.
 
-**Your own mods**: mods that aren't from the Workshop (a `.mod` file of your own in the HOI4 mod folder, like `mymod.mod` pointing to `mod/mymod`) can be shown with the **Your mods** button above the list. The checker only reads them; Fix and Remove orphaned never change or remove them. Each shows its picture, size, when you last changed it and its game version, and a warning if its `.mod` file points to a folder that doesn't exist (the launcher can't load it then). If your mod is based on a Workshop mod (it lists that mod under `dependencies`, or most of its game files are also in it), its details say so, and a "base updated" icon appears when that mod was updated after you last changed yours, so you know to bring its changes into yours. Conflict hints include your own mods too. The command-line version lists them at the end of its report.
+**Your own mods**: mods that aren't from the Workshop (a `.mod` file of your own in the HOI4 mod folder, like `mymod.mod` pointing to `mod/mymod`) can be shown with the **Your mods** button above the list. The app only reads them; Fix and Remove orphaned never change or remove them. Each shows its picture, size, when you last changed it and its game version, and a warning if its `.mod` file points to a folder that doesn't exist (the launcher can't load it then). If your mod is based on a Workshop mod (it lists that mod under `dependencies`, or most of its game files are also in it), its details say so, and a "base updated" icon appears when that mod was updated after you last changed yours, so you know to bring its changes into yours. Conflict hints include your own mods too. The command-line version lists them at the end of its report.
 
-**Online checks (optional, off unless you switch them on)**: the checker works completely offline. In **Settings**, under **Online checks**, you can switch on either of these:
+**Online checks (optional, off unless you switch them on)**: the app works completely offline. In **Settings**, under **Online checks**, you can switch on either of these:
 - **Check the Steam Workshop for mod updates**: after each check, it asks Steam's public Workshop service when your mods were last updated, and marks mods with a newer version on the Workshop ("update"), or that were removed or made private ("not on Workshop"). It compares with Steam's own record of the version you have; for mods Steam has no record of (for example from a workshop downloader) it can only go by file dates, which aren't always reliable, so those show "update?". Only the mods' workshop numbers are sent. Steam normally downloads updates by itself; if one doesn't arrive, unsubscribe and subscribe again.
-- **Tell me when a new version of this checker is out**: once each time it starts, it asks GitHub for the latest release of this checker and shows a notice with a link to the download page. Nothing about you or your mods is sent.
+- **Tell me when a new version of this app is out**: once each time it starts, it asks GitHub for the latest release of this app and shows a notice with a link to the download page. Nothing about you or your mods is sent.
 
 The label at the top right says "Offline" while both are off and "online checks on" otherwise; hover over it to see exactly what is sent.
 
-**History & undo**: every time the checker creates, updates or removes files, it lists the run in the **History** tab, with what happened to each file. **Undo this run…** reverses a whole run; **Undo** next to a file reverses just that file. Files that were updated or removed get their previous version back, and files that were created are moved away (to a backup, never deleted). The files as they are just before an undo are backed up too, so an undo can itself be undone. Each run's record is saved as `changes.json` next to its backups in `mod/ugc_backups/`.
+**History & undo**: every time the app creates, updates or removes files, it lists the run in the **History** tab, with what happened to each file. **Undo this run…** reverses a whole run; **Undo** next to a file reverses just that file. Files that were updated or removed get their previous version back, and files that were created are moved away (to a backup, never deleted). The files as they are just before an undo are backed up too, so an undo can itself be undone. Each run's record is saved as `changes.json` next to its backups in `mod/ugc_backups/`.
 
 **Game version check**: the app reads your installed game's version from the `launcher-settings.json` file in the HOI4 game folder, and compares it with the game version each mod says it is made for (its `supported_version`). A mod made for an older or newer game version gets a small warning icon, for example `1.13.*` on game 1.14.8; its details say which version it was made for and whether that matches. Click **Other game version** above the list to see only those mods. Steam installs (in any Steam library) and GOG installs (GOG Galaxy or the offline installer) are found automatically. For anything else, choose the game folder (the one with `hoi4.exe`) in the optional **Game folder** box in **Settings**.
 
-**Keep the launcher set to GOG**: some players change `"distPlatform"` in the game's `launcher-settings.json` from `"steam"` to `"gog"`. Every game update puts `"steam"` back. Switch on **Keep the game launcher set to GOG** (in **Settings**, under **Game launcher**) and the app puts `"gog"` back each time you open it or press **Check mods**, and tells you when it did. Only that one value is changed; a copy of the original file is saved first (in `%APPDATA%\HOI4 Workshop Checker\backups` on Windows). The option is off by default, and switches itself on when the app sees a Steam install already set to `"gog"`.
+**Keep the launcher set to GOG**: some players change `"distPlatform"` in the game's `launcher-settings.json` from `"steam"` to `"gog"`. Every game update puts `"steam"` back. Switch on **Keep the game launcher set to GOG** (in **Settings**, under **Game launcher**) and the app puts `"gog"` back each time you open it or press **Check mods**, and tells you when it did. Only that one value is changed; a copy of the original file is saved first (in `%APPDATA%\HOI4 Mod Manager\backups` on Windows). The option is off by default, and switches itself on when the app sees a Steam install already set to `"gog"`.
 
-**Remembered folders**: folders you choose yourself are remembered for next time (folders found automatically are looked for again each time, so a new Steam library is picked up), in `%APPDATA%\HOI4 Workshop Checker\settings.json` on Windows. That's especially handy without Steam (for example the GOG version with workshop mods from a downloader), where the workshop folder can't be found automatically. Folders given on the command line are never saved; `--no-remember` turns remembering off.
+**Remembered folders**: folders you choose yourself are remembered for next time (folders found automatically are looked for again each time, so a new Steam library is picked up), in `%APPDATA%\HOI4 Mod Manager\settings.json` on Windows. That's especially handy without Steam (for example the GOG version with workshop mods from a downloader), where the workshop folder can't be found automatically. Folders given on the command line are never saved; `--no-remember` turns remembering off.
 
 After every change a summary shows what was created, updated or removed, and where the backups were saved. The **Activity log** in the **History** tab keeps a record.
 
@@ -59,7 +61,7 @@ Keep `hoi4_ugc_app.pyw`, the `ui` folder and `hoi4_ugc.py` together. You need Py
 The same thing without a window, in a command prompt:
 
 1. Download this repository (green **Code** button, then **Download ZIP**) and extract it.
-2. Double-click **`Run HOI4 Workshop Checker.bat`**.
+2. Double-click **`Run HOI4 Mod Manager.bat`**.
 3. It checks your mods first and changes nothing. Then it asks:
    - **Y**: create or update the ugc files
    - **P**: same as Y, and also remove ugc files for mods whose folder no longer exists (a backup copy is kept)
@@ -164,11 +166,11 @@ There is also an optional end-to-end test that drives the app window in a real b
 
 ## Building the .exe
 
-GitHub Actions does this for every change (`.github/workflows/windows.yml`): it runs the tests on Windows, builds `HOI4WorkshopChecker.exe` with PyInstaller, tests the `.exe` (including a real Edge window), and, for tags like `v1.0.0`, publishes it as a Release. To build it yourself on Windows:
+GitHub Actions does this for every change (`.github/workflows/windows.yml`): it runs the tests on Windows, builds `HOI4ModManager.exe` with PyInstaller, tests the `.exe` (including a real Edge window), and, for tags like `v1.0.0`, publishes it as a Release. To build it yourself on Windows:
 
 ```bash
 pip install -r packaging/requirements-build.txt
 python packaging/build_exe.py
 ```
 
-The result is `dist\HOI4WorkshopChecker.exe`.
+The result is `dist\HOI4ModManager.exe`.
