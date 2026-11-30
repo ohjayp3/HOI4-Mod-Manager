@@ -349,7 +349,8 @@ ul.mods { list-style: none; margin: 0; padding: 0 4px 4px; }
 /* activity */
 .history-list { padding: 0; }
 .history-empty { margin: 0 0 6px; color: var(--text-2); font-size: 14px; }
-.run { padding: 12px 14px; border-radius: 16px; background: var(--row-hover); margin-bottom: 10px; }
+.run, .pset { padding: 12px 14px; border-radius: 16px; background: var(--row-hover); margin-bottom: 10px; }
+.pset .btn { padding: 7px 14px; font-size: 13px; }
 .run-head { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
 .run-head .when { font-weight: 600; }
 .run-head .what { color: var(--text-2); font-size: 13.5px; flex: 1; min-width: 180px; }
@@ -360,6 +361,7 @@ ul.mods { list-style: none; margin: 0; padding: 0 4px 4px; }
 .run li .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .run li .a { color: var(--text-3); font-size: 12.5px; white-space: nowrap; }
 .run li .btn { padding: 4px 12px; font-size: 12.5px; }
+.history-head { margin: 14px 0 8px; font: 600 15px/1.3 var(--display); }
 .launcher-history { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); font-size: 13px; }
 pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; border-radius: 14px; background: var(--field); border: 1px solid var(--field-border); font: 12.5px/1.55 var(--mono); color: var(--text-2); white-space: pre-wrap; word-break: break-word; }
 
@@ -931,8 +933,28 @@ function playsetLine(m) {
   if (!ps) return null;
   const p = playsetOf(m);
   if (!p) return el("p", { text: `Not in your playset "${ps.playset}" in the launcher.` });
-  if (!p.enabled) return el("p", { text: `In your playset "${ps.playset}", but turned off.` });
-  return el("p", { text: `Turned on in your playset "${ps.playset}" (number ${p.order} in the load order).` });
+  const line = el("p", { text: p.enabled ? `Turned on in your playset "${ps.playset}" (number ${p.order} in the load order).`
+    : `In your playset "${ps.playset}", but turned off.` });
+  const button = el("button", { class: "btn small", type: "button", "data-playset-toggle": m.id, disabled: state.busy || state.closed || null,
+    text: p.enabled ? "Turn off in playset" : "Turn on in playset", onclick: () => togglePlayset(m, p) });
+  return [line, button];
+}
+async function togglePlayset(m, p) {
+  if (state.busy || state.closed || !state.check) return;
+  const ps = state.playset, on = !p.enabled;
+  state.busy = true; renderSummary(); renderList();
+  try {
+    await api("/api/playset/set", { checkId: state.check.checkId, id: m.id, enabled: on, expected: p.enabled });
+    toast(`Turned ${on ? "on" : "off"} "${m.name}" in "${ps.playset}". You can undo it in History.`, "ok");
+    log(`Turned ${on ? "on" : "off"} ${m.name} in the playset "${ps.playset}".`);
+  } catch (err) {
+    await errorSheet(err);
+  } finally {
+    state.busy = false;
+    renderSummary();
+    loadPlayset();  // show the playset as it is now
+    loadHistory();
+  }
 }
 function renderPlaysetInfo() {
   const chip = $("playset-chip"), note = $("playset-note"), info = state.playsetInfo;
@@ -1315,7 +1337,7 @@ async function loadHistory() {
 function renderHistory(h) {
   const box = $("history-list");
   const parts = [];
-  if (!h.runs.length) {
+  if (!h.runs.length && !(h.playsets && h.playsets.length)) {
     parts.push(el("p", { class: "history-empty", text: "Nothing yet. Changes the app makes will be listed here." }));
   }
   for (const run of h.runs) {
@@ -1335,6 +1357,19 @@ function renderHistory(h) {
         el("span", { class: "a", text: DID[c.action] }),
         el("button", { class: "btn ghost", type: "button", text: "Undo", disabled: state.busy || null,
           onclick: () => undo(run, [c]) }))))));
+  }
+  if (h.playsets && h.playsets.length) {
+    parts.push(el("h3", { class: "history-head", text: "Playset changes" }));
+    for (const r of h.playsets) {
+      const what = r.changes.map((c) => `${c.name}: turned ${c.after ? "on" : "off"}`).join(" · ");
+      parts.push(el("div", { class: "pset" },
+        el("div", { class: "run-head" },
+          el("span", { class: "when", text: fmtTime(r.time) }),
+          el("span", { class: "what" }, `In "${r.playset}": ${what}`,
+            r.undoOf ? el("span", { class: "note", text: "Undo of an earlier change" }) : null),
+          el("button", { class: "btn", type: "button", text: "Undo…", disabled: state.busy || null,
+            "data-playset-undo": r.id, onclick: () => undoPlayset(r) }))));
+    }
   }
   if (h.launcher.length) {
     parts.push(el("p", { class: "history-empty", text: "Launcher setting put back to \"gog\" (the original file was backed up):" }),
@@ -1373,6 +1408,30 @@ async function undo(run, changes) {
   const next = document.querySelector("#history-list .btn") || $("tab-history");
   if (next) next.focus();
   if (state.check && folder === modDir()) { state.check = null; render(); check(); }  // show the files as they are now (in the Mods tab)
+}
+
+async function undoPlayset(r) {
+  if (state.closed) return;
+  if (state.busy) { toast("Please wait for the current check or fix to finish.", "fix"); return; }
+  const folder = state.historyFolder;
+  if (!folder) { toast("The history is still loading. Try again in a moment.", "fix"); return; }
+  const ok = await sheet({ title: "Undo this playset change?", icon: "info", tone: "fix",
+    body: [el("ul", {}, r.changes.map((c) => el("li", { text: `${c.name}: turned ${c.after ? "off" : "on"} again` }))),
+      el("p", { text: "The Paradox launcher needs to be closed. Mods you've changed again since are left as they are." })],
+    buttons: [{ text: "Cancel", value: false }, { text: "Undo", kind: "primary", value: true }] });
+  if (!ok) return;
+  state.busy = true; renderSummary();
+  try {
+    const res = await api("/api/playset/undo", { modDir: folder, id: r.id });
+    toast(res.changes.length ? `Undone: ${res.changes.length} mod${res.changes.length === 1 ? "" : "s"} put back.` : "Nothing to undo: those mods are already as they were.", "ok");
+  } catch (err) {
+    await errorSheet(err);
+  } finally {
+    state.busy = false;
+    renderSummary();
+  }
+  await loadHistory();
+  if (state.check) loadPlayset();
 }
 
 async function openFolder() {

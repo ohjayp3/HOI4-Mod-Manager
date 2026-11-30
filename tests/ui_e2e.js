@@ -221,6 +221,26 @@ function startServer(ws, md, base, env = {}) {
     ok(await page.locator(".mod").count() === 1, "Turned on filter shows only those mods");
     await page.click(chip("on"));
     ok(Buffer.compare(dbBefore, fs.readFileSync(launcherDb)) === 0, "the launcher's database is untouched");
+    // Turning a mod on in the playset (the launcher isn't running here), then undoing it from History.
+    const enabledIn = (file) => execFileSync(PYTHON, ["-c", `import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = pm.modId JOIN playsets p ON p.id = pm.playsetId"
+                " WHERE p.isActive = 1 AND m.gameRegistryId = ?", ("mod/" + sys.argv[2],)).fetchall())`, launcherDb, file]).toString().trim();
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    await page.click(`${rowOf("Gamma Mod")} .more [data-playset-toggle]`);
+    await page.waitForFunction(() => document.getElementById("toasts").textContent.includes("You can undo it in History"));
+    ok(enabledIn("ugc_300.mod") === "[(1,)]", "Turn on in playset changes the launcher's database");
+    await page.waitForFunction(() => document.querySelector('.chip[data-filter="on"] .n') && document.querySelector('.chip[data-filter="on"] .n').textContent === "2");
+    ok((await page.innerText(`${rowOf("Gamma Mod")} .meta`)).includes("turned on"), "the list shows it turned on");
+    await tab("history");
+    await page.waitForSelector("[data-playset-undo]");
+    ok((await page.innerText("#history-list")).includes("Gamma Mod: turned on"), "History lists the playset change");
+    await page.click("[data-playset-undo]");
+    await page.click("#sheet-buttons .primary");
+    await page.waitForFunction(() => document.getElementById("toasts").textContent.includes("put back"));
+    ok(enabledIn("ugc_300.mod") === "[(0,)]", "undo turns it off again");
+    await tab("mods");
+    await page.waitForFunction(() => document.querySelector('.chip[data-filter="on"] .n') && document.querySelector('.chip[data-filter="on"] .n').textContent === "1");
     await page.waitForSelector(`${rowOf("Alpha Mod")} img.thumb`);
     const pictureLoaded = await page.waitForFunction(() => {
       const row = [...document.querySelectorAll(".mod")].find((r) => r.querySelector(".name").textContent === "Alpha Mod");

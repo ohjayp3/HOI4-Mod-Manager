@@ -1769,3 +1769,132 @@ class PlaysetTests(unittest.TestCase):
             info = hoi4_ugc.read_playsets(self.user)
         self.assertIn("not a database", info.error)
         self.assertEqual(snap.call_count, 1)
+
+
+class PlaysetSwitchTests(unittest.TestCase):
+    """Turning mods on and off in the launcher's active playset, with backup, record and undo."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.user = Path(self.tmp.name)
+        self.mod_dir = self.user / "mod"
+        self.mod_dir.mkdir()
+        self.mods = {"mod/ugc_1.mod": "One", "mod/ugc_2.mod": "Two", "mod/mine.mod": "Mine"}
+        make_launcher_db(self.user, [("Other", False, [("mod/ugc_1.mod", True)]),
+                                     ("Main", True, [("mod/ugc_1.mod", True), ("mod/ugc_2.mod", False), ("mod/mine.mod", True)])],
+                         self.mods)
+
+    def rows(self):
+        import sqlite3
+        con = sqlite3.connect(str(self.user / "launcher-v2.sqlite"))
+        try:
+            return sorted(con.execute("SELECT p.name, m.gameRegistryId, pm.enabled, typeof(pm.enabled) FROM playsets_mods pm"
+                                      " JOIN playsets p ON p.id = pm.playsetId JOIN mods m ON m.id = pm.modId").fetchall())
+        finally:
+            con.close()
+
+    def test_turning_mods_on_and_off_changes_only_those_rows(self):
+        before = self.rows()
+        record = hoi4_ugc.set_playset_mods(self.user, self.mod_dir, {"ugc_1.mod": (True, False), "UGC_2.mod": (False, True)})
+        self.assertEqual([(c.file, c.name, c.before, c.after) for c in record.changes],
+                         [("ugc_1.mod", "One", True, False), ("UGC_2.mod", "Two", False, True)])
+        after = self.rows()
+        self.assertEqual(after, [("Main", "mod/mine.mod", 1, "integer"), ("Main", "mod/ugc_1.mod", 0, "integer"),
+                                 ("Main", "mod/ugc_2.mod", 1, "integer"), ("Other", "mod/ugc_1.mod", 1, "integer")])
+        self.assertEqual(len([r for r in before if r not in after]), 2)  # only those two rows changed
+        folder = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME / hoi4_ugc.PLAYSET_HISTORY_DIR
+        self.assertTrue((folder / f"{record.id}.json").is_file())
+        self.assertTrue((folder / record.backup).is_file())  # a full copy of the database from before
+        import sqlite3
+        con = sqlite3.connect(str(folder / record.backup))
+        self.assertEqual(con.execute("SELECT count(*) FROM playsets_mods WHERE enabled = 1").fetchone()[0], 3)
+        con.close()
+        self.assertEqual(hoi4_ugc.read_playsets(self.user).entries[0].enabled, False)  # the reader sees it
+
+    def test_values_are_written_the_way_the_launcher_wrote_them(self):
+        import sqlite3
+        con = sqlite3.connect(str(self.user / "launcher-v2.sqlite"))
+        con.execute("UPDATE playsets_mods SET enabled = 'true'")
+        con.commit()
+        con.close()
+        hoi4_ugc.set_playset_mods(self.user, self.mod_dir, {"ugc_1.mod": (True, False)})
+        self.assertIn(("Main", "mod/ugc_1.mod", "false", "text"), self.rows())
+
+    def test_a_mod_changed_in_the_launcher_meanwhile_stops_the_whole_change(self):
+        before = self.rows()
+        with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
+            hoi4_ugc.set_playset_mods(self.user, self.mod_dir, {"ugc_1.mod": (True, False), "ugc_2.mod": (True, False)})
+        self.assertEqual(cm.exception.code, "changed")
+        self.assertEqual(self.rows(), before)  # nothing changed, not even ugc_1
+        folder = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME / hoi4_ugc.PLAYSET_HISTORY_DIR
+        self.assertEqual(list(folder.iterdir()), [])  # no record, and the unneeded backup was removed
+
+    def test_refused_cases(self):
+        import sqlite3
+        before = self.rows()
+        with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
+            hoi4_ugc.set_playset_mods(self.user, self.mod_dir, {"ugc_9.mod": (True, False)})
+        self.assertEqual(cm.exception.code, "changed")  # not in the playset
+        con = sqlite3.connect(str(self.user / "launcher-v2.sqlite"))
+        con.execute("UPDATE playsets SET isActive = 1")
+        con.commit()
+        with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
+            hoi4_ugc.set_playset_mods(self.user, self.mod_dir, {"ugc_1.mod": (True, False)})
+        self.assertEqual(cm.exception.code, "active")  # two active playsets: which one is meant?
+        con.execute("UPDATE playsets SET isActive = 0 WHERE name = 'Other'")
+        con.commit()
+        con.execute("BEGIN IMMEDIATE")  # the launcher is in the middle of a save
+        with mock.patch("sqlite3.connect", wraps=sqlite3.connect) as connect:
+            connect.side_effect = lambda *a, **k: sqlite3.Connection(a[0], timeout=0.1, isolation_level=k.get("isolation_level", ""))
+            with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
+                hoi4_ugc.set_playset_mods(self.user, self.mod_dir, {"ugc_1.mod": (True, False)})
+        self.assertEqual(cm.exception.code, "busy")
+        con.execute("ROLLBACK")
+        con.close()
+        self.assertEqual(self.rows(), before)
+
+    def test_unexpected_layout_or_no_database(self):
+        empty = self.user / "empty"
+        empty.mkdir()
+        with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
+            hoi4_ugc.set_playset_mods(empty, empty / "mod", {"ugc_1.mod": (True, False)})
+        self.assertEqual(cm.exception.code, "missing")
+        import sqlite3
+        con = sqlite3.connect(str(empty / "launcher-v2.sqlite"))
+        con.executescript("CREATE TABLE playsets (id TEXT); CREATE TABLE mods (id TEXT); CREATE TABLE playsets_mods (x TEXT);")
+        con.close()
+        with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
+            hoi4_ugc.set_playset_mods(empty, empty / "mod", {"ugc_1.mod": (True, False)})
+        self.assertEqual(cm.exception.code, "layout")
+
+    def test_undo_puts_mods_back_and_leaves_later_changes_alone(self):
+        first = hoi4_ugc.set_playset_mods(self.user, self.mod_dir, {"ugc_1.mod": (True, False), "mine.mod": (True, False)})
+        hoi4_ugc.set_playset_mods(self.user, self.mod_dir, {"mine.mod": (False, True)})  # turned back on by hand later
+        history = hoi4_ugc.list_playset_history(self.mod_dir)
+        self.assertEqual([r.id for r in history][1], first.id)  # newest first
+        undo = hoi4_ugc.undo_playset_change(self.user, self.mod_dir, first.id)
+        self.assertEqual([(c.file, c.after) for c in undo.changes], [("ugc_1.mod", True)])  # mine.mod left as it is now
+        self.assertEqual(undo.undo_of, first.id)
+        on = {e.file: e.enabled for e in hoi4_ugc.read_playsets(self.user).entries}
+        self.assertEqual(on, {"ugc_1.mod": True, "ugc_2.mod": False, "mine.mod": True})
+        with self.assertRaises(hoi4_ugc.PlaysetError):
+            hoi4_ugc.undo_playset_change(self.user, self.mod_dir, "20200101-000000")
+
+    def test_old_database_copies_are_pruned(self):
+        with mock.patch.object(hoi4_ugc, "MAX_PLAYSET_DB_BACKUPS", 2):
+            for i in range(4):
+                hoi4_ugc.set_playset_mods(self.user, self.mod_dir, {"ugc_1.mod": (i % 2 == 0, i % 2 == 1)})
+        folder = self.mod_dir / hoi4_ugc.BACKUP_DIR_NAME / hoi4_ugc.PLAYSET_HISTORY_DIR
+        self.assertEqual(len(list(folder.glob("*.sqlite.bak"))), 2)
+        self.assertEqual(len(hoi4_ugc.list_playset_history(self.mod_dir)), 4)  # the records all stay
+
+    def test_launcher_running_check(self):
+        import subprocess
+        fake = mock.Mock(stdout=b"systemd\nParadox Launcher\nbash\n")
+        with mock.patch.object(subprocess, "run", return_value=fake):
+            self.assertTrue(hoi4_ugc.launcher_running())
+        with mock.patch.object(subprocess, "run", return_value=mock.Mock(stdout=b"systemd\nbash\n")):
+            self.assertFalse(hoi4_ugc.launcher_running())
+        with mock.patch.object(subprocess, "run", side_effect=OSError("no ps")):
+            self.assertIsNone(hoi4_ugc.launcher_running())

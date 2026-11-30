@@ -1795,6 +1795,235 @@ def read_playsets(user_dir: Path) -> LauncherPlaysets:
 
 
 # --------------------------------------------------------------------------
+# Turning mods on and off in the launcher's active playset
+# --------------------------------------------------------------------------
+
+PLAYSET_HISTORY_DIR = "playsets"   # inside ugc_backups: a record per change, and launcher database backups
+MAX_PLAYSET_DB_BACKUPS = 30        # older full copies of the launcher database are removed
+LAUNCHER_PROCESSES = ("paradox launcher", "paradoxlauncher", "dowser")
+_PLAYSET_RECORD = re.compile(r"(\d{8})-(\d{6})(?:-(\d+))?")
+
+
+class PlaysetError(Exception):
+    """Why a playset change wasn't made (nothing was changed). ``code`` lets the window react."""
+
+    def __init__(self, message: str, code: str = "playset"):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass
+class PlaysetChange:
+    file: str        # the mod's .mod file, e.g. "ugc_123.mod"
+    name: str
+    before: bool     # on before the change
+    after: bool      # on after it
+
+
+@dataclass
+class PlaysetRecord:
+    id: str
+    time: str
+    playset: str
+    changes: List[PlaysetChange]
+    undo_of: Optional[str] = None
+    backup: Optional[str] = None     # file name of the full database copy taken first
+
+
+def launcher_running() -> Optional[bool]:
+    """Is the Paradox launcher running? None if that couldn't be found out."""
+    import subprocess
+    try:
+        if os.name == "nt":
+            out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, timeout=15,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+            names = [line.split('","')[0].strip('"') for line in out.decode("mbcs", "replace").splitlines()]
+        else:
+            out = subprocess.run(["ps", "-A", "-o", "comm="], capture_output=True, timeout=15).stdout
+            names = out.decode("utf-8", "replace").splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if not names:
+        return None
+    lowered = [os.path.basename(n.strip()).lower() for n in names]
+    return any(n.startswith(p) for n in lowered for p in LAUNCHER_PROCESSES)
+
+
+def _as_bool(value: Any) -> bool:
+    return value is None or value in (1, True, "1", "true")
+
+
+def _like(current: Any, on: bool) -> Any:
+    """The value to store for ``on``, written the same way as the value already there."""
+    if isinstance(current, str):
+        if current.lower() in ("true", "false"):
+            return "true" if on else "false"
+        return "1" if on else "0"
+    return 1 if on else 0
+
+
+def _playset_dir(mod_dir: Path) -> Path:
+    return absolute(mod_dir) / BACKUP_DIR_NAME / PLAYSET_HISTORY_DIR
+
+
+def set_playset_mods(user_dir: Path, mod_dir: Path, wanted: Dict[str, Tuple[bool, bool]],
+                     undo_of: Optional[str] = None, skip_changed: bool = False) -> PlaysetRecord:
+    """Turn mods on or off in the launcher's active playset; returns the record of what changed.
+
+    ``wanted`` maps a mod's .mod file name to (on now, as the user saw it; on after). Only
+    the "enabled" value of those mods in the active playset is changed, in one
+    transaction; nothing else in the database is touched. Before that, a full copy of the
+    database is saved, and afterwards a record is written so the change can be undone.
+
+    Refuses (PlaysetError, nothing changed) when: the launcher's database is missing or
+    laid out differently than expected, there isn't exactly one active playset, a mod isn't
+    in it, or a mod's state differs from what the user saw (unless ``skip_changed``, which
+    leaves those mods out). The caller must make sure the launcher isn't running.
+    """
+    import sqlite3
+    database = find_launcher_database(absolute(user_dir))
+    if database is None:
+        raise PlaysetError("The launcher's database wasn't found. Start the Paradox launcher once, then try again.", "missing")
+    folder = _playset_dir(mod_dir)
+    backup_name = ""
+    try:
+        connection = sqlite3.connect(str(database), timeout=2, isolation_level=None)
+    except sqlite3.Error as exc:
+        raise PlaysetError(f"The launcher's database couldn't be opened: {exc}")
+    try:
+        try:
+            for table, wanted_columns in _PLAYSET_SCHEMA.items():
+                have = [row[1] for row in connection.execute(f"PRAGMA table_info({table})")]
+                if any(c not in have for c in wanted_columns):
+                    raise PlaysetError("The launcher's database is laid out differently than expected, so nothing was "
+                                       "changed. (A launcher update may have changed it.)", "layout")
+            # A full copy first, taken by SQLite itself so it's consistent even mid-save.
+            folder.mkdir(parents=True, exist_ok=True)
+            stamp = time.strftime("%Y%m%d-%H%M%S")
+            record_id, n = stamp, 1
+            while (folder / f"{record_id}.json").exists() or (folder / f"{record_id}.sqlite.bak").exists():
+                n += 1
+                record_id = f"{stamp}-{n}"
+            backup_name = f"{record_id}.sqlite.bak"
+            copy = sqlite3.connect(str(folder / backup_name))
+            try:
+                connection.backup(copy)
+            finally:
+                copy.close()
+            connection.execute("BEGIN IMMEDIATE")  # waits up to 2 s for the launcher to finish a save
+            try:
+                active = connection.execute("SELECT id, name, isActive FROM playsets").fetchall()
+                active = [(pid, name) for pid, name, flag in active if flag in (1, True, "1", "true")]
+                if len(active) != 1:
+                    raise PlaysetError("The launcher doesn't have exactly one active playset, so nothing was changed.",
+                                       "active")
+                playset_id, playset_name = active[0]
+                rows = connection.execute(
+                    "SELECT pm.modId, m.gameRegistryId, pm.enabled FROM playsets_mods AS pm"
+                    " JOIN mods AS m ON m.id = pm.modId WHERE pm.playsetId = ?", (playset_id,)).fetchall()
+                by_file: Dict[str, List[Tuple[Any, Any]]] = {}
+                for mod_id, registry_id, enabled in rows:
+                    file = _mod_file(registry_id)
+                    if file:
+                        by_file.setdefault(file.lower(), []).append((mod_id, enabled))
+                changes: List[PlaysetChange] = []
+                for file, (seen, after) in wanted.items():
+                    found = by_file.get(file.lower(), [])
+                    if len(found) != 1:
+                        if skip_changed:
+                            continue
+                        raise PlaysetError(f"{file} isn't in your active playset (any more), so nothing was changed.",
+                                           "changed")
+                    mod_id, current = found[0]
+                    if _as_bool(current) != seen:
+                        if skip_changed:
+                            continue
+                        raise PlaysetError("A mod was turned on or off in the launcher meanwhile, so nothing was "
+                                           "changed. Press Check again to see it as it is now.", "changed")
+                    if _as_bool(current) == after:
+                        continue
+                    cursor = connection.execute("UPDATE playsets_mods SET enabled = ? WHERE playsetId = ? AND modId = ?",
+                                                (_like(current, after), playset_id, mod_id))
+                    if cursor.rowcount != 1:
+                        raise PlaysetError("The launcher's database didn't change as expected, so nothing was changed.")
+                    changes.append(PlaysetChange(file, file, seen, after))
+                connection.execute("COMMIT")
+            except BaseException:
+                try:
+                    connection.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass  # already rolled back
+                raise
+        except BaseException as exc:
+            # Nothing was changed: the copy taken first isn't needed.
+            if backup_name and (folder / backup_name).exists():
+                try:
+                    (folder / backup_name).unlink()
+                except OSError:
+                    pass
+            if not isinstance(exc, sqlite3.Error):
+                raise
+            if "locked" in str(exc) or "busy" in str(exc):
+                raise PlaysetError("The launcher's database is busy. Make sure the Paradox launcher is closed, then try again.",
+                                   "busy")
+            raise PlaysetError(f"The launcher's database couldn't be changed: {exc}")
+    finally:
+        connection.close()
+    names = {(e.file.lower()): e.name for e in read_playsets(user_dir).entries}
+    for c in changes:
+        c.name = names.get(c.file.lower(), c.file)
+    record = PlaysetRecord(record_id, time.strftime("%Y-%m-%dT%H:%M:%S"), str(playset_name), changes, undo_of, backup_name)
+    if changes:
+        _write_bytes_atomic(folder / f"{record_id}.json", json.dumps({
+            "version": 1, "time": record.time, "playset": record.playset, "undoOf": undo_of, "backup": backup_name,
+            "database": database.name,
+            "changes": [{"file": c.file, "name": c.name, "before": c.before, "after": c.after} for c in changes],
+        }, ensure_ascii=False, indent=1).encode("utf-8"))
+    else:
+        (folder / backup_name).unlink()  # nothing changed: no backup needed
+        record.backup = None
+    backups = sorted((p for p in folder.glob("*.sqlite.bak") if _PLAYSET_RECORD.fullmatch(p.name[:-len(".sqlite.bak")])),
+                     key=lambda p: _run_sort_key(p.name[:-len(".sqlite.bak")]))
+    for old in backups[:-MAX_PLAYSET_DB_BACKUPS]:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return record
+
+
+def list_playset_history(mod_dir: Path) -> List[PlaysetRecord]:
+    """Playset changes made from the app, newest first."""
+    folder = _playset_dir(mod_dir)
+    records: List[PlaysetRecord] = []
+    try:
+        files = [p for p in folder.glob("*.json") if _PLAYSET_RECORD.fullmatch(p.stem) and not p.is_symlink()]
+    except OSError:
+        return []
+    for path in files:
+        try:
+            data = json.loads(read_text(path))
+            changes = [PlaysetChange(str(c["file"]), str(c.get("name") or c["file"]), bool(c["before"]), bool(c["after"]))
+                       for c in data["changes"] if isinstance(c, dict) and _mod_file("mod/" + str(c.get("file", "")))]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if changes:
+            records.append(PlaysetRecord(path.stem, str(data.get("time", "")), str(data.get("playset", "")), changes,
+                                         data.get("undoOf") if isinstance(data.get("undoOf"), str) else None,
+                                         data.get("backup") if isinstance(data.get("backup"), str) else None))
+    return sorted(records, key=lambda r: _run_sort_key(r.id), reverse=True)
+
+
+def undo_playset_change(user_dir: Path, mod_dir: Path, record_id: str) -> PlaysetRecord:
+    """Put the mods of one recorded change back as they were. Mods changed again since are left alone."""
+    record = next((r for r in list_playset_history(mod_dir) if r.id == record_id), None)
+    if record is None:
+        raise PlaysetError("That change isn't in the history any more.", "unknown")
+    return set_playset_mods(user_dir, mod_dir, {c.file: (c.after, c.before) for c in record.changes},
+                            undo_of=record_id, skip_changed=True)
+
+
+# --------------------------------------------------------------------------
 # Optional online checks (only when switched on in the app)
 # --------------------------------------------------------------------------
 

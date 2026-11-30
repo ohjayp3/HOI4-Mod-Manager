@@ -722,6 +722,52 @@ class Session:
             "detail": info.found,
         }
 
+    @staticmethod
+    def _launcher_closed() -> None:
+        """Changes to playsets are only made while the Paradox launcher is closed."""
+        running = core.launcher_running()
+        if running:
+            raise ApiError(409, "launcherRunning", "Close the Paradox launcher first, then try again. "
+                                                   "(It keeps its own copy of your playsets while it's open.)")
+        if running is None:
+            raise ApiError(409, "launcherUnknown", "Couldn't check whether the Paradox launcher is running, so nothing "
+                                                   "was changed. Make sure it's closed and try again.")
+
+    def playset_set(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Turn one mod on or off in the launcher's active playset (with a backup, and undo in History)."""
+        mid, enabled, expected = body.get("id"), body.get("enabled"), body.get("expected")
+        if not (isinstance(mid, str) and isinstance(enabled, bool) and isinstance(expected, bool)):
+            raise ApiError(400, "request", "Bad request")
+        with self.work_lock:
+            checked = self.checked
+            if checked is None or body.get("checkId") != checked["id"]:
+                raise ApiError(409, "stale", "Press Check mods again.")
+            file = checked["files"].get(mid)
+            if file is None:
+                raise ApiError(404, "unknown", "That mod isn't in the list any more. Press Check mods again.")
+            self._launcher_closed()
+            mod_dir = checked["modDir"]
+            try:
+                record = core.set_playset_mods(mod_dir.parent, mod_dir, {file: (expected, enabled)})
+            except core.PlaysetError as exc:
+                raise ApiError(409, exc.code, str(exc))
+        log(f"playset {record.playset!r}: {file} turned {'on' if enabled else 'off'}")
+        return {"record": record.id, "playset": record.playset,
+                "changes": [{"file": c.file, "name": c.name, "after": c.after} for c in record.changes]}
+
+    def playset_undo(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        mod_dir = self._history_mod_dir(body)
+        record_id = body.get("id")
+        if not isinstance(record_id, str):
+            raise ApiError(400, "request", "Bad request")
+        with self.work_lock:
+            self._launcher_closed()
+            try:
+                record = core.undo_playset_change(mod_dir.parent, mod_dir, record_id)
+            except core.PlaysetError as exc:
+                raise ApiError(409 if exc.code != "unknown" else 404, exc.code, str(exc))
+        return {"record": record.id, "changes": [{"file": c.file, "name": c.name, "after": c.after} for c in record.changes]}
+
     def thumbnail(self, wid: str) -> Optional[Tuple[bytes, str]]:
         """A mod's picture as (bytes, type), only for mods from the latest check."""
         folder = self.picture_folders.get(wid)
@@ -839,6 +885,9 @@ class Session:
                       "changes": [{"file": c.file, "name": c.name, "action": c.action} for c in r.changes]}
                      for r in runs],
             "launcher": launcher,
+            "playsets": [{"id": r.id, "time": r.time, "playset": r.playset, "undoOf": r.undo_of,
+                          "changes": [{"file": c.file, "name": c.name, "after": c.after} for c in r.changes]}
+                         for r in core.list_playset_history(mod_dir)[:MAX_HISTORY]],
             "backupDir": str(mod_dir / core.BACKUP_DIR_NAME),
         }
 
@@ -1196,6 +1245,8 @@ def make_handler(session: Session):
                 "/api/history": session.history,
                 "/api/details": session.details,
                 "/api/playset": session.playset,
+                "/api/playset/set": session.playset_set,
+                "/api/playset/undo": session.playset_undo,
                 "/api/updates": session.updates,
                 "/api/app-update": session.app_update,
                 "/api/open-url": session.open_url,
