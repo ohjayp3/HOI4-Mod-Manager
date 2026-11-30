@@ -1049,36 +1049,44 @@ class PlaysetSwitchTests(ServerTestCase):
         closed.start()
         self.addCleanup(closed.stop)
 
-    def on(self):
+    def look(self):
         check = self.check()
-        mods = self.post("/api/playset", {"checkId": check["checkId"]})[1]["mods"]
-        return check, {k: v["enabled"] for k, v in mods.items()}
+        res = self.post("/api/playset", {"checkId": check["checkId"]})[1]
+        return check, res, {k: v["enabled"] for k, v in res["mods"].items()}
+
+    def switch(self, check, seen, mid, enabled, expected, **extra):
+        return self.post("/api/playset/set", {"checkId": check["checkId"], "id": mid, "enabled": enabled, "expected": expected,
+                                              "playsetId": seen["playsetId"], "database": seen["database"], **extra})
 
     def test_turn_off_and_undo_from_history(self):
-        check, state = self.on()
-        self.assertEqual(state, {"1": True, "2": False})
-        status, res = self.post("/api/playset/set", {"checkId": check["checkId"], "id": "1", "enabled": False, "expected": True})
-        self.assertEqual((status, res["changes"]), (200, [{"file": "ugc_1.mod", "name": "One", "after": False}]))
-        self.assertEqual(self.on()[1], {"1": False, "2": False})
+        check, seen, state = self.look()
+        self.assertEqual((state, seen["database"]), ({"1": True, "2": False}, "launcher-v2.sqlite"))
+        status, res = self.switch(check, seen, "1", False, True)
+        self.assertEqual((status, res["changes"], res["warning"]), (200, [{"file": "ugc_1.mod", "name": "One", "after": False}], None))
+        self.assertEqual(self.look()[2], {"1": False, "2": False})
         history = self.post("/api/history", {"modDir": str(self.mod_dir)})[1]
         self.assertEqual(history["playsets"][0]["changes"], [{"file": "ugc_1.mod", "name": "One", "after": False}])
         status, res = self.post("/api/playset/undo", {"modDir": str(self.mod_dir), "id": history["playsets"][0]["id"]})
-        self.assertEqual((status, res["changes"]), (200, [{"file": "ugc_1.mod", "name": "One", "after": True}]))
-        self.assertEqual(self.on()[1], {"1": True, "2": False})
+        self.assertEqual((status, res["changes"], res["skipped"]), (200, [{"file": "ugc_1.mod", "name": "One", "after": True}], []))
+        self.assertEqual(self.look()[2], {"1": True, "2": False})
 
     def test_refused_while_the_launcher_runs_or_when_things_changed(self):
-        check, _ = self.on()
+        check, seen, _ = self.look()
         before = (self.mod_dir.parent / "launcher-v2.sqlite").read_bytes()
         with mock.patch.object(app.core, "launcher_running", return_value=True):
-            status, res = self.post("/api/playset/set", {"checkId": check["checkId"], "id": "1", "enabled": False, "expected": True})
+            status, res = self.switch(check, seen, "1", False, True)
         self.assertEqual((status, res["error"]), (409, "launcherRunning"))
         self.assertIn("Close the Paradox launcher", res["message"])
         with mock.patch.object(app.core, "launcher_running", return_value=None):
-            self.assertEqual(self.post("/api/playset/set", {"checkId": check["checkId"], "id": "1", "enabled": False,
-                                                            "expected": True})[1]["error"], "launcherUnknown")
-        status, res = self.post("/api/playset/set", {"checkId": check["checkId"], "id": "2", "enabled": False, "expected": True})
+            self.assertEqual(self.switch(check, seen, "1", False, True)[1]["error"], "launcherUnknown")
+        status, res = self.switch(check, seen, "2", False, True)
         self.assertEqual((status, res["error"]), (409, "changed"))  # the window showed it as on, but it's off
+        status, res = self.switch(check, dict(seen, playsetId="other"), "1", False, True)
+        self.assertEqual((status, res["error"]), (409, "changed"))  # a different playset than the one seen
         self.assertEqual((self.mod_dir.parent / "launcher-v2.sqlite").read_bytes(), before)
-        self.assertEqual(self.post("/api/playset/set", {"checkId": 999, "id": "1", "enabled": False, "expected": True})[0], 409)
-        self.assertEqual(self.post("/api/playset/set", {"checkId": check["checkId"], "id": "9", "enabled": False, "expected": True})[0], 404)
-        self.assertEqual(self.post("/api/playset/set", {"checkId": check["checkId"], "id": "1", "enabled": "no", "expected": True})[0], 400)
+        self.assertEqual(self.post("/api/playset/set", {"checkId": 999, "id": "1", "enabled": False, "expected": True,
+                                                        "playsetId": seen["playsetId"], "database": seen["database"]})[0], 409)
+        self.assertEqual(self.switch(check, seen, "9", False, True)[0], 404)
+        self.assertEqual(self.switch(check, seen, "1", "no", True)[0], 400)
+        self.assertEqual(self.post("/api/playset/set", {"checkId": check["checkId"], "id": "1", "enabled": False,
+                                                        "expected": True})[0], 400)  # which playset is meant?

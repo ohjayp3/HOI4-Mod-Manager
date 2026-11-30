@@ -715,6 +715,8 @@ class Session:
             "checkId": checked["id"],
             "found": info.database is not None,
             "playset": info.active,
+            "playsetId": info.active_id,
+            "database": info.database.name if info.database else None,
             "playsets": info.playsets,
             "mods": mods,
             "notListed": not_listed,
@@ -736,7 +738,9 @@ class Session:
     def playset_set(self, body: Dict[str, Any]) -> Dict[str, Any]:
         """Turn one mod on or off in the launcher's active playset (with a backup, and undo in History)."""
         mid, enabled, expected = body.get("id"), body.get("enabled"), body.get("expected")
-        if not (isinstance(mid, str) and isinstance(enabled, bool) and isinstance(expected, bool)):
+        playset_id, database = body.get("playsetId"), body.get("database")
+        if not (isinstance(mid, str) and isinstance(enabled, bool) and isinstance(expected, bool)
+                and isinstance(playset_id, str) and isinstance(database, str)):
             raise ApiError(400, "request", "Bad request")
         with self.work_lock:
             checked = self.checked
@@ -748,11 +752,12 @@ class Session:
             self._launcher_closed()
             mod_dir = checked["modDir"]
             try:
-                record = core.set_playset_mods(mod_dir.parent, mod_dir, {file: (expected, enabled)})
+                record = core.set_playset_mods(mod_dir.parent, mod_dir, {file: (expected, enabled)}, playset_id, database)
             except core.PlaysetError as exc:
                 raise ApiError(409, exc.code, str(exc))
-        log(f"playset {record.playset!r}: {file} turned {'on' if enabled else 'off'}")
-        return {"record": record.id, "playset": record.playset,
+        log(f"playset {record.playset!r}: {file} turned {'on' if enabled else 'off'}"
+            + (f" (warning: {record.warning})" if record.warning else ""))
+        return {"record": record.id, "playset": record.playset, "warning": record.warning,
                 "changes": [{"file": c.file, "name": c.name, "after": c.after} for c in record.changes]}
 
     def playset_undo(self, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -766,7 +771,8 @@ class Session:
                 record = core.undo_playset_change(mod_dir.parent, mod_dir, record_id)
             except core.PlaysetError as exc:
                 raise ApiError(409 if exc.code != "unknown" else 404, exc.code, str(exc))
-        return {"record": record.id, "changes": [{"file": c.file, "name": c.name, "after": c.after} for c in record.changes]}
+        return {"record": record.id, "warning": record.warning, "skipped": record.skipped,
+                "changes": [{"file": c.file, "name": c.name, "after": c.after} for c in record.changes]}
 
     def thumbnail(self, wid: str) -> Optional[Tuple[bytes, str]]:
         """A mod's picture as (bytes, type), only for mods from the latest check."""

@@ -944,9 +944,12 @@ async function togglePlayset(m, p) {
   const ps = state.playset, on = !p.enabled;
   state.busy = true; renderSummary(); renderList();
   try {
-    await api("/api/playset/set", { checkId: state.check.checkId, id: m.id, enabled: on, expected: p.enabled });
-    toast(`Turned ${on ? "on" : "off"} "${m.name}" in "${ps.playset}". You can undo it in History.`, "ok");
-    log(`Turned ${on ? "on" : "off"} ${m.name} in the playset "${ps.playset}".`);
+    const res = await api("/api/playset/set", { checkId: state.check.checkId, id: m.id, enabled: on, expected: p.enabled,
+      playsetId: ps.playsetId, database: ps.database });
+    log(`Turned ${on ? "on" : "off"} ${m.name} in the playset "${ps.playset}".` + (res.warning ? ` ${res.warning}` : ""));
+    if (res.warning) await sheet({ title: "Changed, with a warning", icon: "warn", tone: "fix", body: el("p", { text: res.warning }),
+      buttons: [{ text: "OK", kind: "primary", value: true }] });
+    else toast(`Turned ${on ? "on" : "off"} "${m.name}" in "${ps.playset}". It applies the next time you start the game from the launcher. You can undo it in History.`, "ok");
   } catch (err) {
     await errorSheet(err);
   } finally {
@@ -1417,13 +1420,16 @@ async function undoPlayset(r) {
   if (!folder) { toast("The history is still loading. Try again in a moment.", "fix"); return; }
   const ok = await sheet({ title: "Undo this playset change?", icon: "info", tone: "fix",
     body: [el("ul", {}, r.changes.map((c) => el("li", { text: `${c.name}: turned ${c.after ? "off" : "on"} again` }))),
-      el("p", { text: "The Paradox launcher needs to be closed. Mods you've changed again since are left as they are." })],
+      el("p", { text: "The Paradox launcher needs to be closed. Mods you've changed again since are left as they are. It applies the next time you start the game from the launcher." })],
     buttons: [{ text: "Cancel", value: false }, { text: "Undo", kind: "primary", value: true }] });
   if (!ok) return;
   state.busy = true; renderSummary();
   try {
     const res = await api("/api/playset/undo", { modDir: folder, id: r.id });
-    toast(res.changes.length ? `Undone: ${res.changes.length} mod${res.changes.length === 1 ? "" : "s"} put back.` : "Nothing to undo: those mods are already as they were.", "ok");
+    const left = res.skipped.length ? ` ${res.skipped.length} left as ${res.skipped.length === 1 ? "it is" : "they are"}, because ${res.skipped.length === 1 ? "it was" : "they were"} changed again since.` : "";
+    if (res.warning) log(res.warning);
+    toast(res.changes.length ? `Undone: ${res.changes.length} mod${res.changes.length === 1 ? "" : "s"} put back.${left}`
+      : (left ? `Nothing put back.${left}` : "Nothing to undo: those mods are already as they were."), res.changes.length ? "ok" : "fix");
   } catch (err) {
     await errorSheet(err);
   } finally {
