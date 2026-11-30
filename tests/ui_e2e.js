@@ -43,6 +43,10 @@ function makeData() {
 ws = p.Path(${JSON.stringify(ws)}); md = p.Path(${JSON.stringify(md)})
 (md / "ugc_300.mod").write_text(c.build_ugc_descriptor(ws / "300", "300"))`]);
   fs.writeFileSync(path.join(md, "ugc_900.mod"), `name="Gone Mod"\npath="${ws.replace(/\\/g, "/")}/900"\n`);
+  // The Paradox launcher's playsets: Alpha on, Gamma off, and one mod that isn't downloaded.
+  execFileSync(PYTHON, ["-c", `import sys; sys.path.insert(0, ${JSON.stringify(path.join(ROOT, "tests"))}); from launcher_db import make_launcher_db
+make_launcher_db(${JSON.stringify(path.dirname(md))}, [("Other", False, []), ("My Playset", True, [("mod/ugc_100.mod", True), ("mod/ugc_300.mod", False), ("mod/ugc_555.mod", True)])],
+                 {"mod/ugc_100.mod": "Alpha Mod", "mod/ugc_300.mod": "Gamma Mod", "mod/ugc_555.mod": "Missing Mod"})`]);
   return { base, ws, md, game };
 }
 
@@ -199,6 +203,24 @@ function startServer(ws, md, base, env = {}) {
     ok(await page.locator(".mod .name", { hasText: "Beta <b>Mod</b>" }).count() === 1, "mod names are shown as text, not HTML");
     ok(await page.isVisible("#fix") && await page.isVisible("#prune"), "fix and remove buttons shown");
     ok((await page.innerText("#game-chip")).includes("1.14.8"), "game version is shown");
+    // The launcher's active playset, read without changing anything.
+    const launcherDb = path.join(path.dirname(md), "launcher-v2.sqlite");
+    const dbBefore = fs.readFileSync(launcherDb);
+    await page.waitForSelector("#playset-chip:not([hidden])");
+    ok((await page.innerText("#playset-chip")).includes("My Playset"), "active playset is shown");
+    ok(await chipCount("on") === 1, "Turned on filter counts the mods switched on");
+    ok((await page.innerText(`${rowOf("Alpha Mod")} .meta`)).includes("turned on"), "a mod that's on says so");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    ok((await page.innerText(`${rowOf("Gamma Mod")} .more`)).includes('In your playset "My Playset", but turned off'), "a mod that's off says so");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    await page.click(`${rowOf("Beta <b>Mod</b>")} > button`);
+    ok((await page.innerText(`${rowOf("Beta <b>Mod</b>")} .more`)).includes("Not in your playset"), "a mod not in the playset says so");
+    await page.click(`${rowOf("Beta <b>Mod</b>")} > button`);
+    ok((await page.innerText("#playset-note")).includes("Missing Mod"), "playset mods that aren't downloaded are listed");
+    await page.click(chip("on"));
+    ok(await page.locator(".mod").count() === 1, "Turned on filter shows only those mods");
+    await page.click(chip("on"));
+    ok(Buffer.compare(dbBefore, fs.readFileSync(launcherDb)) === 0, "the launcher's database is untouched");
     await page.waitForSelector(`${rowOf("Alpha Mod")} img.thumb`);
     const pictureLoaded = await page.waitForFunction(() => {
       const row = [...document.querySelectorAll(".mod")].find((r) => r.querySelector(".name").textContent === "Alpha Mod");

@@ -1009,3 +1009,29 @@ class LocalModTests(ServerTestCase):
         self.assertIn("very broad folder", mod["details"])
         details = self.post("/api/details", {"checkId": check["checkId"]})[1]
         self.assertNotIn("local:everything.mod", details["mods"])
+
+
+class PlaysetTests(ServerTestCase):
+    def test_mods_are_matched_with_the_launchers_active_playset(self):
+        from launcher_db import make_launcher_db
+        self.add_mod("1", 'name="One"\n')
+        self.add_mod("2", 'name="Two"\n')
+        (self.mod_dir / "mine").mkdir()
+        (self.mod_dir / "mine.mod").write_text('name="Mine"\npath="mod/mine"\n', encoding="utf-8")
+        make_launcher_db(self.mod_dir.parent, [("Main", True, [("mod/ugc_2.mod", True), ("mod/mine.mod", False),
+                                                                ("mod/ugc_77.mod", True)])],
+                         {"mod/ugc_2.mod": "Two", "mod/mine.mod": "Mine", "mod/ugc_77.mod": "Not downloaded"})
+        before = (self.mod_dir.parent / "launcher-v2.sqlite").read_bytes()
+        check = self.check()
+        status, res = self.post("/api/playset", {"checkId": check["checkId"]})
+        self.assertEqual(status, 200)
+        self.assertEqual((res["found"], res["playset"], res["error"]), (True, "Main", None))
+        self.assertEqual(res["mods"], {"2": {"enabled": True, "order": 1}, "local:mine.mod": {"enabled": False, "order": None}})
+        self.assertEqual(res["notListed"], [{"name": "Not downloaded", "file": "ugc_77.mod", "enabled": True}])
+        self.assertEqual((self.mod_dir.parent / "launcher-v2.sqlite").read_bytes(), before)
+        self.assertEqual(self.post("/api/playset", {"checkId": 999})[0], 409)
+
+    def test_without_a_launcher_database(self):
+        check = self.check()
+        res = self.post("/api/playset", {"checkId": check["checkId"]})[1]
+        self.assertEqual((res["found"], res["playset"], res["mods"], res["error"]), (False, None, {}, None))

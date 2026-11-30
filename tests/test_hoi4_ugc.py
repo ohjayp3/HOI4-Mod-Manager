@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -16,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests/fake_api.py
 
 import hoi4_ugc  # noqa: E402
 from fake_api import FakeApi, steam_reply  # noqa: E402
+from launcher_db import make_launcher_db  # noqa: E402
 
 
 def run_main(args):
@@ -1607,3 +1609,163 @@ class LocalModTests(Base):
         (self.mod_dir / "linked").symlink_to(self.workshop / "123", target_is_directory=True)
         (self.mod_dir / "linked.mod").write_text('name="Linked"\npath="mod/linked"\n')
         self.assertEqual(self.local()["linked.mod"].workshop_id, "123")
+
+
+class PlaysetTests(unittest.TestCase):
+    """Reading the Paradox launcher's playsets: only ever reads, never changes the launcher's files."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.user = Path(self.tmp.name)
+        self.mods = {"mod/ugc_1.mod": "One", "mod/ugc_2.mod": "Two", "mod/mine.mod": "Mine", "mod/ugc_9.mod": "Nine"}
+        wait = mock.patch.object(hoi4_ugc, "SNAPSHOT_WAIT", 0)  # retries without the real pause
+        wait.start()
+        self.addCleanup(wait.stop)
+
+    def snapshot(self):
+        return {p.name: p.read_bytes() for p in self.user.iterdir() if p.is_file()}
+
+    def test_active_playset_in_load_order(self):
+        make_launcher_db(self.user, [("Other", False, [("mod/ugc_9.mod", True)]),
+                                     ("Main", True, [("mod/ugc_2.mod", True), ("mod/mine.mod", False), ("mod/ugc_1.mod", True)])],
+                         self.mods)
+        before = self.snapshot()
+        info = hoi4_ugc.read_playsets(self.user)
+        self.assertIsNone(info.error)
+        self.assertEqual((info.active, info.playsets), ("Main", ["Other", "Main"]))
+        self.assertEqual([(e.file, e.name, e.enabled, e.load_order) for e in info.entries],
+                         [("ugc_2.mod", "Two", True, 1), ("mine.mod", "Mine", False, None), ("ugc_1.mod", "One", True, 2)])
+        self.assertEqual(self.snapshot(), before)  # nothing changed or added next to the launcher's database
+
+    def test_changes_still_in_the_journal_are_seen_and_the_launcher_is_not_disturbed(self):
+        con = make_launcher_db(self.user, [("Main", True, [("mod/ugc_1.mod", True)])], self.mods, wal=True)
+        try:
+            self.assertTrue((self.user / "launcher-v2.sqlite-wal").is_file())  # the launcher is still "running"
+            before = self.snapshot()
+            info = hoi4_ugc.read_playsets(self.user)
+            self.assertEqual([(e.file, e.enabled) for e in info.entries], [("ugc_1.mod", True)])
+            self.assertEqual(self.snapshot(), before)
+            con.execute("UPDATE playsets_mods SET enabled = 0")  # the launcher can still write afterwards
+            con.commit()
+        finally:
+            con.close()
+
+    def test_no_launcher_yet_or_no_active_playset(self):
+        info = hoi4_ugc.read_playsets(self.user)
+        self.assertEqual((info.database, info.error, info.entries), (None, None, []))
+        make_launcher_db(self.user, [("Main", False, [("mod/ugc_1.mod", True)])], self.mods)
+        info = hoi4_ugc.read_playsets(self.user)
+        self.assertEqual((info.active, info.error, info.entries, info.playsets), (None, None, [], ["Main"]))
+
+    def test_an_unexpected_layout_is_reported_not_guessed(self):
+        import sqlite3
+        con = sqlite3.connect(str(self.user / "launcher-v2.sqlite"))
+        con.executescript("CREATE TABLE playsets (id TEXT, title TEXT); CREATE TABLE mods (id TEXT);")
+        con.close()
+        info = hoi4_ugc.read_playsets(self.user)
+        self.assertIn("laid out differently", info.error)
+        self.assertIn("playsets.name", info.found)
+        self.assertIn("tables: mods, playsets", info.found)
+        self.assertEqual(info.entries, [])
+
+    def test_not_a_database(self):
+        (self.user / "launcher-v2.sqlite").write_bytes(b"this is not a database" * 50)
+        info = hoi4_ugc.read_playsets(self.user)
+        self.assertIn("couldn't read", info.error)
+
+    def test_the_newest_of_the_normal_and_beta_launcher_is_used(self):
+        make_launcher_db(self.user, [("Normal", True, [])], self.mods)
+        beta = self.user / "beta"
+        beta.mkdir()
+        make_launcher_db(beta, [("Beta", True, [])], self.mods)
+        (beta / "launcher-v2.sqlite").rename(self.user / "launcher-v2_openbeta.sqlite")
+        os.utime(self.user / "launcher-v2.sqlite", (1_000_000, 1_000_000))
+        self.assertEqual(hoi4_ugc.read_playsets(self.user).active, "Beta")
+
+    def test_a_save_during_the_copy_is_noticed_and_the_copy_retried(self):
+        import sqlite3
+        make_launcher_db(self.user, [("Main", True, [("mod/ugc_1.mod", True), ("mod/ugc_2.mod", True)])], self.mods)
+        db = self.user / "launcher-v2.sqlite"
+        real_copy = shutil.copyfile
+        saves = []
+
+        def copy_while_the_launcher_saves(src, dst):
+            out = real_copy(src, dst)
+            if not saves:  # the launcher turns mod 2 off right after the first copy was taken
+                con = sqlite3.connect(str(db))
+                con.execute("UPDATE playsets_mods SET enabled = 0 WHERE position = 1")
+                con.commit()
+                con.close()
+                os.utime(db, ns=(db.stat().st_atime_ns, db.stat().st_mtime_ns + 1_000_000))
+                saves.append(1)
+            return out
+
+        with mock.patch.object(hoi4_ugc.shutil, "copyfile", copy_while_the_launcher_saves):
+            info = hoi4_ugc.read_playsets(self.user)
+        self.assertIsNone(info.error)
+        self.assertEqual([(e.file, e.enabled) for e in info.entries], [("ugc_1.mod", True), ("ugc_2.mod", False)])  # the saved state
+
+    def test_a_launcher_that_keeps_saving_is_reported_not_guessed(self):
+        make_launcher_db(self.user, [("Main", True, [("mod/ugc_1.mod", True)])], self.mods)
+        (self.user / "launcher-v2.sqlite-journal").write_bytes(b"save in progress")
+        info = hoi4_ugc.read_playsets(self.user)
+        self.assertIn("busy saving", info.error)
+        self.assertEqual(info.entries, [])
+
+    def test_load_order_counts_only_mods_that_are_on(self):
+        import sqlite3
+        make_launcher_db(self.user, [("Main", True, [("mod/ugc_1.mod", True), ("mod/ugc_2.mod", False), ("mod/ugc_9.mod", True)])], self.mods)
+        con = sqlite3.connect(str(self.user / "launcher-v2.sqlite"))
+        con.execute("UPDATE playsets_mods SET position = position * 10")  # gaps, as the launcher may leave
+        con.commit()
+        con.close()
+        info = hoi4_ugc.read_playsets(self.user)
+        self.assertEqual([(e.file, e.load_order) for e in info.entries], [("ugc_1.mod", 1), ("ugc_2.mod", None), ("ugc_9.mod", 2)])
+
+    def test_newest_database_counts_its_journal(self):
+        make_launcher_db(self.user, [("Normal", True, [])], self.mods)
+        beta = self.user / "beta"
+        beta.mkdir()
+        make_launcher_db(beta, [("Beta", True, [])], self.mods)
+        (beta / "launcher-v2.sqlite").rename(self.user / "launcher-v2_openbeta.sqlite")
+        os.utime(self.user / "launcher-v2.sqlite", (1_000_000, 1_000_000))  # main file old...
+        (self.user / "launcher-v2.sqlite-wal").write_bytes(b"")  # ...but its journal was just written
+        self.assertEqual(hoi4_ugc.find_launcher_database(self.user).name, "launcher-v2.sqlite")
+
+    def test_a_change_with_the_same_size_and_time_is_still_noticed(self):
+        import sqlite3
+        make_launcher_db(self.user, [("Main", True, [("mod/ugc_1.mod", True)])], self.mods)
+        db = self.user / "launcher-v2.sqlite"
+        real_copy = shutil.copyfile
+        saves = []
+
+        def copy_then_the_launcher_saves_invisibly(src, dst):
+            out = real_copy(src, dst)
+            if not saves:  # same size, same timestamps: only the contents tell
+                stat = db.stat()
+                con = sqlite3.connect(str(db))
+                con.execute("UPDATE playsets_mods SET enabled = 0")
+                con.commit()
+                con.close()
+                os.utime(db, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                self.assertEqual(db.stat().st_size, stat.st_size)
+                saves.append(1)
+            return out
+
+        with mock.patch.object(hoi4_ugc.shutil, "copyfile", copy_then_the_launcher_saves_invisibly):
+            info = hoi4_ugc.read_playsets(self.user)
+        self.assertEqual([(e.file, e.enabled) for e in info.entries], [("ugc_1.mod", False)])  # the saved state
+
+    def test_an_empty_or_zeroed_leftover_journal_is_not_a_save_in_progress(self):
+        make_launcher_db(self.user, [("Main", True, [("mod/ugc_1.mod", True)])], self.mods)
+        for leftover in (b"", b"\0" * 512):
+            (self.user / "launcher-v2.sqlite-journal").write_bytes(leftover)
+            self.assertIsNone(hoi4_ugc.read_playsets(self.user).error)
+
+    def test_a_file_that_is_not_a_database_is_reported_without_retrying(self):
+        (self.user / "launcher-v2.sqlite").write_bytes(b"this is not a database" * 50)
+        with mock.patch.object(hoi4_ugc, "_snapshot", wraps=hoi4_ugc._snapshot) as snap:
+            info = hoi4_ugc.read_playsets(self.user)
+        self.assertIn("not a database", info.error)
+        self.assertEqual(snap.call_count, 1)

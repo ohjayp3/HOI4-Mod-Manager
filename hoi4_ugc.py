@@ -1574,6 +1574,227 @@ def image_type(data: bytes) -> Optional[str]:
 
 
 # --------------------------------------------------------------------------
+# The Paradox launcher's playsets (read only)
+# --------------------------------------------------------------------------
+
+LAUNCHER_DATABASES = ("launcher-v2.sqlite", "launcher-v2_openbeta.sqlite")
+# The tables and columns this reads. If the launcher's database doesn't have them all,
+# nothing is read (and nothing could ever be written) rather than guessing.
+_PLAYSET_SCHEMA = {
+    "playsets": ("id", "name", "isActive"),
+    "playsets_mods": ("playsetId", "modId", "enabled", "position"),
+    "mods": ("id", "gameRegistryId"),
+}
+
+
+@dataclass
+class PlaysetEntry:
+    file: str                  # the .mod file the game loads, e.g. "ugc_123.mod" or "mymod.mod"
+    name: str
+    enabled: bool              # switched on in the playset
+    load_order: Optional[int]  # 1 for the first mod that's turned on, 2 for the next...; None when off
+
+
+@dataclass
+class LauncherPlaysets:
+    database: Optional[Path] = None   # the launcher database that was read
+    active: Optional[str] = None      # the active playset's name
+    playsets: List[str] = field(default_factory=list)  # every playset's name
+    entries: List[PlaysetEntry] = field(default_factory=list)  # the active playset's mods
+    error: Optional[str] = None       # why it couldn't be read (None when it was, or there's no launcher yet)
+    found: Optional[str] = None       # what the database looked like, when its layout was unexpected
+
+
+def find_launcher_database(user_dir: Path) -> Optional[Path]:
+    """The launcher's database in the game's user folder (the one next to ``mod``); the newest if both exist.
+
+    "Newest" counts its -wal journal too: while the launcher runs, recent changes may
+    only be there, and the main file changes only when they're merged in.
+    """
+    found = []
+    for name in LAUNCHER_DATABASES:
+        path = user_dir / name
+        try:
+            if not path.is_file():
+                continue
+            times = [path.stat().st_mtime]
+            wal = path.with_name(name + "-wal")
+            if wal.is_file():
+                times.append(wal.stat().st_mtime)
+            found.append((max(times), path))
+        except OSError:
+            continue
+    return max(found)[1] if found else None
+
+
+SNAPSHOT_TRIES = 6        # attempts to copy the database while the launcher isn't saving
+SNAPSHOT_WAIT = 0.25      # seconds between attempts
+
+
+def _same_bytes(a: Path, b: Path) -> bool:
+    """Whether two files have exactly the same contents (read again, so it doesn't rely on timestamps)."""
+    with open(a, "rb") as fa, open(b, "rb") as fb:
+        while True:
+            x, y = fa.read(1 << 20), fb.read(1 << 20)
+            if x != y:
+                return False
+            if not x:
+                return True
+
+
+def _save_in_progress(journal: Path) -> bool:
+    """A rollback journal that holds a save in progress (not an empty or zeroed leftover)."""
+    try:
+        with open(journal, "rb") as fh:
+            head = fh.read(8)
+    except FileNotFoundError:
+        return False
+    return any(head)
+
+
+def _file_state(path: Path) -> Optional[Tuple[int, int]]:
+    """(size, change time) of a file, or None if it doesn't exist."""
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def _mod_file(registry_id: Any) -> Optional[str]:
+    """``mod/ugc_123.mod`` -> ``ugc_123.mod``: the .mod file name the launcher's entry stands for."""
+    if not isinstance(registry_id, str):
+        return None
+    name = registry_id.replace("\\", "/").rsplit("/", 1)[-1]
+    return name if name.lower().endswith(".mod") and name not in (".mod",) else None
+
+
+def _snapshot(database: Path, copy: Path) -> bool:
+    """Copy the database and its -wal journal into ``copy``; False if the launcher was saving meanwhile.
+
+    A copy taken while the launcher writes could mix old and new pages. So a save in
+    progress (a "-journal" with content) means "try again", and after copying, the files'
+    sizes and change times are compared with before and their contents are read again and
+    compared with the copy (timestamps alone can lag behind for a file kept open). Raises
+    OSError if the files can't be read.
+    """
+    wal = database.with_name(database.name + "-wal")
+    journal = database.with_name(database.name + "-journal")
+
+    def states() -> Tuple[Any, ...]:
+        return _file_state(database), _file_state(wal), _file_state(journal)
+
+    before = states()
+    if before[0] is None or _save_in_progress(journal):
+        return False
+    shutil.copyfile(database, copy)
+    copy_wal = copy.with_name(copy.name + "-wal")
+    if copy_wal.exists():
+        copy_wal.unlink()
+    if before[1] is not None:
+        # Changes the launcher hasn't merged into the main file yet. (Its "-shm" index isn't
+        # copied: SQLite rebuilds that itself.)
+        try:
+            shutil.copyfile(wal, copy_wal)
+        except FileNotFoundError:
+            return False  # merged and removed while copying
+    if states() != before or _save_in_progress(journal):
+        return False
+    try:
+        return _same_bytes(database, copy) and (before[1] is None or _same_bytes(wal, copy_wal))
+    except FileNotFoundError:
+        return False
+
+
+def _read_copy(copy: Path, result: LauncherPlaysets) -> None:
+    """Fill ``result`` from a copy of the launcher's database. Raises sqlite3.DatabaseError if it can't be read."""
+    import sqlite3
+    connection = sqlite3.connect(str(copy))
+    try:
+        columns = {}
+        for table in _PLAYSET_SCHEMA:
+            columns[table] = [row[1] for row in connection.execute(f"PRAGMA table_info({table})")]
+        missing = [f"{t}.{c}" for t, wanted in _PLAYSET_SCHEMA.items() for c in wanted if c not in columns[t]]
+        if missing:
+            tables = [r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+            result.error = "the launcher's database is laid out differently than expected"
+            result.found = (f"missing {', '.join(missing)}; tables: {', '.join(tables) or 'none'}; "
+                            + "; ".join(f"{t}({', '.join(c)})" for t, c in columns.items() if c))
+            return
+        playsets = connection.execute("SELECT id, name, isActive FROM playsets ORDER BY rowid").fetchall()
+        result.playsets = [str(name) for _, name, _ in playsets if name is not None]
+        active = [(pid, name) for pid, name, is_active in playsets if is_active in (1, True, "1", "true")]
+        if not active:
+            return  # no active playset (the launcher may not have been used yet)
+        playset_id, result.active = active[0][0], str(active[0][1])
+        display = "displayName" in columns["mods"]
+        rows = connection.execute(
+            "SELECT m.gameRegistryId, " + ("m.displayName" if display else "NULL") + ", pm.enabled, pm.position"
+            " FROM playsets_mods AS pm JOIN mods AS m ON m.id = pm.modId"
+            " WHERE pm.playsetId = ?", (playset_id,)).fetchall()
+    finally:
+        connection.close()
+
+    def place(row: Tuple[Any, ...]) -> Tuple[int, int]:
+        try:
+            return 0, int(row[3])
+        except (TypeError, ValueError):
+            return 1, 0  # no usable position: after the others, in database order
+
+    load_order = 0
+    for registry_id, name, enabled, _ in sorted(rows, key=place):
+        file = _mod_file(registry_id)
+        if file is None:
+            continue
+        on = enabled is None or enabled in (1, True, "1", "true")  # the launcher's default is "on"
+        if on:
+            load_order += 1
+        result.entries.append(PlaysetEntry(file, str(name) if name else file, on, load_order if on else None))
+
+
+def read_playsets(user_dir: Path) -> LauncherPlaysets:
+    """Which mods are in the launcher's active playset, switched on or off, in load order.
+
+    Only reads: the database (and its -wal journal) is copied to a temporary folder and
+    the copy is read, so the launcher's own files are never written or locked. (On Windows
+    the launcher can't delete or rename a file during the few milliseconds it's being
+    copied; SQLite retries that for about a second, so it isn't disturbed.) If the
+    launcher is saving at that moment, the copy is retried, so a half-saved state is
+    never shown.
+    """
+    import sqlite3
+    import tempfile
+
+    result = LauncherPlaysets()
+    database = find_launcher_database(user_dir)
+    if database is None:
+        return result  # no launcher database yet: nothing to show
+    problem = "the launcher was busy saving; press Check again in a moment"
+    with tempfile.TemporaryDirectory(prefix="hoi4-mod-manager-playsets-") as tmp:
+        for attempt in range(SNAPSHOT_TRIES):
+            if attempt:
+                time.sleep(SNAPSHOT_WAIT)
+            copy = Path(tmp) / f"{attempt}-{database.name}"
+            try:
+                if not _snapshot(database, copy):
+                    problem = "the launcher was busy saving; press Check again in a moment"
+                    continue
+            except OSError as exc:
+                problem = f"couldn't copy the launcher's database: {describe_os_error(exc)}"
+                continue
+            result = LauncherPlaysets(database=database)
+            try:
+                _read_copy(copy, result)
+            except sqlite3.Error as exc:
+                problem = f"couldn't read the launcher's database: {exc}"
+                if "not a database" in str(exc):
+                    break  # it's not a half-saved copy: trying again won't help
+                continue
+            return result
+    return LauncherPlaysets(database=database, error=problem)
+
+
+# --------------------------------------------------------------------------
 # Optional online checks (only when switched on in the app)
 # --------------------------------------------------------------------------
 
