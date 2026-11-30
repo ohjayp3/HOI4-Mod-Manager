@@ -1427,7 +1427,11 @@ async function undoPlayset(r) {
   try {
     const res = await api("/api/playset/undo", { modDir: folder, id: r.id });
     const left = res.skipped.length ? ` ${res.skipped.length} left as ${res.skipped.length === 1 ? "it is" : "they are"}, because ${res.skipped.length === 1 ? "it was" : "they were"} changed again since.` : "";
-    if (res.warning) log(res.warning);
+    if (res.warning) {
+      log(res.warning);
+      await sheet({ title: "Undone, with a warning", icon: "warn", tone: "fix", body: el("p", { text: res.warning }),
+        buttons: [{ text: "OK", kind: "primary", value: true }] });
+    }
     toast(res.changes.length ? `Undone: ${res.changes.length} mod${res.changes.length === 1 ? "" : "s"} put back.${left}`
       : (left ? `Nothing put back.${left}` : "Nothing to undo: those mods are already as they were."), res.changes.length ? "ok" : "fix");
   } catch (err) {

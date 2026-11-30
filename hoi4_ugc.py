@@ -1974,14 +1974,19 @@ def set_playset_mods(user_dir: Path, mod_dir: Path, wanted: Dict[str, Tuple[bool
                     raise PlaysetError("A different playset is active in the launcher now, so nothing was changed. "
                                        "Press Check again to see it.", "changed")
                 playset_name = str(target[0][1])
+                has_names = any(row[1] == "displayName" for row in connection.execute("PRAGMA table_info(mods)"))
                 rows = connection.execute(
-                    "SELECT pm.modId, m.gameRegistryId, pm.enabled FROM playsets_mods AS pm"
-                    " JOIN mods AS m ON m.id = pm.modId WHERE pm.playsetId = ?", (target[0][0],)).fetchall()
+                    "SELECT pm.modId, m.gameRegistryId, pm.enabled, " + ("m.displayName" if has_names else "NULL") +
+                    " FROM playsets_mods AS pm JOIN mods AS m ON m.id = pm.modId WHERE pm.playsetId = ?",
+                    (target[0][0],)).fetchall()
                 by_file: Dict[str, List[Tuple[Any, Any]]] = {}
-                for mod_id, registry_id, enabled in rows:
+                names: Dict[str, str] = {}
+                for mod_id, registry_id, enabled, display in rows:
                     file = _mod_file(registry_id)
                     if file:
                         by_file.setdefault(file.lower(), []).append((mod_id, enabled))
+                        if display:
+                            names[file.lower()] = str(display)
                 updates = []
                 for file, (seen, after) in wanted.items():
                     found = by_file.get(file.lower(), [])
@@ -2014,7 +2019,7 @@ def set_playset_mods(user_dir: Path, mod_dir: Path, wanted: Dict[str, Tuple[bool
                                                 (_like(current, after), target[0][0], mod_id))
                     if cursor.rowcount != 1:
                         raise PlaysetError("The launcher's database didn't change as expected, so nothing was changed.")
-                    changes.append(PlaysetChange(file, file, seen, after))
+                    changes.append(PlaysetChange(file, names.get(file.lower(), file), seen, after))
                 connection.execute("COMMIT")
             except BaseException:
                 try:
@@ -2029,6 +2034,9 @@ def set_playset_mods(user_dir: Path, mod_dir: Path, wanted: Dict[str, Tuple[bool
                     (folder / backup_name).unlink()
                 except OSError:
                     pass
+            if isinstance(exc, OSError):
+                raise PlaysetError(f"Couldn't save a backup of the launcher's database ({describe_os_error(exc)}), "
+                                   "so nothing was changed.", "backup")
             if not isinstance(exc, sqlite3.Error):
                 raise
             if "locked" in str(exc) or "busy" in str(exc):
@@ -2044,9 +2052,6 @@ def set_playset_mods(user_dir: Path, mod_dir: Path, wanted: Dict[str, Tuple[bool
     if not changes:
         return record
     try:
-        names = {e.file.lower(): e.name for e in read_playsets(user_dir).entries}
-        for c in changes:
-            c.name = names.get(c.file.lower(), c.file)
         _write_bytes_atomic(folder / f"{record.id}.json", json.dumps({
             "version": 1, "time": record.time, "playset": record.playset, "playsetId": record.playset_id,
             "database": record.database, "undoOf": undo_of, "backup": backup_name,

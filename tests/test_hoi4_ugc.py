@@ -1933,6 +1933,7 @@ class PlaysetSwitchTests(unittest.TestCase):
         self.assertEqual([(c.file, c.after) for c in undo.changes], [("ugc_1.mod", True)])
         self.assertEqual(undo.skipped, ["mine.mod"])  # changed again since: left as it is
         self.assertEqual((undo.undo_of, undo.playset), (first.id, "Main"))
+        self.assertEqual(undo.changes[0].name, "One")  # its real name, though "Main" isn't active any more
         self.assertIn(("Main", "mod/ugc_1.mod", 1, "integer"), self.rows())
         self.assertIn(("Other", "mod/ugc_1.mod", 1, "integer"), self.rows())  # the active one wasn't touched
         with self.assertRaises(hoi4_ugc.PlaysetError):
@@ -1964,3 +1965,13 @@ class PlaysetSwitchTests(unittest.TestCase):
         finally:
             proc.kill()
             proc.wait()
+
+    def test_a_backup_that_cant_be_saved_changes_nothing(self):
+        before = self.rows()
+        with mock.patch.object(hoi4_ugc, "_backup_database", side_effect=PermissionError(13, "Permission denied")):
+            with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
+                self.switch({"ugc_1.mod": (True, False)})
+        self.assertEqual(cm.exception.code, "backup")
+        self.assertIn("nothing was changed", str(cm.exception))
+        self.assertEqual(self.rows(), before)
+        self.switch({"ugc_1.mod": (True, False)})  # and the database isn't left locked
