@@ -13,14 +13,15 @@ A **Fix & Play** button, plus an optional desktop shortcut, that in one go:
 Launching the game through it would mean never having to remember to open the checker after a game update.
 
 XX: warn when a mod's descriptor lists another mod it needs that isn't downloaded. Low priority: most HOI4 mods don't use dependencies, apart from big overhauls.
-## Switching mods on and off (in progress)
+## Next up: playset viewer and creator
 
-1. **Read-only first**: read the Paradox launcher's database (`launcher-v2.sqlite`) and show which mods are on in the active playset, with a "Turned on" filter. Never writes.
-2. **Then switching**: turn mods on and off in the active playset, only while the launcher is closed, with a backup and undo, refusing if the database doesn't look exactly as expected.
+**Before starting:** the user tries v1.6 on their PC and confirms that it shows their playset correctly (its name, which mods are turned on) and that turning a mod off in the app shows as off in the launcher. If anything is wrong, fix the reading/switching first (History → Activity log has the details).
 
-## Playset viewer and creator (wanted, after switching mods on and off)
+Then build: see every playset and which mods are in each; create playsets; add mods to a playset and remove them; change the load order. It builds on the switching work (same database, same safety rules: launcher closed, backup first, one transaction, refuse if anything differs from what was shown, undo in History).
 
-See every playset and which mods are in each; create playsets and add or remove mods from them. Builds on the switching work above (same database, same safety rules).
+## Done
+
+- **Switching mods on and off** (v1.5 read-only view, v1.6 switching with backup and undo).
 
 ## Other ideas
 
