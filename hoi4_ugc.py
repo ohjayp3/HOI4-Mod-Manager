@@ -233,6 +233,8 @@ def normalise_location(value: str, base: Path) -> str:
 
 def location_on_disk(value: str, base: Path) -> Path:
     """The path a ``path=``/``archive=`` value refers to, for checking it exists."""
+    if os.sep == "/":
+        value = value.replace("\\", "/")  # a .mod file written on Windows ("mod\\mine")
     p = Path(value)
     return p if p.is_absolute() else base / p
 
@@ -872,6 +874,112 @@ _RUN_ID = re.compile(r"(\d{8})-(\d{6})(?:-(\d+))?")
 _UGC_NAME = re.compile(r"ugc_[0-9]+\.mod")
 
 
+# --------------------------------------------------------------------------
+# Your own mods (not from the Workshop): only read, never changed
+# --------------------------------------------------------------------------
+
+LOCAL_ID_PREFIX = "local:"
+
+
+@dataclass
+class LocalMod:
+    """A mod the launcher loads from a ``.mod`` file that isn't a ugc file, e.g. one you made."""
+    file: Path                     # its .mod file in the mod folder
+    name: str
+    status: str                    # local (its folder or zip is there) | local-missing | local-error
+    detail: str = ""
+    location: Optional[str] = None  # path= or archive= as written
+    folder: Optional[Path] = None   # its folder on disk (None for a zip, or when missing)
+    supported_version: Optional[str] = None
+    dependencies: List[str] = field(default_factory=list)  # names, lower-case
+    workshop_id: Optional[str] = None  # set when it points into a downloaded Workshop mod's folder
+    problems: List[str] = field(default_factory=list)
+
+    @property
+    def id(self) -> str:
+        return LOCAL_ID_PREFIX + self.file.name
+
+
+def is_ugc_name(name: str, windows: bool = os.name == "nt") -> bool:
+    """A ugc file's name. Windows ignores case in file names, so there "UGC_5.mod" is one too."""
+    return bool(_UGC_NAME.fullmatch(name.lower() if windows else name))
+
+
+def _real(path: Path) -> str:
+    """Comparable real form of a folder (links followed, case folded on Windows)."""
+    try:
+        return os.path.normcase(os.path.realpath(str(path)))
+    except (OSError, ValueError):
+        return os.path.normcase(os.path.normpath(str(path)))
+
+
+def scan_local(mod_dir: Path, workshop_dirs: Iterable[Path] = ()) -> List[LocalMod]:
+    """Every ``.mod`` file in the mod folder that isn't a ugc file, and where it points.
+
+    Nothing is ever written: these mods are only shown so you're aware of them.
+    """
+    mod_dir = absolute(mod_dir)
+    base = mod_dir.parent  # relative paths in .mod files are relative to the game's user folder
+    try:
+        files = sorted(p for p in mod_dir.glob("*.mod") if not is_ugc_name(p.name))
+    except OSError:
+        return []
+    workshop_dirs = list(workshop_dirs)
+    workshop = [_real(absolute(d)) for d in workshop_dirs]
+    # Folders a mod's path= mustn't cover: reading them for details would mean reading everything.
+    must_not_contain = [_real(mod_dir), _real(base)] + workshop
+    found: List[LocalMod] = []
+    for file in files:
+        try:
+            if not file.is_file():
+                continue
+            text = read_text(file)
+        except OSError as exc:
+            found.append(LocalMod(file, file.stem, "local-error", detail=f"cannot read: {describe_os_error(exc)}"))
+            continue
+        pairs, problems = parse_pairs(text)
+        info = parse_descriptor(text)
+        mod = LocalMod(file, mod_name(text, file.stem), "local", problems=problems,
+                       supported_version=info.get("supported_version"))
+        for pair in pairs:
+            if pair.key.lower() == "dependencies" and pair.value is None:
+                mod.dependencies += [n for n in _block_names(pair.raw) if n not in mod.dependencies]
+        key = "path" if info.get("path") else "archive" if info.get("archive") else None
+        if key is None:
+            mod.status = "local-missing"
+            mod.detail = "Its .mod file has no path= or archive= line, so the launcher can't load it."
+            found.append(mod)
+            continue
+        mod.location = info[key]
+        disk = location_on_disk(mod.location, base)
+        exists = _exists(disk)
+        if exists is None:
+            mod.status, mod.detail = "local-error", f"couldn't check {mod.location}"
+        elif not exists:
+            mod.status = "local-missing"
+            mod.detail = f"It points to {mod.location}, which doesn't exist, so the launcher can't load it."
+        elif key == "path" and not disk.is_dir():
+            mod.status = "local-missing"
+            mod.detail = f"path= should be a folder, but {mod.location} is a file."
+        else:
+            mod.folder = disk if key == "path" else None
+            real = _real(disk)
+            if key == "path" and (os.path.dirname(real) == real
+                                  or any(_is_inside(inner, [real]) for inner in must_not_contain)):
+                mod.folder = None  # e.g. path="." or "C:/": details would have to read the whole drive
+                mod.detail = (f"It points to {mod.location}, a very broad folder (it holds your mod folder, a "
+                              "Workshop folder or a whole drive), so its size, picture and conflicts aren't worked out.")
+            # Into a downloaded Workshop mod's folder? (Links and junctions followed.)
+            for d in workshop:
+                if _is_inside(real, [d]) and real != d:
+                    first = os.path.relpath(real, d).split(os.sep)[0]
+                    if _DIGITS.fullmatch(first):
+                        mod.workshop_id = first
+                        break
+        found.append(mod)
+    return found
+
+
 class Backup:
     """Keeps a copy of every ugc file before it is overwritten or removed, and a
     record (``changes.json``) of what the run did, so it can be undone later."""
@@ -1087,7 +1195,7 @@ def _read_run(folder: Path) -> Optional[HistoryRun]:
             if not isinstance(c, dict):
                 continue
             file, action, bak = c.get("file"), c.get("action"), c.get("backup")
-            if not (isinstance(file, str) and _UGC_NAME.fullmatch(file)) or action not in ("create", "update", "remove"):
+            if not (isinstance(file, str) and is_ugc_name(file)) or action not in ("create", "update", "remove"):
                 continue
             if file in seen:
                 continue  # the first entry for a file holds what was there before the run
@@ -1109,7 +1217,7 @@ def _read_run(folder: Path) -> Optional[HistoryRun]:
         baks = []
     first: Dict[str, Tuple[int, str]] = {}
     for bak in baks:
-        m2 = re.fullmatch(r"(ugc_[0-9]+\.mod)(?:\.(\d+))?\.bak", bak)
+        m2 = re.fullmatch(r"(ugc_[0-9]+\.mod)(?:\.(\d+))?\.bak", bak, re.IGNORECASE if os.name == "nt" else 0)
         if m2:
             n = int(m2.group(2) or 1)
             if m2.group(1) not in first or n < first[m2.group(1)][0]:
@@ -1401,6 +1509,29 @@ def find_conflicts(mods: Dict[str, ModFiles], names: Optional[Dict[str, str]] = 
             replaced=sorted(replacing.get((b, a), [])), replacing=sorted(replacing.get((a, b), [])),
             intended=made_for(a, b) or made_for(b, a)))
     return result
+
+
+def based_on(mine: ModFiles, dependencies: Iterable[str], workshop: Dict[str, ModFiles],
+             names: Dict[str, str]) -> Optional[Tuple[str, str]]:
+    """Which downloaded Workshop mod one of your own mods is based on: ``(id, how)``.
+
+    ``how`` is "dependencies" when your mod lists it by name, or "files" when at
+    least half of your mod's game files are also in it (the one sharing most wins).
+    """
+    wanted = set(dependencies)
+    for wid in sorted(workshop):
+        if names.get(wid, "").strip().lower() in wanted:
+            return wid, "dependencies"
+    if not mine.game_files:
+        return None
+    best, shared = None, 0
+    for wid in sorted(workshop):
+        n = len(mine.game_files & workshop[wid].game_files)
+        if n > shared:
+            best, shared = wid, n
+    if best is not None and shared * 2 >= len(mine.game_files):
+        return best, "files"
+    return None
 
 
 def find_thumbnail(folder: Path) -> Optional[Path]:
@@ -1701,6 +1832,20 @@ def print_report(results: List[ModStatus], verbose: bool = False, brief: bool = 
     print("\n" + summary_line(results))
 
 
+def print_local(mods: List[LocalMod]) -> None:
+    """Your own (non-Workshop) mods: listed so you're aware of them, never changed."""
+    if not mods:
+        return
+    print(f"\nYOUR OWN MODS (not from the Workshop; only listed, never changed): {len(mods)}")
+    for m in mods:
+        line = f"  {m.file.name}  {m.name}"
+        if m.status != "local":
+            line += f"  - PROBLEM: {m.detail}"
+        elif m.workshop_id:
+            line += f"  - points into the downloaded Workshop mod {m.workshop_id}"
+        print(line)
+
+
 # --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
@@ -1778,6 +1923,8 @@ def _run(args: argparse.Namespace) -> int:
 
     results = scan(workshop_dirs, mod_dir, emptied)
     print_report(results, verbose=args.verbose, brief=args.brief)
+    if not args.brief and mod_dir_exists:
+        print_local(scan_local(mod_dir, workshop_dirs))
     had_errors = any(r.status == "error" for r in results)
 
     if args.check:

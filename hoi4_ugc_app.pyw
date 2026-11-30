@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import dataclasses
 import glob
 import hashlib
 import io
@@ -162,6 +163,33 @@ def mod_json(r: core.ModStatus, game_version: Optional[str] = None) -> Dict[str,
         "oldLocation": r.old_location,
         "supportedVersion": r.supported_version,
         "compat": core.version_compat(r.supported_version, game_version),
+    }
+
+
+def local_json(m: core.LocalMod, game_version: Optional[str] = None) -> Dict[str, Any]:
+    """One of your own mods (not from the Workshop). The checker only reads these."""
+    if m.status == "local-missing":
+        details = m.detail
+    elif m.status == "local-error":
+        details = f"Could not be checked: {m.detail}"
+    elif m.workshop_id:
+        details = (f"Not from the Workshop: its .mod file points into the downloaded Workshop mod {m.workshop_id}'s "
+                   f"folder ({m.location}). Steam can change or remove those files, so a copy of your own is safer.")
+    else:
+        details = f"Your own mod (not from the Workshop), loaded from {m.location}. The checker never changes it."
+        if m.detail:
+            details += f" {m.detail}"
+    return {
+        "id": m.id,
+        "name": m.name,
+        "status": m.status,
+        "details": details,
+        "problems": list(m.problems),
+        "file": m.file.name,
+        "oldLocation": None,
+        "supportedVersion": m.supported_version,
+        "compat": core.version_compat(m.supported_version, game_version),
+        "local": True,
     }
 
 
@@ -451,6 +479,7 @@ class Session:
     def _result(self, results: List[core.ModStatus], mod_dir: Path, dirs: List[Path],
                 emptied: List[Path], game_dir: Optional[Path] = None) -> Dict[str, Any]:
         self.check_id += 1
+        locals_ = core.scan_local(mod_dir, dirs)  # only read: never in "agreed", so never changed
         self.checked = {
             "id": self.check_id,
             "dirs": dirs,
@@ -461,15 +490,22 @@ class Session:
             # Workshop folders of this check: the only places details and thumbnails are read from.
             "folders": {r.workshop_id: r.mod_folder for r in results if r.mod_folder is not None},
             "names": {r.workshop_id: r.name for r in results},
+            "dependencies": {m.id: m.dependencies for m in locals_},
         }
+        # Your own mods' folders are read for details, pictures and conflicts too (only read).
+        for m in locals_:
+            self.checked["names"][m.id] = m.name
+            if m.folder is not None and m.workshop_id is None:
+                self.checked["folders"][m.id] = m.folder
         self.picture_folders = dict(self.checked["folders"])
         counts: Dict[str, int] = {}
-        for r in results:
-            counts[r.status] = counts.get(r.status, 0) + 1
+        for status in [r.status for r in results] + [m.status for m in locals_]:
+            counts[status] = counts.get(status, 0) + 1
         game = self._game(dirs, game_dir)
+        version = game[0] if game else None
         return {
             "checkId": self.check_id,
-            "mods": [mod_json(r, game[0] if game else None) for r in results],
+            "mods": [mod_json(r, version) for r in results] + [local_json(m, version) for m in locals_],
             "game": {"version": game[0], "folder": str(game[1])} if game else None,
             "counts": counts,
             "modDir": str(mod_dir),
@@ -483,6 +519,9 @@ class Session:
         emptied = self.emptied if [str(d) for d in dirs] == auto else []
         with self.work_lock:
             results = core.scan(dirs, mod_dir, emptied)
+            # The old check ends first, so a details reading still in progress for it can't be stored
+            # in the new (empty) cache below; it only stores while its own check is current.
+            self.checked = None
             self.files_cache = {}  # read every workshop folder afresh after a Check
             self.remote_cache = None
             result = self._result(results, mod_dir, dirs, emptied, game_dir)
@@ -531,11 +570,18 @@ class Session:
             cached = self.details_cache
             if cached is not None and cached["checkId"] == checked["id"]:
                 return cached
-            files = self._mod_files(checked)
+            cache = self.files_cache  # the one this check's readings are kept in (a Check replaces it)
+            files = self._mod_files(checked, cache=cache)
             steam_times = self._steam_times(checked)
+            # Your mod's own .mod file can list dependencies too. Added to a copy: the cached reading of the
+            # folder is shared (two .mod files can point at one folder) and reused after Fix or Undo.
+            for mid, deps in checked["dependencies"].items():
+                if mid in files:
+                    files[mid] = dataclasses.replace(
+                        files[mid], dependencies=files[mid].dependencies + [d for d in deps if d not in files[mid].dependencies])
             conflicts = core.find_conflicts(files, checked["names"])
             if conflicts is None:  # too many to compare: don't keep millions of paths around until the next Check
-                for info in files.values():
+                for info in list(files.values()) + list(cache.values()):
                     if info.game_files:
                         info.game_files = set()
                         info.too_many = True
@@ -554,16 +600,32 @@ class Session:
                                    "intended": c.intended}
                                   for c in (conflicts or {}).get(wid, [])],
                 }
+            workshop = {w: f for w, f in files.items() if not w.startswith(core.LOCAL_ID_PREFIX)}
+            for mid, info in files.items():
+                if mid in workshop:
+                    continue
+                base = core.based_on(info, info.dependencies, workshop, checked["names"])
+                if base is None:
+                    continue
+                wid, how = base
+                base_time = steam_times.get(wid) or workshop[wid].newest
+                newer = bool(base_time and info.newest and base_time > info.newest + 60)
+                mods[mid]["basedOn"] = {"id": wid, "name": checked["names"].get(wid, wid), "how": how,
+                                        "updated": local_iso(base_time), "newer": newer}
             result = {"checkId": checked["id"], "mods": mods, "conflictsSkipped": conflicts is None}
             self.details_cache = result
             return result
 
-    def _mod_files(self, checked: Dict[str, Any]) -> Dict[str, core.ModFiles]:
+    def _mod_files(self, checked: Dict[str, Any], workshop_only: bool = False,
+                   cache: Optional[Dict[str, core.ModFiles]] = None) -> Dict[str, core.ModFiles]:
         """Size, files and times of each mod of a check (call with details_lock held)."""
-        cache = self.files_cache  # a Check replaces it; results read before that mustn't go in the new one
+        if cache is None:
+            cache = self.files_cache  # a Check replaces it; results read before that mustn't go in the new one
         files: Dict[str, core.ModFiles] = {}
         budget = core.MAX_CONFLICT_FILES  # game file paths kept for the whole library, not per mod
         for wid, folder in sorted(checked["folders"].items()):
+            if workshop_only and wid.startswith(core.LOCAL_ID_PREFIX):
+                continue
             if self.checked is not checked:
                 raise ApiError(409, "stale", "Press Check mods again.")  # a newer check started
             key = str(folder)
@@ -618,7 +680,9 @@ class Session:
             cached = self.updates_cache
             if cached is not None and cached["checkId"] == checked["id"]:
                 return cached
-            folders: Dict[str, Path] = checked["folders"]
+            # Only Workshop mods: your own mods aren't on Steam (and their folders needn't be read here).
+            folders: Dict[str, Path] = {w: f for w, f in checked["folders"].items()
+                                        if not w.startswith(core.LOCAL_ID_PREFIX)}
             steam_times = self._steam_times(checked)
             ids = set(folders)
             if self.remote_cache is not None and self.remote_cache[0] == ids:
@@ -634,7 +698,7 @@ class Session:
             files: Dict[str, core.ModFiles] = {}
             if missing:
                 with self.details_lock:
-                    files = self._mod_files(checked)
+                    files = self._mod_files(checked, workshop_only=True)
             mods: Dict[str, Any] = {}
             for wid in folders:
                 file_time = files[wid].newest if wid in files else None
@@ -953,7 +1017,8 @@ def make_handler(session: Session):
             # "v" is the picture's file time: it only makes the address change when the picture does,
             # so the window can keep pictures cached across checks.
             wid, version = query.get("id", [""])[0], query.get("v", [""])[0]
-            found = session.thumbnail(wid) if wid.isdigit() and version.isdigit() else None
+            plain = wid.isdigit() or (wid.startswith(core.LOCAL_ID_PREFIX) and len(wid) < 300)
+            found = session.thumbnail(wid) if plain and version.isdigit() else None
             if found is None:
                 self._send(404, b"Not found", "text/plain; charset=utf-8")
                 return
