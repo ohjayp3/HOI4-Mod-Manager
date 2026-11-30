@@ -24,4 +24,5 @@ Then build: see every playset and which mods are in each; create playsets; add m
 
 ## Other ideas
 
+- **Conflict hints that know the playset**: only count conflicts between mods that are turned on in the active playset (the app can read that now).
 - **Missing dependencies**: warn when a mod's descriptor lists another mod it needs that isn't downloaded. Low priority: most HOI4 mods don't use dependencies, apart from big overhauls.
