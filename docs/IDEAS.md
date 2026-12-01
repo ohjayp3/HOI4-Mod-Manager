@@ -4,12 +4,17 @@ The project's to-do list: what's done, what's next, and ideas for later. Nothing
 
 ## Start here (read this first when coming back to the project)
 
-1. **Try the latest release on a real PC** (v1.6 at the time of writing) and note what's confusing or broken. Real use finds things the tests can't.
+1. **Try the latest release on a real PC** (v1.8 at the time of writing) and note what's confusing or broken. Real use finds things the tests can't.
    - Does it show your playset's name next to the game version, and "turned on" for the mods that are on?
-   - With the Paradox launcher closed, turn one mod off in the app. Is it off in the launcher too? Undo it from the History tab.
+   - With the Paradox launcher closed, turn one mod off in the app, in your active playset and in another one (pick it in the **Playset** box). Is it off in the same playset in the launcher too, and is the active playset unchanged? Undo it from the History tab.
+   - Write down anything confusing ("I couldn't find X", "I didn't know what Y meant"). Those notes drive the redesign below.
    - If anything is wrong, copy the playset line from History → Activity log and report it.
-2. **Then work through "Next" below, in order.** Items 1 and 2 are small and make everything after them safer.
-3. Keep the habits that have worked: every change reviewed by the code reviewer, tests for each fix, a pull request, Windows checks passing, then merge and release (new tag like `v1.7`, with a lowercase v).
+2. **Then, in this order:**
+   1. **A review and tidy-up with no new features.** Check that everything still works and is logical: confusing or half-finished parts, dead or repeated code, unclear names, and the safety rules around writing to the launcher's database. The main page (`ui/index.html`) and the core file (`hoi4_ugc.py`) are very large, so splitting them into smaller files belongs here. Do it as its own change, never mixed with features.
+   2. **The rest of the playset work**, so the screen's final shape is known: choosing which playset is active, then creating playsets, adding mods and load order (see "Next", item 6).
+   3. **A redesign to make it easier to use and follow.** Sketch two or three layouts first (for example playsets in a side list, mods in the main area, details in a panel) and pick one from pictures before changing any code. Doing it after the playset work avoids designing twice.
+3. **Small, safe items from "Next" below** (diagnostics button, launcher setup check) can be done alongside whenever there's time. They make everything after them safer.
+4. Keep the habits that have worked: every change reviewed by the code reviewer, tests for each fix, a pull request, Windows checks passing, then merge and release (new tag like `v1.9`, with a lowercase v).
 
 ## Next (in this order)
 
@@ -18,7 +23,7 @@ The project's to-do list: what's done, what's next, and ideas for later. Nothing
 3. **Conflict hints that know the playset**: only warn about conflicts between mods that are turned on in the active playset. Cuts a lot of noise; the app can read that now.
 4. **Cleaning up old backups**: the playset backups can each be several MB. A small "Backups" area showing the space used, with a Clean up button.
 5. **Mods that aren't in any playset**: a read-only list of downloaded Workshop mods that aren't used in any playset, handy for tidying up.
-6. **Playset viewer, then creator**: see every playset and which mods are in each (safe, read-only). Only after that: create playsets, add or remove mods, change load order. It builds on the switching work (same database, same safety rules: launcher closed, backup first, one transaction, refuse if anything differs from what was shown, undo in History). Only start the editing part once v1.6 has proven itself on a real PC.
+6. **Playset viewer, then creator**: see every playset and which mods are in each (safe, read-only). Only after that: create playsets, add or remove mods, change load order. It builds on the switching work (same database, same safety rules: launcher closed, backup first, one transaction, refuse if anything differs from what was shown, undo in History). Only start the editing part once switching (v1.8) has proven itself on a real PC.
 
 ## Later (nice to have)
 
@@ -26,7 +31,7 @@ The project's to-do list: what's done, what's next, and ideas for later. Nothing
 - **Export and import a playset as a file**, to share a mod list with a friend.
 - **Desktop shortcut and start-with-Windows option.**
 - **Missing dependencies**: warn when a mod lists another mod it needs that isn't downloaded. Low priority: most HOI4 mods don't use dependencies, apart from big overhauls.
-- **Keeping the code easy to maintain**: the main page (`ui/index.html`) and the core file (`hoi4_ugc.py`) have grown large. Splitting them into smaller files would help, but only as a calm tidy-up with no new features at the same time.
+- **Keeping the code easy to maintain**: moved up, see "Start here" step 2.1.
 
 ## Long-term plan: a proper installed app
 
