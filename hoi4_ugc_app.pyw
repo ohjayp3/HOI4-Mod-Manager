@@ -701,14 +701,23 @@ class Session:
             raise ApiError(409, "stale", "Press Check mods again.")
         info = core.read_playsets(checked["modDir"].parent)
         by_file = {name.lower(): mid for mid, name in checked["files"].items()}
-        mods: Dict[str, Any] = {}
-        not_listed = []
-        for entry in info.entries:
-            mid = by_file.get(entry.file.lower())
-            if mid is None:
-                not_listed.append({"name": entry.name, "file": entry.file, "enabled": entry.enabled})
-            else:
-                mods[mid] = {"enabled": entry.enabled, "order": entry.load_order}
+        def match(entries: List[Any]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+            found: Dict[str, Any] = {}
+            missing: List[Dict[str, Any]] = []
+            for entry in entries:
+                mid = by_file.get(entry.file.lower())
+                if mid is None:
+                    missing.append({"name": entry.name, "file": entry.file, "enabled": entry.enabled})
+                else:
+                    found[mid] = {"enabled": entry.enabled, "order": entry.load_order}
+            return found, missing
+
+        mods, not_listed = match(info.entries)
+        listings = []
+        for listing in info.listings:
+            listed, unlisted = match(listing.entries)
+            listings.append({"id": listing.id, "name": listing.name, "active": listing.active,
+                             "mods": listed, "notListed": unlisted})
         if info.error:
             log(f"playset: {info.error}" + (f" ({info.found})" if info.found else ""))
         return {
@@ -718,6 +727,7 @@ class Session:
             "playsetId": info.active_id,
             "database": info.database.name if info.database else None,
             "playsets": info.playsets,
+            "listings": listings,
             "mods": mods,
             "notListed": not_listed,
             "error": info.error,
@@ -736,7 +746,7 @@ class Session:
                                                    "was changed. Make sure it's closed and try again.")
 
     def playset_set(self, body: Dict[str, Any]) -> Dict[str, Any]:
-        """Turn one mod on or off in the launcher's active playset (with a backup, and undo in History)."""
+        """Turn one mod on or off in one of the launcher's playsets (with a backup, and undo in History)."""
         mid, enabled, expected = body.get("id"), body.get("enabled"), body.get("expected")
         playset_id, database = body.get("playsetId"), body.get("database")
         if not (isinstance(mid, str) and isinstance(enabled, bool) and isinstance(expected, bool)

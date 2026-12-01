@@ -45,8 +45,10 @@ ws = p.Path(${JSON.stringify(ws)}); md = p.Path(${JSON.stringify(md)})
   fs.writeFileSync(path.join(md, "ugc_900.mod"), `name="Gone Mod"\npath="${ws.replace(/\\/g, "/")}/900"\n`);
   // The Paradox launcher's playsets: Alpha on, Gamma off, and one mod that isn't downloaded.
   execFileSync(PYTHON, ["-c", `import sys; sys.path.insert(0, ${JSON.stringify(path.join(ROOT, "tests"))}); from launcher_db import make_launcher_db
-make_launcher_db(${JSON.stringify(path.dirname(md))}, [("Other", False, []), ("My Playset", True, [("mod/ugc_100.mod", True), ("mod/ugc_300.mod", False), ("mod/ugc_555.mod", True)])],
-                 {"mod/ugc_100.mod": "Alpha Mod", "mod/ugc_300.mod": "Gamma Mod", "mod/ugc_555.mod": "Missing Mod"})`]);
+make_launcher_db(${JSON.stringify(path.dirname(md))}, [("Other", False, [("mod/ugc_200.mod", True), ("mod/ugc_100.mod", False), ("mod/ugc_777.mod", True)]),
+                  ("My Playset", True, [("mod/ugc_100.mod", True), ("mod/ugc_300.mod", False), ("mod/ugc_555.mod", True)])],
+                 {"mod/ugc_100.mod": "Alpha Mod", "mod/ugc_200.mod": "Beta Mod", "mod/ugc_300.mod": "Gamma Mod",
+                  "mod/ugc_555.mod": "Missing Mod", "mod/ugc_777.mod": "Other Missing Mod"})`]);
   return { base, ws, md, game };
 }
 
@@ -206,8 +208,10 @@ function startServer(ws, md, base, env = {}) {
     // The launcher's active playset, read without changing anything.
     const launcherDb = path.join(path.dirname(md), "launcher-v2.sqlite");
     const dbBefore = fs.readFileSync(launcherDb);
-    await page.waitForSelector("#playset-chip:not([hidden])");
-    ok((await page.innerText("#playset-chip")).includes("My Playset"), "active playset is shown");
+    await page.waitForSelector("#playset-wrap:not([hidden])");
+    ok((await page.locator("#playset-select option:checked").innerText()) === "All mods"
+      && (await page.innerText("#playset-select")).includes("My Playset (active)") && (await page.innerText("#playset-select")).includes("Other"),
+      "the Playset box lists the playsets and marks the active one");
     ok(await chipCount("on") === 1, "Turned on filter counts the mods switched on");
     // An On/Off switch on every row of a mod that's in the playset, readable without opening anything.
     const sw = (name) => `${rowOf(name)} [data-switch]`;
@@ -225,7 +229,35 @@ function startServer(ws, md, base, env = {}) {
     await page.click(chip("on"));
     ok(await page.locator(".mod").count() === 1, "Turned on filter shows only those mods");
     await page.click(chip("on"));
-    ok(Buffer.compare(dbBefore, fs.readFileSync(launcherDb)) === 0, "the launcher's database is untouched");
+    // The Playset box: look at another playset, then back.
+    await page.selectOption("#playset-select", { label: "Other" });
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
+    ok((await page.locator(".mod .name").allInnerTexts()).sort().join("|") === ["Alpha Mod", "Beta <b>Mod</b>"].join("|"), "picking a playset shows only its mods");
+    ok(await page.locator("[data-switch]").count() === 2, "another playset's mods have switches too");
+    ok((await page.innerText(`${rowOf("Beta <b>Mod</b>")} [data-switch] .label`)) === "On" && (await page.innerText(`${rowOf("Alpha Mod")} [data-switch] .label`)) === "Off", "their On/Off state is that playset's own");
+    ok((await page.innerText("#playset-view-note")).includes("isn't your active playset") && (await page.innerText("#playset-note")).includes("Other Missing Mod"), "it says it isn't the active one, and lists its mods that aren't downloaded");
+    ok(await chipCount("all") === 2 && await chipCount("on") === 1 && await chipCount("off") === 1, "the filter counts are for that playset");
+    await page.click(`${rowOf("Alpha Mod")} > button`);
+    ok((await page.innerText(`${rowOf("Alpha Mod")} .more`)).includes("not your active one"), "the details name the playset too");
+    await page.click(`${rowOf("Alpha Mod")} > button`);
+    ok(Buffer.compare(dbBefore, fs.readFileSync(launcherDb)) === 0, "just looking at another playset leaves the launcher's database untouched");
+    // Switch a mod in that other playset: only that playset changes.
+    const stateOf = (playset, file) => execFileSync(PYTHON, ["-c", `import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = pm.modId JOIN playsets p ON p.id = pm.playsetId"
+                " WHERE p.name = ? AND m.gameRegistryId = ?", (sys.argv[2], "mod/" + sys.argv[3])).fetchall())`, launcherDb, playset, file]).toString().trim();
+    await page.click(sw("Alpha Mod"));
+    await page.waitForFunction(() => document.getElementById("toasts").textContent.includes("once you make that playset active"));
+    ok(stateOf("Other", "ugc_100.mod") === "[(1,)]" && stateOf("My Playset", "ugc_100.mod") === "[(1,)]", "switching in another playset changes only that playset");
+    await page.waitForFunction(() => document.querySelector('[data-switch="100"]') && document.querySelector('[data-switch="100"]').getAttribute("aria-checked") === "true" && !document.querySelector("[data-switch][aria-disabled]"));
+    await page.click(sw("Alpha Mod"));  // and back
+    await page.waitForFunction(() => document.querySelector('[data-switch="100"]').getAttribute("aria-checked") === "false" && !document.querySelector("[data-switch][aria-disabled]"));
+    ok(stateOf("Other", "ugc_100.mod") === "[(0,)]", "and back again");
+    await page.selectOption("#playset-select", { label: "My Playset (active)" });
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
+    ok(await page.locator("[data-switch]").count() === 2 && await page.isHidden("#playset-view-note"), "the active playset: its mods, with working switches");
+    await page.selectOption("#playset-select", "all");
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 4);
     // Turning a mod on in the playset (the launcher isn't running here), then undoing it from History.
     const enabledIn = (file) => execFileSync(PYTHON, ["-c", `import sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
@@ -233,7 +265,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
                 " WHERE p.isActive = 1 AND m.gameRegistryId = ?", ("mod/" + sys.argv[2],)).fetchall())`, launcherDb, file]).toString().trim();
     await page.focus(sw("Gamma Mod"));
     await page.keyboard.press("Space");  // the switch works from the keyboard
-    await page.waitForFunction(() => document.getElementById("toasts").textContent.includes("You can undo it in History"));
+    await page.waitForFunction(() => document.getElementById("toasts").textContent.includes('"Gamma Mod" in "My Playset"'));  // (not an earlier toast about another mod)
     const focusedBack = await page.waitForFunction((id) => document.activeElement && document.activeElement.dataset && document.activeElement.dataset.switch === id,
       "300", { timeout: 5000 }).then(() => true, () => false);
     ok(focusedBack, "keyboard focus stays on the switch after it's used");

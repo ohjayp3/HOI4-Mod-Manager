@@ -1596,12 +1596,21 @@ class PlaysetEntry:
 
 
 @dataclass
+class PlaysetListing:
+    id: str
+    name: str
+    active: bool
+    entries: List[PlaysetEntry] = field(default_factory=list)  # in load order
+
+
+@dataclass
 class LauncherPlaysets:
     database: Optional[Path] = None   # the launcher database that was read
     active: Optional[str] = None      # the active playset's name
     active_id: Optional[str] = None   # and its id in the launcher's database
     playsets: List[str] = field(default_factory=list)  # every playset's name
     entries: List[PlaysetEntry] = field(default_factory=list)  # the active playset's mods
+    listings: List[PlaysetListing] = field(default_factory=list)  # every playset, with its mods
     error: Optional[str] = None       # why it couldn't be read (None when it was, or there's no launcher yet)
     found: Optional[str] = None       # what the database looked like, when its layout was unexpected
 
@@ -1724,16 +1733,10 @@ def _read_copy(copy: Path, result: LauncherPlaysets) -> None:
             return
         playsets = connection.execute("SELECT id, name, isActive FROM playsets ORDER BY rowid").fetchall()
         result.playsets = [str(name) for _, name, _ in playsets if name is not None]
-        active = [(pid, name) for pid, name, is_active in playsets if is_active in (1, True, "1", "true")]
-        if not active:
-            return  # no active playset (the launcher may not have been used yet)
-        playset_id, result.active = active[0][0], str(active[0][1])
-        result.active_id = str(playset_id)
         display = "displayName" in columns["mods"]
         rows = connection.execute(
-            "SELECT m.gameRegistryId, " + ("m.displayName" if display else "NULL") + ", pm.enabled, pm.position"
-            " FROM playsets_mods AS pm JOIN mods AS m ON m.id = pm.modId"
-            " WHERE pm.playsetId = ?", (playset_id,)).fetchall()
+            "SELECT pm.playsetId, m.gameRegistryId, " + ("m.displayName" if display else "NULL") + ", pm.enabled, pm.position"
+            " FROM playsets_mods AS pm JOIN mods AS m ON m.id = pm.modId").fetchall()
     finally:
         connection.close()
 
@@ -1743,15 +1746,31 @@ def _read_copy(copy: Path, result: LauncherPlaysets) -> None:
         except (TypeError, ValueError):
             return 1, 0  # no usable position: after the others, in database order
 
-    load_order = 0
-    for registry_id, name, enabled, _ in sorted(rows, key=place):
-        file = _mod_file(registry_id)
-        if file is None:
-            continue
-        on = enabled is None or enabled in (1, True, "1", "true")  # the launcher's default is "on"
-        if on:
-            load_order += 1
-        result.entries.append(PlaysetEntry(file, str(name) if name else file, on, load_order if on else None))
+    def entries_of(playset_rows: List[Tuple[Any, ...]]) -> List[PlaysetEntry]:
+        entries: List[PlaysetEntry] = []
+        load_order = 0
+        for registry_id, name, enabled, _ in sorted(playset_rows, key=place):
+            file = _mod_file(registry_id)
+            if file is None:
+                continue
+            on = enabled is None or enabled in (1, True, "1", "true")  # the launcher's default is "on"
+            if on:
+                load_order += 1
+            entries.append(PlaysetEntry(file, str(name) if name else file, on, load_order if on else None))
+        return entries
+
+    by_playset: Dict[str, List[Tuple[Any, ...]]] = {}
+    for playset_id, *rest in rows:
+        by_playset.setdefault(str(playset_id), []).append(tuple(rest))
+    first_active = True
+    for pid, name, is_active in playsets:
+        active = is_active in (1, True, "1", "true")
+        listing = PlaysetListing(str(pid), str(name) if name is not None else "Unnamed playset", active,
+                                 entries_of(by_playset.get(str(pid), [])))
+        result.listings.append(listing)
+        if active and first_active:  # with several marked active, the first counts (as before)
+            first_active = False
+            result.active, result.active_id, result.entries = listing.name, listing.id, listing.entries
 
 
 def read_playsets(user_dir: Path) -> LauncherPlaysets:
@@ -1925,15 +1944,15 @@ def set_playset_mods(user_dir: Path, mod_dir: Path, wanted: Dict[str, Tuple[bool
     """Turn mods on or off in one launcher playset; returns the record of what changed.
 
     ``wanted`` maps a mod's .mod file name to (on now, as the user saw it; on after).
-    ``playset_id`` is the playset the user saw. For a change (not an undo) it must still be
-    the active one; an undo goes back to the playset it changed, active or not. Only the
+    ``playset_id`` is the playset the user saw: any playset, active or not (a change in a
+    playset that isn't active only matters once it is made active in the launcher). Only the
     "enabled" value of those mods in that playset is changed, in one transaction; nothing
     else in the database is touched. Inside that transaction, before changing anything, a
     full copy of the database is saved; afterwards a record is written so it can be undone.
 
     Refuses (PlaysetError, nothing changed) when: the launcher's database is missing, isn't
     the one the user saw (``database_name``) or is laid out differently than expected, the
-    playset isn't there (or for a change, isn't the active one any more), a mod isn't in it,
+    playset isn't there (any more), a mod isn't in it,
     or a mod's state differs from what the user saw (unless ``skip_changed``, which leaves
     those mods out and lists them in ``skipped``). The caller makes sure the launcher isn't
     running.
@@ -1967,12 +1986,8 @@ def set_playset_mods(user_dir: Path, mod_dir: Path, wanted: Dict[str, Tuple[bool
             try:
                 playsets = connection.execute("SELECT id, name, isActive FROM playsets").fetchall()
                 target = [(pid, name, flag) for pid, name, flag in playsets if str(pid) == playset_id]
-                active = [pid for pid, _, flag in playsets if flag in (1, True, "1", "true")]
                 if len(target) != 1:
                     raise PlaysetError("That playset isn't in the launcher any more, so nothing was changed.", "changed")
-                if undo_of is None and (len(active) != 1 or str(active[0]) != playset_id):
-                    raise PlaysetError("A different playset is active in the launcher now, so nothing was changed. "
-                                       "Press Check again to see it.", "changed")
                 playset_name = str(target[0][1])
                 has_names = any(row[1] == "displayName" for row in connection.execute("PRAGMA table_info(mods)"))
                 rows = connection.execute(

@@ -331,7 +331,8 @@ ul.mods.with-switch .mod .more { grid-column: 1 / -1; }
 .online-opts .switch .hint-inline { display: block; margin-top: 2px; }
 .app-update { align-items: center; flex-wrap: wrap; }
 .app-update .msg { flex: 1 1 220px; }
-.sort-wrap { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); }
+.sort-wrap { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); max-width: 100%; min-width: 0; }
+.sort-wrap select { min-width: 0; max-width: 100%; }
 .sort { width: auto; padding: 7px 12px; font-family: var(--sans); font-size: 13px; border-radius: 999px; }
 .more ul.conflicts { margin: 4px 0 8px; padding-left: 20px; }
 .details-note { margin: -4px 4px 10px; font-size: 12.5px; color: var(--text-3); }
@@ -492,6 +493,9 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
         <div class="list-tools">
           <span class="game-chip" id="game-chip"></span>
           <span class="game-chip" id="playset-chip" hidden></span>
+          <label class="sort-wrap" id="playset-wrap" hidden><span>Playset</span>
+            <select id="playset-select" class="input sort" aria-label="Playset to show"></select>
+          </label>
           <label class="sort-wrap"><span>Sort</span>
             <select id="sort" class="input sort">
               <option value="status">Status</option>
@@ -508,6 +512,7 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
       </div>
       <p class="details-note" id="details-note" hidden></p>
       <p class="details-note" id="playset-note" hidden></p>
+      <p class="details-note" id="playset-view-note" hidden></p>
       <p class="count" id="count" aria-live="polite"></p>
       <ul class="mods" id="mods"></ul>
       <div class="empty" id="empty" hidden></div>
@@ -634,7 +639,7 @@ const ICONS = {
 };
 
 // gen changes whenever the folders change, so late answers for old folders are ignored.
-const state = { check: null, details: null, detailsLoading: false, updates: null, updatesLoading: false, playset: null,
+const state = { check: null, details: null, detailsLoading: false, updates: null, updatesLoading: false, playset: null, view: "all",
   online: { modUpdates: false, appUpdates: false, version: "" }, tab: "mods", noWorkshop: false, checking: false, sort: "status", filter: "all", query: "", busy: false, browsing: false, gen: 0, open: new Set(), closed: false };
 
 function el(tag, attrs = {}, ...children) {
@@ -929,8 +934,22 @@ async function checkAppUpdate() {
   box.hidden = false;
 }
 
-/* ---------- the launcher's playset (read only) ---------- */
-function playsetOf(m) { return state.playset && state.playset.mods[m.id] ? state.playset.mods[m.id] : null; }
+/* ---------- the launcher's playsets ---------- */
+// What the list shows of the launcher's playsets: "all" = every mod, with the active playset's switches;
+// or one playset (picked in the Playset box): only its mods, with that playset's state.
+function currentView() {
+  const ps = state.playset;
+  if (!ps) return null;
+  const picked = state.view !== "all" ? (ps.listings || []).find((l) => l.id === state.view) : null;
+  if (picked) return { id: picked.id, name: picked.name, active: picked.id === ps.playsetId, mods: picked.mods, notListed: picked.notListed, only: true };
+  return { id: ps.playsetId, name: ps.playset, active: true, mods: ps.mods, notListed: ps.notListed, only: false };
+}
+function viewMods() {
+  const all = state.check ? state.check.mods : [];
+  const v = currentView();
+  return v && v.only ? all.filter((m) => v.mods[m.id]) : all;
+}
+function playsetOf(m) { const v = currentView(); return v && v.mods[m.id] ? v.mods[m.id] : null; }
 function isOn(m) { const p = playsetOf(m); return !!(p && p.enabled); }
 function isOff(m) { const p = playsetOf(m); return !!(p && !p.enabled); }
 async function loadPlayset() {
@@ -954,21 +973,22 @@ async function loadPlayset() {
   state.focusSwitch = null;
 }
 function playsetLine(m) {
-  const ps = state.playset;
-  if (!ps) return null;
+  const v = currentView();
+  if (!v) return null;
   const p = playsetOf(m);
-  if (!p) return el("p", { text: `Not in your playset "${ps.playset}" in the launcher.` });
-  return el("p", { text: p.enabled ? `Turned on in your playset "${ps.playset}" (number ${p.order} in the load order). Use the switch on the right to turn it off.`
-    : `In your playset "${ps.playset}", but turned off. Use the switch on the right to turn it on.` });
+  const which = v.active ? `your playset "${v.name}"` : `the playset "${v.name}" (not your active one)`;
+  if (!p) return el("p", { text: `Not in ${which} in the launcher.` });
+  const hint = p.enabled ? " Use the switch on the right to turn it off." : " Use the switch on the right to turn it on.";
+  return el("p", { text: (p.enabled ? `Turned on in ${which}, number ${p.order} in the load order.` : `In ${which}, but turned off.`) + hint });
 }
 // The On/Off switch shown at the right of each row.
 function switchCell(m) {
-  const ps = state.playset, p = playsetOf(m);
-  if (!p) return el("span", { class: "rowswitch-cell dim", role: "img", "aria-label": "Not in your playset", title: `Not in your playset "${ps.playset}"`, text: "–" });
+  const v = currentView(), p = playsetOf(m);
+  if (!p) return el("span", { class: "rowswitch-cell dim", role: "img", "aria-label": "Not in this playset", title: `Not in the playset "${v.name}"`, text: "–" });
   return el("span", { class: "rowswitch-cell" },
     el("button", { class: `rowswitch${p.enabled ? " on" : ""}`, type: "button", role: "switch", "aria-checked": String(p.enabled),
       "aria-label": m.name, "data-switch": m.id, "aria-disabled": state.busy || state.playsetLoading || state.closed ? "true" : null,
-      title: p.enabled ? `Turned on in "${ps.playset}". Click to turn it off.` : `Turned off in "${ps.playset}". Click to turn it on.`,
+      title: p.enabled ? `Turned on in "${v.name}". Click to turn it off.` : `Turned off in "${v.name}". Click to turn it on.`,
       onclick: () => togglePlayset(m, p) },
       el("span", { class: "track", "aria-hidden": "true" }, el("span", { class: "knob" })),
       el("span", { class: "label", text: p.enabled ? "On" : "Off" })));
@@ -977,16 +997,18 @@ async function togglePlayset(m, p) {
   if (state.closed || !state.check) return;
   // (also while the playset is being read again after a change: the switch still shows the old state then)
   if (state.busy || state.playsetLoading) { toast("Please wait for the current check or change to finish.", "fix"); return; }
+  const view = currentView();
+  if (!view) return;
   const ps = state.playset, on = !p.enabled;
   state.focusSwitch = m.id;  // the list is redrawn once the new state is read; focus goes back to this switch then, if it was lost
   state.busy = true; renderSummary();  // (also greys out the switches, without redrawing them)
   try {
     const res = await api("/api/playset/set", { checkId: state.check.checkId, id: m.id, enabled: on, expected: p.enabled,
-      playsetId: ps.playsetId, database: ps.database });
-    log(`Turned ${on ? "on" : "off"} ${m.name} in the playset "${ps.playset}".` + (res.warning ? ` ${res.warning}` : ""));
+      playsetId: view.id, database: ps.database });
+    log(`Turned ${on ? "on" : "off"} ${m.name} in the playset "${view.name}".` + (res.warning ? ` ${res.warning}` : ""));
     if (res.warning) await sheet({ title: "Changed, with a warning", icon: "warn", tone: "fix", body: el("p", { text: res.warning }),
       buttons: [{ text: "OK", kind: "primary", value: true }] });
-    else toast(`Turned ${on ? "on" : "off"} "${m.name}" in "${ps.playset}". It applies the next time you start the game from the launcher. You can undo it in History.`, "ok");
+    else toast(`Turned ${on ? "on" : "off"} "${m.name}" in "${view.name}". ` + (view.active ? "It applies the next time you start the game from the launcher." : "It applies once you make that playset active in the launcher.") + " You can undo it in History.", "ok");
   } catch (err) {
     await errorSheet(err);
   } finally {
@@ -997,9 +1019,9 @@ async function togglePlayset(m, p) {
   }
 }
 function renderPlaysetInfo() {
-  const chip = $("playset-chip"), note = $("playset-note"), info = state.playsetInfo;
+  const chip = $("playset-chip"), note = $("playset-note"), viewNote = $("playset-view-note"), wrap = $("playset-wrap"), info = state.playsetInfo;
   chip.hidden = !info || !info.found;
-  note.hidden = true;
+  note.hidden = true; viewNote.hidden = true; wrap.hidden = true;
   if (!info || !info.found) return;
   if (info.error) {
     chip.textContent = "Playset couldn't be read";
@@ -1007,13 +1029,28 @@ function renderPlaysetInfo() {
     return;
   }
   if (!info.playset) { chip.textContent = "No active playset"; chip.title = "The launcher has no active playset yet."; return; }
-  chip.replaceChildren("Playset ", el("b", { text: info.playset }));
-  chip.title = info.playsets.length > 1 ? `Your active playset in the launcher. Others: ${info.playsets.filter((n) => n !== info.playset).join(", ")}` : "Your active playset in the launcher";
-  const missing = info.notListed;
+  // The Playset box: every playset in the launcher, with the active one marked.
+  chip.hidden = true; wrap.hidden = false;
+  const listings = info.listings || [];
+  if (state.view !== "all" && !listings.some((l) => l.id === state.view)) state.view = "all";  // that playset is gone
+  const select = $("playset-select");
+  const signature = JSON.stringify(listings.map((l) => [l.id, l.name, l.active]));
+  if (select.dataset.signature !== signature) {  // only rebuilt when the playsets changed (keeps an open box open)
+    select.dataset.signature = signature;
+    select.replaceChildren(el("option", { value: "all", text: "All mods" }),
+      ...listings.map((l) => el("option", { value: l.id, text: l.name + (l.active ? " (active)" : "") })));
+  }
+  select.value = state.view;
+  const v = currentView();
+  const missing = v.notListed;
   if (missing.length) {
     note.hidden = false;
-    note.textContent = `Your playset also has ${missing.length} mod${missing.length === 1 ? "" : "s"} that ${missing.length === 1 ? "isn't" : "aren't"} in this list (not downloaded, or ${missing.length === 1 ? "its" : "their"} .mod file is missing): ` +
+    note.textContent = `${v.active ? "Your playset" : `The playset "${v.name}"`} also has ${missing.length} mod${missing.length === 1 ? "" : "s"} that ${missing.length === 1 ? "isn't" : "aren't"} in this list (not downloaded, or ${missing.length === 1 ? "its" : "their"} .mod file is missing): ` +
       missing.map((x) => x.name + (x.enabled ? "" : " (turned off)")).join(", ") + ".";
+  }
+  if (!v.active) {
+    viewNote.hidden = false;
+    viewNote.textContent = `You're looking at "${v.name}", which isn't your active playset in the launcher. You can switch its mods on and off here too; the game only uses them once you make this playset active in the launcher.`;
   }
 }
 
@@ -1059,7 +1096,7 @@ function renderListHead() {
   renderFilters();
 }
 function renderFilters() {
-  const mods = state.check ? state.check.mods : [];
+  const mods = viewMods();
   const chips = [];
   for (const f of FILTERS) {
     const n = mods.filter(f.test).length;
@@ -1100,11 +1137,12 @@ function renderList() {
   renderListHead();
   const q = state.query.toLowerCase();
   const filter = FILTERS.find((f) => f.key === state.filter) || FILTERS[0];
-  const mods = state.check.mods
+  const inView = viewMods();
+  const mods = inView
     .filter(filter.test)
     .filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q));
   sortMods(mods);
-  const total = state.check.mods.length;
+  const total = inView.length;
   $("count").textContent = mods.length === total ? `${total} mods` : `${mods.length} of ${total} mods`;
   empty.hidden = mods.length > 0;
   if (!mods.length) {
@@ -1114,6 +1152,8 @@ function renderList() {
       empty.replaceChildren(el("h3", { text: "Asking the Steam Workshop…" }), el("p", { text: "This usually takes a few seconds." }));
     } else if (total && state.filter === "attention" && !q) {
       empty.replaceChildren(el("h3", { text: "Nothing needs attention" }), el("p", { text: "Every mod is fine. Pick All to see them." }));
+    } else if (!total && currentView() && currentView().only) {
+      empty.replaceChildren(el("h3", { text: "No mods here" }), el("p", { text: "None of this playset's mods are in your list." }));
     } else empty.replaceChildren(el("h3", { text: total ? "No mods match" : "No mods found" }),
       el("p", { text: total ? "Try another search or filter." : "Subscribe to mods on the Steam Workshop, let Steam download them, then check again." }));
   }
@@ -1468,7 +1508,7 @@ async function undoPlayset(r) {
   if (!folder) { toast("The history is still loading. Try again in a moment.", "fix"); return; }
   const ok = await sheet({ title: "Undo this playset change?", icon: "info", tone: "fix",
     body: [el("ul", {}, r.changes.map((c) => el("li", { text: `${c.name}: turned ${c.after ? "off" : "on"} again` }))),
-      el("p", { text: "The Paradox launcher needs to be closed. Mods you've changed again since are left as they are. It applies the next time you start the game from the launcher." })],
+      el("p", { text: "The Paradox launcher needs to be closed. Mods you've changed again since are left as they are. It applies the next time you start the game from the launcher, if that playset is the active one." })],
     buttons: [{ text: "Cancel", value: false }, { text: "Undo", kind: "primary", value: true }] });
   if (!ok) return;
   state.busy = true; renderSummary();
@@ -1559,6 +1599,7 @@ async function start() {
   $("check-settings").addEventListener("click", () => { showTab("mods"); check(); });
   $("go-settings").addEventListener("click", () => { showTab("settings"); $("workshop").focus(); });
   $("sort").addEventListener("change", (e) => { state.sort = e.target.value; renderList(); });
+  $("playset-select").addEventListener("change", (e) => { state.view = e.target.value; state.filter = "all"; renderList(); });
   const tabs = [...document.querySelectorAll(".tab")];
   for (const t of tabs) {
     t.addEventListener("click", () => showTab(t.dataset.tab));
