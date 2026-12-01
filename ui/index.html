@@ -937,6 +937,7 @@ async function loadPlayset() {
   if (!state.check) { state.focusSwitch = null; return; }
   const id = state.check.checkId;
   state.playset = null; state.playsetInfo = null; state.playsetLoading = true;
+  renderSummary();  // greys the switches that are still showing, until the new state is read
   let res = null;
   try { res = await api("/api/playset", { checkId: id }); }
   catch (err) { /* the list works without it */ }
@@ -949,6 +950,7 @@ async function loadPlayset() {
   }
   state.playsetInfo = res;
   renderList();
+  renderSummary();  // the switches can be used again
   state.focusSwitch = null;
 }
 function playsetLine(m) {
@@ -965,7 +967,7 @@ function switchCell(m) {
   if (!p) return el("span", { class: "rowswitch-cell dim", role: "img", "aria-label": "Not in your playset", title: `Not in your playset "${ps.playset}"`, text: "–" });
   return el("span", { class: "rowswitch-cell" },
     el("button", { class: `rowswitch${p.enabled ? " on" : ""}`, type: "button", role: "switch", "aria-checked": String(p.enabled),
-      "aria-label": m.name, "data-switch": m.id, "aria-disabled": state.busy || state.closed ? "true" : null,
+      "aria-label": m.name, "data-switch": m.id, "aria-disabled": state.busy || state.playsetLoading || state.closed ? "true" : null,
       title: p.enabled ? `Turned on in "${ps.playset}". Click to turn it off.` : `Turned off in "${ps.playset}". Click to turn it on.`,
       onclick: () => togglePlayset(m, p) },
       el("span", { class: "track", "aria-hidden": "true" }, el("span", { class: "knob" })),
@@ -973,7 +975,8 @@ function switchCell(m) {
 }
 async function togglePlayset(m, p) {
   if (state.closed || !state.check) return;
-  if (state.busy) { toast("Please wait for the current check or change to finish.", "fix"); return; }
+  // (also while the playset is being read again after a change: the switch still shows the old state then)
+  if (state.busy || state.playsetLoading) { toast("Please wait for the current check or change to finish.", "fix"); return; }
   const ps = state.playset, on = !p.enabled;
   state.focusSwitch = m.id;  // the list is redrawn once the new state is read; focus goes back to this switch then, if it was lost
   state.busy = true; renderSummary();  // (also greys out the switches, without redrawing them)
@@ -1164,7 +1167,7 @@ function renderSummary() {
   const orphanN = c.orphan || 0;
   for (const b of document.querySelectorAll("#history-list .btn")) b.disabled = state.busy || state.closed || !state.historyFolder;
   for (const b of document.querySelectorAll("[data-switch]")) {
-    if (state.busy || state.closed) b.setAttribute("aria-disabled", "true"); else b.removeAttribute("aria-disabled");
+    if (state.busy || state.playsetLoading || state.closed) b.setAttribute("aria-disabled", "true"); else b.removeAttribute("aria-disabled");
   }
   // Folders can be changed while a check runs (its answer is then dropped), not during a fix or undo.
   const locked = (state.busy && !state.checking) || state.browsing || state.closed;
