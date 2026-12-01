@@ -332,7 +332,8 @@ ul.mods.with-switch .mod .more { grid-column: 1 / -1; }
 .online-opts .switch .hint-inline { display: block; margin-top: 2px; }
 .app-update { align-items: center; flex-wrap: wrap; }
 .app-update .msg { flex: 1 1 220px; }
-.sort-wrap { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); }
+.sort-wrap { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); max-width: 100%; min-width: 0; }
+.sort-wrap select { min-width: 0; max-width: 100%; }
 .sort { width: auto; padding: 7px 12px; font-family: var(--sans); font-size: 13px; border-radius: 999px; }
 .more ul.conflicts { margin: 4px 0 8px; padding-left: 20px; }
 .details-note { margin: -4px 4px 10px; font-size: 12.5px; color: var(--text-3); }
@@ -941,7 +942,7 @@ function currentView() {
   const ps = state.playset;
   if (!ps) return null;
   const picked = state.view !== "all" ? (ps.listings || []).find((l) => l.id === state.view) : null;
-  if (picked) return { id: picked.id, name: picked.name, active: picked.active, mods: picked.mods, notListed: picked.notListed, only: true };
+  if (picked) return { id: picked.id, name: picked.name, active: picked.id === ps.playsetId, mods: picked.mods, notListed: picked.notListed, only: true };
   return { id: ps.playsetId, name: ps.playset, active: true, mods: ps.mods, notListed: ps.notListed, only: false };
 }
 function viewMods() {
@@ -1161,6 +1162,8 @@ function renderList() {
       empty.replaceChildren(el("h3", { text: "Asking the Steam Workshop…" }), el("p", { text: "This usually takes a few seconds." }));
     } else if (total && state.filter === "attention" && !q) {
       empty.replaceChildren(el("h3", { text: "Nothing needs attention" }), el("p", { text: "Every mod is fine. Pick All to see them." }));
+    } else if (!total && currentView() && currentView().only) {
+      empty.replaceChildren(el("h3", { text: "No mods here" }), el("p", { text: "None of this playset's mods are in your list." }));
     } else empty.replaceChildren(el("h3", { text: total ? "No mods match" : "No mods found" }),
       el("p", { text: total ? "Try another search or filter." : "Subscribe to mods on the Steam Workshop, let Steam download them, then check again." }));
   }
