@@ -209,7 +209,12 @@ function startServer(ws, md, base, env = {}) {
     await page.waitForSelector("#playset-chip:not([hidden])");
     ok((await page.innerText("#playset-chip")).includes("My Playset"), "active playset is shown");
     ok(await chipCount("on") === 1, "Turned on filter counts the mods switched on");
-    ok((await page.innerText(`${rowOf("Alpha Mod")} .meta`)).includes("turned on"), "a mod that's on says so");
+    // An On/Off switch on every row of a mod that's in the playset, readable without opening anything.
+    const sw = (name) => `${rowOf(name)} [data-switch]`;
+    ok(await page.getAttribute(sw("Alpha Mod"), "aria-checked") === "true" && (await page.innerText(sw("Alpha Mod"))) === "On", "a mod that's on shows an On switch in the list");
+    ok(await page.getAttribute(sw("Gamma Mod"), "aria-checked") === "false" && (await page.innerText(sw("Gamma Mod"))) === "Off", "a mod that's off shows an Off switch");
+    ok(await page.locator(`${rowOf("Beta <b>Mod</b>")} [data-switch]`).count() === 0 && (await page.innerText(`${rowOf("Beta <b>Mod</b>")} .rowswitch-cell`)) === "–", "a mod that isn't in the playset has no switch");
+    ok(await chipCount("off") === 1, "Turned off filter counts the mods switched off");
     await page.click(`${rowOf("Gamma Mod")} > button`);
     ok((await page.innerText(`${rowOf("Gamma Mod")} .more`)).includes('In your playset "My Playset", but turned off'), "a mod that's off says so");
     await page.click(`${rowOf("Gamma Mod")} > button`);
@@ -226,12 +231,15 @@ function startServer(ws, md, base, env = {}) {
 c = sqlite3.connect(sys.argv[1])
 print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = pm.modId JOIN playsets p ON p.id = pm.playsetId"
                 " WHERE p.isActive = 1 AND m.gameRegistryId = ?", ("mod/" + sys.argv[2],)).fetchall())`, launcherDb, file]).toString().trim();
-    await page.click(`${rowOf("Gamma Mod")} > button`);
-    await page.click(`${rowOf("Gamma Mod")} .more [data-playset-toggle]`);
+    await page.focus(sw("Gamma Mod"));
+    await page.keyboard.press("Space");  // the switch works from the keyboard
     await page.waitForFunction(() => document.getElementById("toasts").textContent.includes("You can undo it in History"));
+    const focusedBack = await page.waitForFunction((id) => document.activeElement && document.activeElement.dataset && document.activeElement.dataset.switch === id,
+      "300", { timeout: 5000 }).then(() => true, () => false);
+    ok(focusedBack, "keyboard focus stays on the switch after it's used");
     ok(enabledIn("ugc_300.mod") === "[(1,)]", "Turn on in playset changes the launcher's database");
     await page.waitForFunction(() => document.querySelector('.chip[data-filter="on"] .n') && document.querySelector('.chip[data-filter="on"] .n').textContent === "2");
-    ok((await page.innerText(`${rowOf("Gamma Mod")} .meta`)).includes("turned on"), "the list shows it turned on");
+    ok(await page.getAttribute(sw("Gamma Mod"), "aria-checked") === "true", "the switch shows it turned on");
     await tab("history");
     await page.waitForSelector("[data-playset-undo]");
     ok((await page.innerText("#history-list")).includes("Gamma Mod: turned on"), "History lists the playset change");
