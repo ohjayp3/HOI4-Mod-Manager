@@ -265,7 +265,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
                 " WHERE p.isActive = 1 AND m.gameRegistryId = ?", ("mod/" + sys.argv[2],)).fetchall())`, launcherDb, file]).toString().trim();
     await page.focus(sw("Gamma Mod"));
     await page.keyboard.press("Space");  // the switch works from the keyboard
-    await page.waitForFunction(() => document.getElementById("toasts").textContent.includes("You can undo it in History"));
+    await page.waitForFunction(() => document.getElementById("toasts").textContent.includes('"Gamma Mod" in "My Playset"'));  // (not an earlier toast about another mod)
     const focusedBack = await page.waitForFunction((id) => document.activeElement && document.activeElement.dataset && document.activeElement.dataset.switch === id,
       "300", { timeout: 5000 }).then(() => true, () => false);
     ok(focusedBack, "keyboard focus stays on the switch after it's used");
