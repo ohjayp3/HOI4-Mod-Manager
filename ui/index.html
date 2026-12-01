@@ -483,7 +483,7 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
         <button class="btn danger" id="prune" type="button" hidden>Remove orphaned</button>
         <button class="btn" id="go-settings" type="button" hidden>Open Settings</button>
         <button class="btn" id="check" type="button"><span class="spin"></span><span class="label">Check mods</span></button>
-        <button class="btn primary" id="fix" type="button" hidden><span class="spin"></span><span class="label">Fix mods</span></button>
+        <button class="btn primary" id="fix" type="button" hidden><span class="spin"></span><span class="label">Update launcher files</span></button>
       </div>
     </div>
 
@@ -613,7 +613,7 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
 const $ = (id) => document.getElementById(id);
 // Statuses you may want to act on (the "Needs attention" filter).
 const ATTENTION = ["missing", "outdated", "orphan", "error", "local-missing", "local-error"];
-const STATUS_TEXT = { missing: "Missing", outdated: "Outdated", orphan: "Orphaned", error: "Problem", kept: "Left alone", broken: "Downloading?", ok: "Up to date",
+const STATUS_TEXT = { missing: "No launcher file", outdated: "Launcher file behind", orphan: "Orphaned", error: "Problem", kept: "Left alone", broken: "Downloading?", ok: "Up to date",
   local: "Your mod", "local-missing": "Can't load", "local-error": "Problem" };
 const ORDER = ["error", "local-error", "local-missing", "missing", "outdated", "orphan", "broken", "kept", "ok", "local"];
 // The filter buttons above the list. "always" ones show even at 0; the others only when they have mods.
@@ -1218,7 +1218,7 @@ function renderSummary() {
   $("prune").disabled = state.busy || state.closed;
   $("open").disabled = state.closed;
   $("check").disabled = $("check-settings").disabled = state.busy || state.browsing || state.closed;
-  $("fix").querySelector(".label").textContent = `Fix ${fixN} mod${fixN === 1 ? "" : "s"}`;
+  $("fix").querySelector(".label").textContent = `Update ${fixN} launcher file${fixN === 1 ? "" : "s"}`;
   $("prune").textContent = `Remove ${orphanN} orphaned…`;
   // The main button is the one you'd press next.
   $("check").classList.toggle("primary", !fixN && !state.noWorkshop);
@@ -1240,13 +1240,14 @@ function renderSummary() {
   } else if (fixN || orphanN) {
     box.dataset.s = "fix";
     const parts = [];
-    if (fixN) parts.push(`${fixN} mod${fixN === 1 ? " needs" : "s need"} fixing`);
+    if (fixN) parts.push(fixN === 1 ? "1 mod's launcher file needs updating" : `${fixN} mods' launcher files need updating`);
     if (orphanN) parts.push(`${orphanN} orphaned file${orphanN === 1 ? "" : "s"}`);
     title.textContent = parts.join(" · ");
     const what = [];
     if (c.missing) what.push(`${c.missing} to create`);
     if (c.outdated) what.push(`${c.outdated} to update`);
-    sub.textContent = (what.length ? what.join(", ") + ". " : "") + "Everything is backed up first, so you can undo it in History.";
+    sub.textContent = (what.length ? what.join(", ") + ". " : "") + (fixN ? "The mods are already downloaded; only the small file the launcher reads is missing or behind. " : "") +
+      "Everything is backed up first, so you can undo it in History.";
   } else {
     box.dataset.s = problems ? "error" : "ok";
     title.textContent = problems ? `Nothing to fix, but ${problems} mod${problems === 1 ? "" : "s"} need${problems === 1 ? "s" : ""} a look` : "All good";
@@ -1308,7 +1309,7 @@ async function apply(prune) {
       title: `Remove ${orphans.length} orphaned file${orphans.length === 1 ? "" : "s"}?`, icon: "trash", tone: "orphan",
       body: [el("p", { text: "These mods' folders no longer exist, usually because you unsubscribed. Their ugc files will be moved to a backup folder, so you can undo this." }),
         el("ul", {}, orphans.map((m) => el("li", { text: m.name }))),
-        ((c.missing || 0) + (c.outdated || 0)) ? el("p", { text: "Missing and outdated files will be fixed at the same time." }) : null],
+        ((c.missing || 0) + (c.outdated || 0)) ? el("p", { text: "Missing and out-of-date launcher files will be updated at the same time." }) : null],
       buttons: [{ text: "Cancel", value: false }, { text: "Remove", kind: "primary", value: true }] });
     if (!ok) return;
   }
