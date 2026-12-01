@@ -4,7 +4,7 @@ The project's to-do list: what's done, what's next, and ideas for later. Nothing
 
 ## Start here (read this first when coming back to the project)
 
-1. **Try the latest release on a real PC** (v1.8 at the time of writing) and note what's confusing or broken. Real use finds things the tests can't.
+1. **Real-PC testing of v1.8 is done and passed**: switching in the active playset, switching in a playset that isn't active, and the refusal while the launcher is open all matched the real Paradox launcher. Keep using it and note what's confusing or broken; real use finds things the tests can't. (Still untested: undoing a change in a non-active playset, and the playset picker with many playsets.)
    - Does it show your playset's name next to the game version, and "turned on" for the mods that are on?
    - With the Paradox launcher closed, turn one mod off in the app, in your active playset and in another one (pick it in the **Playset** box). Is it off in the same playset in the launcher too, and is the active playset unchanged? Undo it from the History tab.
    - Write down anything confusing ("I couldn't find X", "I didn't know what Y meant"). Those notes drive the redesign below.
@@ -40,6 +40,8 @@ Biggest risks (not the screen):
 Playset creation and load order stay optional, and only after the redesign.
 
 ## Next (in this order)
+
+0. **Launcher update-failed notice** (idea from real use): the Paradox launcher writes a daily log in `AppData\Local\Paradox Interactive\launcher-v2\logs\`. When its self-update fails it logs `launcher update ... failed` (for example `xdelta-patch-failure` when a file such as a custom `steam_api64.dll` was changed). Read that log, read only, and show a calm notice: "The Paradox launcher couldn't update itself (it tried today). It still works." with a Copy details button. It can't tell whether a newer launcher exists (no official way to ask), and it depends on the launcher's log wording, so if that changes the notice just stops appearing. Build it together with items 1 and 2 below (launcher health).
 
 1. **"Copy diagnostics" button** in Settings. It gathers what's needed to fix a problem: app version, what the launcher database looks like (table and column names only, no mod lists), and the last log lines. One button instead of hunting through logs. This is the most useful thing for the biggest risk: the launcher's undocumented database.
 2. **"Check my launcher setup"**: one button that says "I can read your playsets" or "your launcher looks different from what I expect", without changing anything.
