@@ -46,9 +46,9 @@ Playset creation and load order stay optional, and only after the redesign.
 1. **"Copy diagnostics" button** in Settings. It gathers what's needed to fix a problem: app version, what the launcher database looks like (table and column names only, no mod lists), and the last log lines. One button instead of hunting through logs. This is the most useful thing for the biggest risk: the launcher's undocumented database.
 2. **"Check my launcher setup"**: one button that says "I can read your playsets" or "your launcher looks different from what I expect", without changing anything.
 3. **Conflict hints that know the playset**: only warn about conflicts between mods that are turned on in the active playset. Cuts a lot of noise; the app can read that now.
-4. **Cleaning up old backups**: the playset backups can each be several MB. A small "Backups" area showing the space used, with a Clean up button.
+4. **Cleaning up old backups**: the playset backups can each be several MB (the newest 10 are kept automatically). A small "Backups" area showing the space used, with a Clean up button.
 5. **Mods that aren't in any playset**: a read-only list of downloaded Workshop mods that aren't used in any playset, handy for tidying up.
-6. **Playset viewer, then creator**: see every playset and which mods are in each (safe, read-only). Only after that: create playsets, add or remove mods, change load order. It builds on the switching work (same database, same safety rules: launcher closed, backup first, one transaction, refuse if anything differs from what was shown, undo in History). Only start the editing part once switching (v1.8) has proven itself on a real PC.
+6. **Playset creator** (the viewer and switching in any playset are done): create playsets, add or remove mods, change load order. It builds on the switching work (same database, same safety rules: launcher closed, backup first, one transaction, refuse if anything differs from what was shown, undo in History). Only start the editing part once switching (v1.8) has proven itself on a real PC.
 
 ## Later (nice to have)
 

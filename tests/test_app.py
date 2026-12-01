@@ -1084,6 +1084,19 @@ class PlaysetSwitchTests(ServerTestCase):
         self.assertEqual((status, res["changes"], res["skipped"]), (200, [{"file": "ugc_1.mod", "name": "One", "after": True}], []))
         self.assertEqual(self.look()[2], {"1": True, "2": False})
 
+    def test_undo_is_refused_while_the_launcher_runs_or_cannot_be_checked(self):
+        check, seen, _ = self.look()
+        status, res = self.switch(check, seen, "1", False, True)
+        self.assertEqual(status, 200)
+        before = (self.mod_dir.parent / "launcher-v2.sqlite").read_bytes()
+        history = self.post("/api/history", {"modDir": str(self.mod_dir)})[1]
+        self.assertEqual(history["playsets"][0]["database"], "launcher-v2.sqlite")  # the History line can say which database
+        for running, code in ((True, "launcherRunning"), (None, "launcherUnknown")):
+            with mock.patch.object(app.core, "launcher_running", return_value=running):
+                status, res = self.post("/api/playset/undo", {"modDir": str(self.mod_dir), "id": history["playsets"][0]["id"]})
+            self.assertEqual((status, res["error"]), (409, code))
+        self.assertEqual((self.mod_dir.parent / "launcher-v2.sqlite").read_bytes(), before)
+
     def test_refused_while_the_launcher_runs_or_when_things_changed(self):
         check, seen, _ = self.look()
         before = (self.mod_dir.parent / "launcher-v2.sqlite").read_bytes()

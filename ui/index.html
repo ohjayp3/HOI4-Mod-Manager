@@ -236,7 +236,6 @@ header.top { display: flex; align-items: center; gap: 16px; margin-bottom: 22px;
   transform: skewX(-18deg); transition: left .7s ease;
 }
 .btn.primary:hover:not(:disabled)::after { left: 120%; }
-.btn.big { padding: 14px 28px; font-size: 15.5px; }
 .btn.danger { color: var(--orphan); }
 .btn.ghost { background: transparent; box-shadow: none; border-color: transparent; color: var(--text-2); }
 .btn.ghost:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
@@ -249,10 +248,6 @@ header.top { display: flex; align-items: center; gap: 16px; margin-bottom: 22px;
 
 /* status colours */
 .dot { box-shadow: none; }
-.tile[aria-pressed="true"] { border-color: var(--c); border-color: color-mix(in srgb, var(--c) 70%, transparent); box-shadow: var(--glass-shadow), 0 0 0 3px color-mix(in srgb, var(--c) 30%, transparent), inset 0 1px 0 var(--glass-edge); }
-.tile .num { display: block; font: 600 32px/1.1 var(--display); letter-spacing: -0.02em; }
-.tile .lbl { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; margin-top: 4px; }
-.tile .sub { display: block; color: var(--text-3); font-size: 12.5px; margin-top: 2px; }
 .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--c); box-shadow: 0 0 12px color-mix(in srgb, var(--c) 70%, transparent); }
 [data-s="ok"] { --c: var(--ok); }
 [data-s="fix"], [data-s="missing"], [data-s="outdated"] { --c: var(--fix); }
@@ -352,14 +347,6 @@ ul.mods.with-switch .mod .more { grid-column: 1 / -1; }
 .more .warn { color: var(--fix); }
 @keyframes fade { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
 .empty { text-align: center; padding: 48px 20px 44px; color: var(--text-2); }
-.empty .orb {
-  width: 86px; height: 86px; margin: 0 auto 16px; border-radius: 50%;
-  background: radial-gradient(circle at 32% 28%, rgba(255,255,255,0.85), rgba(255,255,255,0) 34%),
-              linear-gradient(135deg, var(--accent-a), var(--accent-b));
-  box-shadow: 0 18px 40px color-mix(in srgb, var(--accent-b) 40%, transparent), inset 0 -8px 18px rgba(0,0,0,0.2);
-  animation: float 5s ease-in-out infinite;
-}
-@keyframes float { 50% { transform: translateY(-6px); } }
 .empty h3 { margin: 0 0 6px; color: var(--text); font: 600 18px/1.3 var(--display); }
 .empty p { margin: 0 auto; max-width: 460px; }
 .skeleton { height: 46px; margin: 6px 6px; border-radius: 14px; background: linear-gradient(90deg, var(--row-hover), var(--glass-strong), var(--row-hover)); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
@@ -406,7 +393,6 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
 .toast .dot { margin-top: 6px; }
 @keyframes slide { from { transform: translateX(30px); opacity: 0; } to { transform: none; opacity: 1; } }
 
-.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 [hidden] { display: none !important; }
 
 @media (max-width: 900px) {
@@ -1041,6 +1027,7 @@ function renderPlaysetInfo() {
       ...listings.map((l) => el("option", { value: l.id, text: l.name + (l.active ? " (active)" : "") })));
   }
   select.value = state.view;
+  select.title = info.database ? `Playsets are read from, and changed in, the launcher database ${info.database}` : "";
   const v = currentView();
   const missing = v.notListed;
   if (missing.length) {
@@ -1226,7 +1213,7 @@ function renderSummary() {
   const title = $("summary-title"), sub = $("summary-sub"), box = $("summary");
   const problems = state.check ? state.check.mods.filter((m) => ["error", "local-missing", "local-error"].includes(m.status)).length : 0;
   if (state.busy && !state.check) {
-    box.dataset.s = "all"; title.textContent = "Checking your mods…"; sub.textContent = "This only reads files. Nothing is changed.";
+    box.dataset.s = "all"; title.textContent = "Checking your mods…"; sub.textContent = "Checking doesn't change your mods or playsets.";
   } else if (!state.check) {
     delete box.dataset.s;
     if (state.noWorkshop) {
@@ -1460,7 +1447,8 @@ function renderHistory(h) {
       parts.push(el("div", { class: "pset" },
         el("div", { class: "run-head" },
           el("span", { class: "when", text: fmtTime(r.time) }),
-          el("span", { class: "what" }, `In "${r.playset}": ${what}`,
+          el("span", { class: "what", title: r.database ? `Changed in the launcher database ${r.database}` : null },
+            `In "${r.playset}"${r.database && r.database !== "launcher-v2.sqlite" ? " (" + r.database.replace(/^launcher-v2_?|\.sqlite$/g, "") + " launcher)" : ""}: ${what}`,
             r.undoOf ? el("span", { class: "note", text: "Undo of an earlier change" }) : null),
           el("button", { class: "btn", type: "button", text: "Undo…", disabled: state.busy || null,
             "data-playset-undo": r.id, onclick: () => undoPlayset(r) }))));
@@ -1658,7 +1646,7 @@ async function start() {
   stayConnected();
 }
 
-/* One request stays open while this window is open. The checker stops a few
+/* One request stays open while this window is open. The app stops a few
    seconds after the window closes. Unlike timers, an open connection is not
    slowed down when the window is minimised or hidden. */
 async function stayConnected() {

@@ -1796,6 +1796,9 @@ class PlaysetSwitchTests(unittest.TestCase):
                                      ("Main", True, [("mod/ugc_1.mod", True), ("mod/ugc_2.mod", False), ("mod/mine.mod", True)])],
                          self.mods)
         self.main = hoi4_ugc.read_playsets(self.user).active_id
+        quiet = mock.patch.object(hoi4_ugc, "_program_names", return_value=["python"])  # the launcher isn't running
+        quiet.start()
+        self.addCleanup(quiet.stop)
 
     def sql(self, statement, *args):
         import sqlite3
@@ -1845,6 +1848,32 @@ class PlaysetSwitchTests(unittest.TestCase):
         self.assertEqual(cm.exception.code, "changed")
         self.assertEqual(self.rows(), before)  # nothing changed, not even ugc_1
         self.assertFalse(self.folder().exists() and list(self.folder().iterdir()))  # no record, no backup
+
+    def test_refused_unless_the_launcher_is_known_to_be_closed(self):
+        before = self.rows()
+        with mock.patch.object(hoi4_ugc, "_program_names", return_value=["python", "paradox launcher.exe"]):
+            with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
+                self.switch({"ugc_1.mod": (True, False)})
+        self.assertEqual(cm.exception.code, "launcherRunning")
+        with mock.patch.object(hoi4_ugc, "_program_names", return_value=None):
+            with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
+                self.switch({"ugc_1.mod": (True, False)})
+        self.assertEqual(cm.exception.code, "launcherUnknown")
+        self.assertEqual(self.rows(), before)  # nothing changed, no backup or record
+        self.assertFalse(self.folder().exists() and list(self.folder().iterdir()))
+        record = self.switch({"ugc_1.mod": (True, False)})  # closed: works, so the undo can be tried
+        with mock.patch.object(hoi4_ugc, "_program_names", return_value=["python", "paradox launcher.exe"]):
+            with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
+                hoi4_ugc.undo_playset_change(self.user, self.mod_dir, record.id)  # undo needs it closed too
+        self.assertEqual(cm.exception.code, "launcherRunning")
+
+    def test_on_off_values_are_read_the_same_way_everywhere(self):
+        for value, on in [(1, True), (True, True), ("1", True), ("true", True), ("True", True), (" TRUE ", True),
+                          (0, False), (False, False), ("0", False), ("false", False), ("False", False), (2, False), ("", False)]:
+            self.assertEqual(hoi4_ugc._truthy(value), on, repr(value))
+        self.assertFalse(hoi4_ugc._truthy(None))
+        self.assertTrue(hoi4_ugc._as_bool(None))  # a missing value means "on" for a mod
+        self.assertFalse(hoi4_ugc._as_bool("False"))
 
     def test_a_playset_that_is_not_active_can_be_changed_too(self):
         self.sql("UPDATE playsets SET isActive = CASE name WHEN 'Other' THEN 1 ELSE 0 END")  # "Other" is active; "Main" is not

@@ -9,6 +9,11 @@ It can also report on (``--check``) or clean up (``--prune``) descriptor files
 that are missing, out of date, or point at mods that are no longer downloaded.
 Files are never deleted or overwritten without a backup copy being kept.
 
+The same module also reads the Paradox launcher's playsets, can switch mods on and off
+in them (only the on/off value of one mod, in one transaction, with a full backup of the
+launcher's database first and an undo record), and can reset the launcher's
+``distPlatform`` setting in ``launcher-settings.json`` when that option is on.
+
 Only the Python standard library is used.
 """
 
@@ -400,11 +405,6 @@ def discover(steam_roots: Iterable[Path]) -> Discovery:
         if lib not in result.libraries and lib not in result.unreachable_libraries and _exists(lib):
             result.libraries.append(lib)
     return result
-
-
-def find_workshop_dirs(steam_roots: Iterable[Path]) -> List[Path]:
-    """Return every existing ``workshop/content/394360`` folder across libraries."""
-    return discover(steam_roots).workshop_dirs
 
 
 def _windows_documents_dir() -> Optional[Path]:
@@ -1753,7 +1753,7 @@ def _read_copy(copy: Path, result: LauncherPlaysets) -> None:
             file = _mod_file(registry_id)
             if file is None:
                 continue
-            on = enabled is None or enabled in (1, True, "1", "true")  # the launcher's default is "on"
+            on = _as_bool(enabled)
             if on:
                 load_order += 1
             entries.append(PlaysetEntry(file, str(name) if name else file, on, load_order if on else None))
@@ -1764,7 +1764,7 @@ def _read_copy(copy: Path, result: LauncherPlaysets) -> None:
         by_playset.setdefault(str(playset_id), []).append(tuple(rest))
     first_active = True
     for pid, name, is_active in playsets:
-        active = is_active in (1, True, "1", "true")
+        active = _truthy(is_active)
         listing = PlaysetListing(str(pid), str(name) if name is not None else "Unnamed playset", active,
                                  entries_of(by_playset.get(str(pid), [])))
         result.listings.append(listing)
@@ -1899,8 +1899,28 @@ def launcher_running() -> Optional[bool]:
     return any(name.startswith(prefix) for name in names for prefix in LAUNCHER_PROCESSES)
 
 
+def _truthy(value: Any) -> bool:
+    """Is a value from the launcher's database "on"? (1, true, "1" or "true", in any letter case.)"""
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true")
+    return value is not None and value == 1
+
+
+def check_launcher_closed() -> None:
+    """Raise PlaysetError unless the Paradox launcher is known to be closed. The launcher keeps its own
+    copy of the playsets while it's open (and writes it back when it closes), so changes made meanwhile are lost."""
+    running = launcher_running()
+    if running:
+        raise PlaysetError("Close the Paradox launcher first, then try again. "
+                           "(It keeps its own copy of your playsets while it's open.)", "launcherRunning")
+    if running is None:
+        raise PlaysetError("Couldn't check whether the Paradox launcher is running, so nothing was changed. "
+                           "Make sure it's closed and try again.", "launcherUnknown")
+
+
 def _as_bool(value: Any) -> bool:
-    return value is None or value in (1, True, "1", "true")
+    """A mod's on/off value; the launcher's default for a missing value is "on"."""
+    return value is None or _truthy(value)
 
 
 def _like(current: Any, on: bool) -> Any:
@@ -1958,6 +1978,7 @@ def set_playset_mods(user_dir: Path, mod_dir: Path, wanted: Dict[str, Tuple[bool
     running.
     """
     import sqlite3
+    check_launcher_closed()
     database = find_launcher_database(absolute(user_dir))
     if database is None:
         raise PlaysetError("The launcher's database wasn't found. Start the Paradox launcher once, then try again.", "missing")
@@ -2287,7 +2308,7 @@ def is_newer_version(candidate: str, current: str) -> bool:
 
 
 def fetch_latest_release() -> Dict[str, str]:
-    """The newest published release of this checker: ``{"version", "url"}``. Raises ``OnlineError``."""
+    """The newest published release of this app: ``{"version", "url"}``. Raises ``OnlineError``."""
     try:
         data = _fetch_json(_test_url("HOI4_CHECKER_GITHUB_API", GITHUB_LATEST_URL))
     except OnlineError as exc:
