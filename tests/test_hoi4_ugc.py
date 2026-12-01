@@ -1822,6 +1822,62 @@ class PlaysetTests(unittest.TestCase):
         self.assertEqual(snap.call_count, 1)
 
 
+SOCKET_LINE = ('2026-12-01T14:00:20.730Z (pid:24316) warn [SocketServer]: Error: {"opId":"launcher-update-operation","type":"error",'
+               '"Code":"xdelta-patch-failure","Detail":"Execute patch: applying patch to file '
+               "'resources/app.asar.unpacked/node_modules/greenworks/lib/steam_api64.dll': xdelta failed to patch\"}\n")
+FAILED_LINE = ('2026-12-01T14:00:20.730Z (pid:24316) error [LauncherUpdateHandler]: Error while checking or performing a launcher update: '
+               'VError: Performing a launcher update failed: Received error message. Code: "xdelta-patch-failure"\n')
+
+
+class LauncherHealthTests(unittest.TestCase):
+    def setUp(self):
+        import datetime
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.logs = Path(self.tmp.name) / "logs"
+        self.logs.mkdir()
+        self.today = datetime.date(2026, 12, 1)
+
+    def write(self, day, text):
+        (self.logs / f"launcher-{day}.log").write_text(text, encoding="utf-8")
+
+    def test_a_failed_launcher_update_is_found_in_its_log(self):
+        self.write("2026-12-01", "2026-12-01T14:00:17.248Z (pid:1) info [Other]: fine\n" + SOCKET_LINE + FAILED_LINE)
+        problem = hoi4_ugc.find_launcher_update_problem(self.logs, self.today)
+        self.assertEqual((problem.time, problem.code, problem.file), ("2026-12-01 14:00", "xdelta-patch-failure", "steam_api64.dll"))
+
+    def test_nothing_is_reported_without_a_failure_or_when_it_is_old_or_logs_are_missing(self):
+        self.write("2026-12-01", "2026-12-01T14:00:17.248Z (pid:1) info [LauncherUpdateHandler]: up to date\n")
+        self.assertIsNone(hoi4_ugc.find_launcher_update_problem(self.logs, self.today))
+        self.write("2026-11-20", FAILED_LINE.replace("2026-12-01", "2026-11-20"))  # too old (and not one of the newest two)
+        self.assertIsNone(hoi4_ugc.find_launcher_update_problem(self.logs, self.today))
+        self.assertIsNone(hoi4_ugc.find_launcher_update_problem(self.logs / "missing", self.today))
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LOCALAPPDATA", None)
+            self.assertIsNone(hoi4_ugc.find_launcher_update_problem(None, self.today))
+
+    def test_the_setup_check_reports_each_part_and_changes_nothing(self):
+        import datetime
+        user = Path(self.tmp.name) / "user"
+        user.mkdir()
+        make_launcher_db(user, [("Main", True, [("mod/ugc_1.mod", True)])], {"mod/ugc_1.mod": "One"})
+        today = datetime.date.today().isoformat()
+        self.write(today, FAILED_LINE.replace("2026-12-01", today))
+        before = {p.name: p.read_bytes() for p in user.iterdir()}
+        with mock.patch.object(hoi4_ugc, "_program_names", return_value=["python"]):
+            items = {i.key: i for i in hoi4_ugc.check_launcher_setup(user, self.logs)}
+        self.assertEqual([(k, items[k].status) for k in ("database", "running", "update")],
+                         [("database", "ok"), ("running", "ok"), ("update", "warn")])
+        self.assertIn("1 playset(s)", items["database"].detail)
+        self.assertIn("steam_api64", items["update"].detail + (hoi4_ugc.find_launcher_update_problem(self.logs).file or ""))
+        self.assertEqual({p.name: p.read_bytes() for p in user.iterdir()}, before)
+        empty = Path(self.tmp.name) / "empty"
+        empty.mkdir()
+        with mock.patch.object(hoi4_ugc, "_program_names", return_value=None):
+            items = {i.key: i for i in hoi4_ugc.check_launcher_setup(empty, self.logs / "none")}
+        self.assertEqual((items["database"].status, items["running"].status), ("info", "warn"))
+
+
 class PlaysetSwitchTests(unittest.TestCase):
     """Turning mods on and off in the launcher's active playset, with backup, record and undo."""
 
