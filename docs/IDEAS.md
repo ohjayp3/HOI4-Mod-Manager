@@ -27,7 +27,9 @@ What to improve (use these when sketching the redesign):
 3. **Separate the two jobs**: a **Playsets** area (what's on or off) and a **Fixes** area (ugc files, orphans, game version).
 4. **Plainer status words** than "Missing", "Outdated", "Orphaned", "Left alone", with a one-line explanation on the row.
 5. **Clearer "not in this playset"** than a dash where the switch would be. Make the On/Off option easier to find than it is inside the details.
-6. **Small things**: an empty playset shows "0 mods" and a zero-count filter bar that looks broken; the note about playset mods that aren't downloaded is a long grey line that's easy to miss.
+6. **Say what "needs fixing" really means.** Real use showed it confusing: "1 mod needs fixing / 1 to update" made it sound like a Steam download was needed. It means the mod was updated and Steam already downloaded it, but the small launcher file (`ugc_…mod`) is a step behind. Reword to something like "1 mod's launcher file is behind", with a line like "Steam has the newer version; the launcher still has the old details", and do the same for the "Outdated" status on rows.
+7. **Calm the warnings.** On a real PC (game 1.20.1.0) the "Other game version" filter showed 24 of 33 mods and "Conflicts" showed 21: too noisy to act on. Show them only when asked, and make conflicts count only mods that are turned on in the playset (see "Next", item 3).
+8. **Small things**: an empty playset shows "0 mods" and a zero-count filter bar that looks broken; the note about playset mods that aren't downloaded is a long grey line that's easy to miss.
 
 Biggest risks (not the screen):
 - **The launcher's undocumented database**: an update could break switching. The app already refuses to write when the layout differs. The diagnostics button and "Check my launcher setup" (see "Next") make this much easier to handle.
