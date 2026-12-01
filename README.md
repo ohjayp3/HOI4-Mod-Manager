@@ -60,6 +60,35 @@ To check several workshop folders at once, separate them with ` | `.
 
 Keep `hoi4_ugc_app.pyw`, the `ui` folder and `hoi4_ugc.py` together. You need Python 3.8 or newer from python.org. If double-clicking opens the file in an editor instead, right-click it, choose **Open with**, and pick **Python**.
 
+## Known limits
+
+What the app doesn't do, or does only roughly, so it's no surprise:
+
+**What it is and isn't**
+- It's for **Hearts of Iron IV only**.
+- It doesn't download, subscribe to or unsubscribe from mods, and it doesn't edit the files inside any mod. Your own mods are only ever read.
+- It doesn't manage DLC.
+
+**Where it runs**
+- It's built and tested on **Windows**. The `.exe` needs Microsoft Edge (included with Windows 10 and 11).
+- On Linux or macOS you can run it from the source code, but it gets much less testing.
+- The `.exe` isn't code-signed, so Windows shows a "Windows protected your PC" warning the first time.
+- There's no automatic update. If you switch the option on, it only tells you when a new version is out.
+
+**The Paradox launcher's playsets**
+- Paradox doesn't publish how the launcher's database is laid out. The app follows what community tools use. If a launcher update changes it, the app says it can't read it and changes nothing, but it will need updating.
+- It has been tested against databases built to match that layout, so reports from real launchers are welcome.
+- **Turning mods on and off** only works for mods that are already in your active playset, needs the launcher to be closed, and applies the next time you start the game from the launcher.
+- It can't yet create playsets, add or remove mods in them, or change load order.
+
+**How reliable the warnings are**
+- **Conflict hints** are based on file names and `replace_path`. They don't understand what's inside the files, so they can show a conflict that doesn't matter, or miss one. They also don't yet take into account which mods are turned on.
+- **Game version warnings** only work for mods that say which version they're made for.
+- **Update checks** (opt-in) rely on Steam's records. Where Steam has none, the app only guesses from file dates and shows "update?".
+- **"Based on" for your own mods** is a guess from the mod's `dependencies` and the files it shares.
+- **Zipped mods**, and own mods that point into a Workshop folder, get fewer details.
+- With a very large library (over 500,000 game files), conflicts aren't worked out and the list says so.
+
 ## Windows: double-click the .bat file
 
 The same thing without a window, in a command prompt:
