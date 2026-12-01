@@ -1638,6 +1638,17 @@ class PlaysetTests(unittest.TestCase):
                          [("ugc_2.mod", "Two", True, 1), ("mine.mod", "Mine", False, None), ("ugc_1.mod", "One", True, 2)])
         self.assertEqual(self.snapshot(), before)  # nothing changed or added next to the launcher's database
 
+    def test_every_playset_is_listed_with_its_own_mods_in_load_order(self):
+        make_launcher_db(self.user, [("Other", False, [("mod/ugc_9.mod", False), ("mod/ugc_1.mod", True)]),
+                                     ("Main", True, [("mod/ugc_2.mod", True), ("mod/mine.mod", False)])], self.mods)
+        before = self.snapshot()
+        info = hoi4_ugc.read_playsets(self.user)
+        self.assertEqual([(l.name, l.active) for l in info.listings], [("Other", False), ("Main", True)])
+        self.assertEqual([(e.file, e.enabled, e.load_order) for e in info.listings[0].entries],
+                         [("ugc_9.mod", False, None), ("ugc_1.mod", True, 1)])
+        self.assertEqual([e.file for e in info.listings[1].entries], ["ugc_2.mod", "mine.mod"])
+        self.assertEqual(self.snapshot(), before)
+
     def test_changes_still_in_the_journal_are_seen_and_the_launcher_is_not_disturbed(self):
         con = make_launcher_db(self.user, [("Main", True, [("mod/ugc_1.mod", True)])], self.mods, wal=True)
         try:

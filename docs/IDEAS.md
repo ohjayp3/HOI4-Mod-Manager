@@ -50,3 +50,4 @@ Another route to consider: the Microsoft Store, which handles installing, updati
 - **v1.5**: shows which mods are turned on in the launcher's playset (read only).
 - **v1.6**: turn mods on and off in the playset, with backup and undo.
 - **README**: a "Known limits" section.
+- **Playset picker (step 1 of 4)**: choose any playset in a box above the list and see its mods and their On/Off state (read only). Still to come: switching in any playset, choosing which playset is active, creating playsets / adding mods / load order.

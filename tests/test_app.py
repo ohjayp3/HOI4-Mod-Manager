@@ -1031,6 +1031,20 @@ class PlaysetTests(ServerTestCase):
         self.assertEqual((self.mod_dir.parent / "launcher-v2.sqlite").read_bytes(), before)
         self.assertEqual(self.post("/api/playset", {"checkId": 999})[0], 409)
 
+    def test_every_playset_can_be_looked_at(self):
+        from launcher_db import make_launcher_db
+        self.add_mod("1", 'name="One"\n')
+        self.add_mod("2", 'name="Two"\n')
+        make_launcher_db(self.mod_dir.parent, [("Other", False, [("mod/ugc_1.mod", False), ("mod/ugc_88.mod", True)]),
+                                               ("Main", True, [("mod/ugc_2.mod", True)])],
+                         {"mod/ugc_1.mod": "One", "mod/ugc_2.mod": "Two", "mod/ugc_88.mod": "Gone"})
+        res = self.post("/api/playset", {"checkId": self.check()["checkId"]})[1]
+        other, main = res["listings"]
+        self.assertEqual((other["name"], other["active"], other["mods"]), ("Other", False, {"1": {"enabled": False, "order": None}}))
+        self.assertEqual(other["notListed"], [{"name": "Gone", "file": "ugc_88.mod", "enabled": True}])
+        self.assertEqual((main["name"], main["active"], list(main["mods"])), ("Main", True, ["2"]))
+        self.assertEqual(res["playset"], "Main")  # the active playset's own fields are unchanged
+
     def test_without_a_launcher_database(self):
         check = self.check()
         res = self.post("/api/playset", {"checkId": check["checkId"]})[1]
