@@ -291,6 +291,24 @@ ul.mods { list-style: none; margin: 0; padding: 0 4px 4px; }
   width: 100%; display: grid; grid-template-columns: 44px minmax(0, 1fr) auto 18px; align-items: center; gap: 14px;
   padding: 11px 14px; background: none; border: 0; text-align: left; cursor: pointer; border-radius: 16px;
 }
+/* The On/Off switch at the right of a row (only when the launcher's playset could be read). The row
+   itself is a button, so the switch is a sibling of it: buttons can't be nested. */
+ul.mods.with-switch .mod { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+ul.mods.with-switch .mod .more { grid-column: 1 / -1; }
+.rowswitch-cell { width: 104px; padding-right: 14px; display: flex; justify-content: flex-start; }
+.rowswitch-cell.dim { justify-content: center; color: var(--text-3); opacity: .6; }
+.rowswitch { display: inline-flex; align-items: center; gap: 9px; padding: 6px 4px; background: none; border: 0; border-radius: 999px;
+  cursor: pointer; font-weight: 600; font-size: 13px; color: var(--text-3); }
+.rowswitch .track { position: relative; width: 40px; height: 24px; flex: none; border-radius: 999px; background: var(--field);
+  border: 1px solid var(--field-border); transition: background .2s; }
+.rowswitch .knob { position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--text-2);
+  transition: transform .2s, background .2s; }
+.rowswitch .label { min-width: 24px; text-align: left; }
+.rowswitch.on { color: var(--ok); }
+.rowswitch.on .track { background: linear-gradient(135deg, var(--accent-a), var(--accent-b)); border-color: transparent; }
+.rowswitch.on .knob { transform: translateX(16px); background: #fff; }
+.rowswitch[aria-disabled="true"] { opacity: .5; cursor: progress; }
+.rowswitch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .mod .name, .mod .meta { display: block; }
 .mod .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mod .meta { font-size: 12.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -412,6 +430,8 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
   .mod > button > .badges { grid-column: 2; grid-row: 2; flex-wrap: wrap; justify-self: start; }
   .mod > button > .badges:empty { display: none; }
   .mod > button > .chev { grid-column: 3; grid-row: 1 / span 2; }
+  .rowswitch-cell { width: 62px; padding-right: 8px; }
+  .rowswitch .label { display: none; }
   .thumb { width: 36px; height: 36px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -596,6 +616,7 @@ const FILTERS = [
   { key: "all", label: "All", s: "all", always: true, test: () => true },
   { key: "attention", label: "Needs attention", s: "fix", always: true, test: (m) => ATTENTION.includes(m.status) },
   { key: "on", label: "Turned on", s: "ok", test: (m) => isOn(m), loading: () => state.playsetLoading },
+  { key: "off", label: "Turned off", s: "other", test: (m) => isOff(m), loading: () => state.playsetLoading },
   { key: "local", label: "Your mods", s: "local", test: (m) => !!m.local },
   { key: "update", label: "Updates", s: "update", test: (m) => hasUpdate(m), loading: () => state.updatesLoading },
   { key: "conflict", label: "Conflicts", s: "conflict", test: (m) => hasConflict(m), loading: () => state.detailsLoading },
@@ -911,14 +932,16 @@ async function checkAppUpdate() {
 /* ---------- the launcher's playset (read only) ---------- */
 function playsetOf(m) { return state.playset && state.playset.mods[m.id] ? state.playset.mods[m.id] : null; }
 function isOn(m) { const p = playsetOf(m); return !!(p && p.enabled); }
+function isOff(m) { const p = playsetOf(m); return !!(p && !p.enabled); }
 async function loadPlayset() {
-  if (!state.check) return;
+  if (!state.check) { state.focusSwitch = null; return; }
   const id = state.check.checkId;
   state.playset = null; state.playsetInfo = null; state.playsetLoading = true;
+  renderSummary();  // greys the switches that are still showing, until the new state is read
   let res = null;
   try { res = await api("/api/playset", { checkId: id }); }
   catch (err) { /* the list works without it */ }
-  if (!state.check || state.check.checkId !== id) return;
+  if (!state.check || state.check.checkId !== id) { state.focusSwitch = null; return; }
   state.playset = res && res.found && !res.error && res.playset ? res : null;
   state.playsetLoading = false;
   if (res && res.error && !state.playsetErrorLogged) {  // once per window, not after every check
@@ -927,22 +950,36 @@ async function loadPlayset() {
   }
   state.playsetInfo = res;
   renderList();
+  renderSummary();  // the switches can be used again
+  state.focusSwitch = null;
 }
 function playsetLine(m) {
   const ps = state.playset;
   if (!ps) return null;
   const p = playsetOf(m);
   if (!p) return el("p", { text: `Not in your playset "${ps.playset}" in the launcher.` });
-  const line = el("p", { text: p.enabled ? `Turned on in your playset "${ps.playset}" (number ${p.order} in the load order).`
-    : `In your playset "${ps.playset}", but turned off.` });
-  const button = el("button", { class: "btn small", type: "button", "data-playset-toggle": m.id, disabled: state.busy || state.closed || null,
-    text: p.enabled ? "Turn off in playset" : "Turn on in playset", onclick: () => togglePlayset(m, p) });
-  return [line, button];
+  return el("p", { text: p.enabled ? `Turned on in your playset "${ps.playset}" (number ${p.order} in the load order). Use the switch on the right to turn it off.`
+    : `In your playset "${ps.playset}", but turned off. Use the switch on the right to turn it on.` });
+}
+// The On/Off switch shown at the right of each row.
+function switchCell(m) {
+  const ps = state.playset, p = playsetOf(m);
+  if (!p) return el("span", { class: "rowswitch-cell dim", role: "img", "aria-label": "Not in your playset", title: `Not in your playset "${ps.playset}"`, text: "–" });
+  return el("span", { class: "rowswitch-cell" },
+    el("button", { class: `rowswitch${p.enabled ? " on" : ""}`, type: "button", role: "switch", "aria-checked": String(p.enabled),
+      "aria-label": m.name, "data-switch": m.id, "aria-disabled": state.busy || state.playsetLoading || state.closed ? "true" : null,
+      title: p.enabled ? `Turned on in "${ps.playset}". Click to turn it off.` : `Turned off in "${ps.playset}". Click to turn it on.`,
+      onclick: () => togglePlayset(m, p) },
+      el("span", { class: "track", "aria-hidden": "true" }, el("span", { class: "knob" })),
+      el("span", { class: "label", text: p.enabled ? "On" : "Off" })));
 }
 async function togglePlayset(m, p) {
-  if (state.busy || state.closed || !state.check) return;
+  if (state.closed || !state.check) return;
+  // (also while the playset is being read again after a change: the switch still shows the old state then)
+  if (state.busy || state.playsetLoading) { toast("Please wait for the current check or change to finish.", "fix"); return; }
   const ps = state.playset, on = !p.enabled;
-  state.busy = true; renderSummary(); renderList();
+  state.focusSwitch = m.id;  // the list is redrawn once the new state is read; focus goes back to this switch then, if it was lost
+  state.busy = true; renderSummary();  // (also greys out the switches, without redrawing them)
   try {
     const res = await api("/api/playset/set", { checkId: state.check.checkId, id: m.id, enabled: on, expected: p.enabled,
       playsetId: ps.playsetId, database: ps.database });
@@ -1106,13 +1143,21 @@ function renderList() {
         el("span", { class: "text" }, el("span", { class: "name", text: m.name }),
           el("span", { class: "meta" }, el("code", { text: m.local ? m.file : m.id }),
             d ? `  ·  ${fmtSize(d.size)}` : "",
-            d && d.updated ? `  ·  ${m.local ? "changed" : "updated"} ${fmtDate(d.updated)}` : "",
-            isOn(m) ? "  ·  turned on" : "")),
+            d && d.updated ? `  ·  ${m.local ? "changed" : "updated"} ${fmtDate(d.updated)}` : "")),
         el("span", { class: "badges" }, flags(m), el("span", { class: "pill", text: STATUS_TEXT[m.status] || m.status })),
         svg("chev", "chev")),
+      state.playset ? switchCell(m) : null,
       more);
     return item;
   }));
+  list.classList.toggle("with-switch", !!state.playset);
+  if (state.focusSwitch) {
+    // Only when the keyboard focus was lost with the old list; never pull it away from where the user went.
+    const lost = !document.activeElement || document.activeElement === document.body;
+    const again = [...list.querySelectorAll("[data-switch]")].find((b) => b.dataset.switch === state.focusSwitch);
+    if (again && lost) again.focus();
+    if (again || !lost) state.focusSwitch = null;
+  }
 }
 
 // The summary card: what needs doing, and the buttons to do it.
@@ -1121,6 +1166,9 @@ function renderSummary() {
   const fixN = (c.missing || 0) + (c.outdated || 0);
   const orphanN = c.orphan || 0;
   for (const b of document.querySelectorAll("#history-list .btn")) b.disabled = state.busy || state.closed || !state.historyFolder;
+  for (const b of document.querySelectorAll("[data-switch]")) {
+    if (state.busy || state.playsetLoading || state.closed) b.setAttribute("aria-disabled", "true"); else b.removeAttribute("aria-disabled");
+  }
   // Folders can be changed while a check runs (its answer is then dropped), not during a fix or undo.
   const locked = (state.busy && !state.checking) || state.browsing || state.closed;
   for (const id of ["workshop", "moddir", "gamedir"]) $(id).readOnly = locked;

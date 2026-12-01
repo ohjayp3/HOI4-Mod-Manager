@@ -209,7 +209,12 @@ function startServer(ws, md, base, env = {}) {
     await page.waitForSelector("#playset-chip:not([hidden])");
     ok((await page.innerText("#playset-chip")).includes("My Playset"), "active playset is shown");
     ok(await chipCount("on") === 1, "Turned on filter counts the mods switched on");
-    ok((await page.innerText(`${rowOf("Alpha Mod")} .meta`)).includes("turned on"), "a mod that's on says so");
+    // An On/Off switch on every row of a mod that's in the playset, readable without opening anything.
+    const sw = (name) => `${rowOf(name)} [data-switch]`;
+    ok(await page.getAttribute(sw("Alpha Mod"), "aria-checked") === "true" && (await page.innerText(sw("Alpha Mod"))) === "On", "a mod that's on shows an On switch in the list");
+    ok(await page.getAttribute(sw("Gamma Mod"), "aria-checked") === "false" && (await page.innerText(sw("Gamma Mod"))) === "Off", "a mod that's off shows an Off switch");
+    ok(await page.locator(`${rowOf("Beta <b>Mod</b>")} [data-switch]`).count() === 0 && (await page.innerText(`${rowOf("Beta <b>Mod</b>")} .rowswitch-cell`)) === "–", "a mod that isn't in the playset has no switch");
+    ok(await chipCount("off") === 1, "Turned off filter counts the mods switched off");
     await page.click(`${rowOf("Gamma Mod")} > button`);
     ok((await page.innerText(`${rowOf("Gamma Mod")} .more`)).includes('In your playset "My Playset", but turned off'), "a mod that's off says so");
     await page.click(`${rowOf("Gamma Mod")} > button`);
@@ -226,12 +231,15 @@ function startServer(ws, md, base, env = {}) {
 c = sqlite3.connect(sys.argv[1])
 print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = pm.modId JOIN playsets p ON p.id = pm.playsetId"
                 " WHERE p.isActive = 1 AND m.gameRegistryId = ?", ("mod/" + sys.argv[2],)).fetchall())`, launcherDb, file]).toString().trim();
-    await page.click(`${rowOf("Gamma Mod")} > button`);
-    await page.click(`${rowOf("Gamma Mod")} .more [data-playset-toggle]`);
+    await page.focus(sw("Gamma Mod"));
+    await page.keyboard.press("Space");  // the switch works from the keyboard
     await page.waitForFunction(() => document.getElementById("toasts").textContent.includes("You can undo it in History"));
+    const focusedBack = await page.waitForFunction((id) => document.activeElement && document.activeElement.dataset && document.activeElement.dataset.switch === id,
+      "300", { timeout: 5000 }).then(() => true, () => false);
+    ok(focusedBack, "keyboard focus stays on the switch after it's used");
     ok(enabledIn("ugc_300.mod") === "[(1,)]", "Turn on in playset changes the launcher's database");
     await page.waitForFunction(() => document.querySelector('.chip[data-filter="on"] .n') && document.querySelector('.chip[data-filter="on"] .n').textContent === "2");
-    ok((await page.innerText(`${rowOf("Gamma Mod")} .meta`)).includes("turned on"), "the list shows it turned on");
+    ok(await page.getAttribute(sw("Gamma Mod"), "aria-checked") === "true", "the switch shows it turned on");
     await tab("history");
     await page.waitForSelector("[data-playset-undo]");
     ok((await page.innerText("#history-list")).includes("Gamma Mod: turned on"), "History lists the playset change");
@@ -239,6 +247,32 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click("#sheet-buttons .primary");
     await page.waitForFunction(() => document.getElementById("toasts").textContent.includes("put back"));
     ok(enabledIn("ugc_300.mod") === "[(0,)]", "undo turns it off again");
+    // Using a switch must not open the row, or pull the cursor away from where you went next.
+    await tab("mods");
+    const notBusy = () => page.waitForFunction(() => document.querySelector("[data-switch]") && !document.querySelector("[data-switch][aria-disabled]"));
+    const gammaIs = (on) => page.waitForFunction((v) => document.querySelector('[data-switch="300"]').getAttribute("aria-checked") === v, String(on), { timeout: 10000 });
+    await notBusy();
+    ok((await page.getAttribute(sw("Gamma Mod"), "aria-label")) === "Gamma Mod", "the switch is named after its mod");
+    await page.click(`${rowOf("Gamma Mod")} > button`);  // open the row
+    await page.click(sw("Gamma Mod"));  // turns Gamma on
+    await gammaIs(true);
+    ok(await page.locator(`${rowOf("Gamma Mod")}.open`).count() === 1, "clicking a switch doesn't close the row");
+    await page.click(`${rowOf("Gamma Mod")} > button`);  // close it again
+    await notBusy();
+    await page.route("**/api/playset/set", async (route) => { await new Promise((r) => setTimeout(r, 1500)); await route.continue(); });  // keeps the change busy for a while
+    await page.focus(sw("Gamma Mod"));
+    await page.keyboard.press("Space");  // turn Gamma off again, from the keyboard
+    await page.waitForFunction(() => document.querySelector("[data-switch][aria-disabled]"));  // busy: greyed out in place
+    await page.dispatchEvent(sw("Alpha Mod"), "click");  // a second click while busy (sent as is: the test tool would otherwise wait for it to be free)
+    ok((await page.innerText("#toasts")).includes("Please wait"), "using a switch while another change runs says to wait");
+    await page.focus("#search");
+    await page.keyboard.type("gam");
+    await gammaIs(false);  // the change finished and the list was redrawn
+    await page.waitForTimeout(300);
+    ok(await page.evaluate(() => document.activeElement.id) === "search" && (await page.inputValue("#search")) === "gam", "typing elsewhere isn't interrupted when the list refreshes");
+    await page.unroute("**/api/playset/set");
+    await page.fill("#search", "");
+    ok(enabledIn("ugc_300.mod") === "[(0,)]" && enabledIn("ugc_100.mod") === "[(1,)]", "only Gamma changed: it's off again and Alpha is still on");
     await tab("mods");
     await page.waitForFunction(() => document.querySelector('.chip[data-filter="on"] .n') && document.querySelector('.chip[data-filter="on"] .n').textContent === "1");
     await page.waitForSelector(`${rowOf("Alpha Mod")} img.thumb`);
