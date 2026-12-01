@@ -676,11 +676,21 @@ def choose_zip(mod_folder: Path) -> Optional[Tuple[Path, Optional[str]]]:
     return (zips[0], None) if zips else None
 
 
+def only_mod_file(mod_folder: Path) -> Optional[Path]:
+    """For a mod whose descriptor isn't called ``descriptor.mod`` (some uploads name it after the mod):
+    the one ``.mod`` file in the mod's top folder, or None if there isn't exactly one."""
+    try:
+        files = [p for p in mod_folder.glob("*.mod") if p.is_file()]
+    except OSError:
+        return None
+    return files[0] if len(files) == 1 else None
+
+
 def build_descriptor(mod_folder: Path, workshop_id: str) -> Optional[Tuple[str, List[str]]]:
     """Build the contents of ``ugc_<id>.mod`` for one downloaded workshop mod.
 
     Returns ``(text, problems)``, or ``None`` if the folder has neither a
-    ``descriptor.mod`` nor a zip. ``problems`` lists parts of a malformed
+    ``descriptor.mod`` (or a single other ``.mod`` file) nor a zip. ``problems`` lists parts of a malformed
     descriptor that had to be left out. Raises ``OSError`` if the folder can't be read.
     """
     mod_folder = absolute(mod_folder)
@@ -691,11 +701,16 @@ def build_descriptor(mod_folder: Path, workshop_id: str) -> Optional[Tuple[str, 
         location_line = f'path="{mod_folder.as_posix()}"'
     else:
         found = choose_zip(mod_folder)
-        if found is None:
-            return None
-        chosen, inner = found
-        body = inner or ""
-        location_line = f'archive="{chosen.as_posix()}"'
+        if found is not None:
+            chosen, inner = found
+            body = inner or ""
+            location_line = f'archive="{chosen.as_posix()}"'
+        else:
+            other = only_mod_file(mod_folder)  # a descriptor with another name
+            if other is None:
+                return None
+            body = read_text(other)
+            location_line = f'path="{mod_folder.as_posix()}"'
 
     pairs, problems = parse_pairs(body)
     def keep(p: Pair) -> bool:
@@ -1368,6 +1383,10 @@ def mod_files(folder: Path, max_game_files: int = MAX_CONFLICT_FILES) -> ModFile
             found = choose_zip(folder)
             if found is not None:
                 archive, text = found
+            else:
+                other = only_mod_file(folder)
+                if other is not None:
+                    text = read_text(other)
     except OSError as exc:
         problems.append(f"descriptor.mod: {describe_os_error(exc)}")
     latest_ok = time.time() + 2 * 86400  # ignore file times far in the future (a wrong clock)
@@ -1539,6 +1558,8 @@ def find_thumbnail(folder: Path) -> Optional[Path]:
     names: List[str] = []
     try:
         descriptor = folder / "descriptor.mod"
+        if not descriptor.is_file():
+            descriptor = only_mod_file(folder) or descriptor
         if descriptor.is_file():
             picture = parse_descriptor(read_text(descriptor)).get("picture")
             if picture:
@@ -2360,7 +2381,7 @@ _LABELS = {
     "outdated": "OUTDATED (ugc file differs from the workshop mod)",
     "orphan": "ORPHAN   (mod folder is gone, e.g. unsubscribed; --prune / option P removes these)",
     "kept": "KEPT     (not a mod in the scanned workshop folders; always left alone)",
-    "broken": "BROKEN   (workshop folder has no descriptor.mod or zip; still downloading?)",
+    "broken": "BROKEN   (workshop folder has no descriptor.mod, other .mod file or zip; still downloading?)",
     "error": "ERROR    (could not be read or checked)",
 }
 

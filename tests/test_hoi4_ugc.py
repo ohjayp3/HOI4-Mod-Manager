@@ -279,6 +279,28 @@ class DescriptorTests(Base):
         self.assertIn('name="334"', text)
         self.assertIn("archive=", text)
 
+    def test_descriptor_with_another_name_is_used_when_it_is_the_only_mod_file(self):
+        folder = self.workshop / "3140102724"
+        folder.mkdir()
+        (folder / "Playable_nonhist.mod").write_text('name="Playable"\nsupported_version="1.17.*"\n', encoding="utf-8")
+        (folder / "thumbnail.png").write_bytes(b"x")
+        text = hoi4_ugc.build_ugc_descriptor(folder, "3140102724")
+        self.assertIn('name="Playable"', text)
+        self.assertIn('supported_version="1.17.*"', text)
+        self.assertEqual(self.location_values(text), [folder.as_posix()])
+        status = {r.workshop_id: r for r in hoi4_ugc.scan([self.workshop], self.mod_dir)}["3140102724"]
+        self.assertEqual((status.status, status.name), ("missing", "Playable"))  # not "broken"
+        self.assertIsNone(hoi4_ugc.mod_files(folder).error)
+
+    def test_two_other_mod_files_are_too_ambiguous_to_pick_one(self):
+        folder = self.workshop / "3140102725"
+        folder.mkdir()
+        (folder / "a.mod").write_text('name="A"\n', encoding="utf-8")
+        (folder / "b.mod").write_text('name="B"\n', encoding="utf-8")
+        self.assertIsNone(hoi4_ugc.build_ugc_descriptor(folder, "3140102725"))
+        status = {r.workshop_id: r for r in hoi4_ugc.scan([self.workshop], self.mod_dir)}["3140102725"]
+        self.assertEqual(status.status, "broken")
+
     def test_relative_workshop_dir_writes_absolute_path(self):
         self.add_mod("1", 'name="A"\n')
         cwd = os.getcwd()

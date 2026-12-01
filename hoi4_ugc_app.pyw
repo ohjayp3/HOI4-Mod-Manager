@@ -80,7 +80,7 @@ CUSTOM_HEADER = "X-HOI4-Checker"   # forces a CORS preflight for any cross-site 
 DETAILS = {
     "missing": "No launcher file yet. It will be created.",
     "outdated": "The launcher file differs from the workshop mod. It will be updated.",
-    "broken": "The workshop folder has no descriptor.mod or zip. Steam may still be downloading it.",
+    "broken": "The workshop folder has no descriptor.mod (or other .mod file) or zip. Steam may still be downloading it, or the mod may be built in an unusual way.",
     "ok": "Up to date.",
 }
 
