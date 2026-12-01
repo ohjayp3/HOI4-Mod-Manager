@@ -247,6 +247,32 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click("#sheet-buttons .primary");
     await page.waitForFunction(() => document.getElementById("toasts").textContent.includes("put back"));
     ok(enabledIn("ugc_300.mod") === "[(0,)]", "undo turns it off again");
+    // Using a switch must not open the row, or pull the cursor away from where you went next.
+    await tab("mods");
+    const notBusy = () => page.waitForFunction(() => document.querySelector("[data-switch]") && !document.querySelector("[data-switch][aria-disabled]"));
+    const gammaIs = (on) => page.waitForFunction((v) => document.querySelector('[data-switch="300"]').getAttribute("aria-checked") === v, String(on), { timeout: 10000 });
+    await notBusy();
+    ok((await page.getAttribute(sw("Gamma Mod"), "aria-label")) === "Gamma Mod", "the switch is named after its mod");
+    await page.click(`${rowOf("Gamma Mod")} > button`);  // open the row
+    await page.click(sw("Gamma Mod"));  // turns Gamma on
+    await gammaIs(true);
+    ok(await page.locator(`${rowOf("Gamma Mod")}.open`).count() === 1, "clicking a switch doesn't close the row");
+    await page.click(`${rowOf("Gamma Mod")} > button`);  // close it again
+    await notBusy();
+    await page.route("**/api/playset/set", async (route) => { await new Promise((r) => setTimeout(r, 1500)); await route.continue(); });  // keeps the change busy for a while
+    await page.focus(sw("Gamma Mod"));
+    await page.keyboard.press("Space");  // turn Gamma off again, from the keyboard
+    await page.waitForFunction(() => document.querySelector("[data-switch][aria-disabled]"));  // busy: greyed out in place
+    await page.dispatchEvent(sw("Alpha Mod"), "click");  // a second click while busy (sent as is: the test tool would otherwise wait for it to be free)
+    ok((await page.innerText("#toasts")).includes("Please wait"), "using a switch while another change runs says to wait");
+    await page.focus("#search");
+    await page.keyboard.type("gam");
+    await gammaIs(false);  // the change finished and the list was redrawn
+    await page.waitForTimeout(300);
+    ok(await page.evaluate(() => document.activeElement.id) === "search" && (await page.inputValue("#search")) === "gam", "typing elsewhere isn't interrupted when the list refreshes");
+    await page.unroute("**/api/playset/set");
+    await page.fill("#search", "");
+    ok(enabledIn("ugc_300.mod") === "[(0,)]" && enabledIn("ugc_100.mod") === "[(1,)]", "only Gamma changed: it's off again and Alpha is still on");
     await tab("mods");
     await page.waitForFunction(() => document.querySelector('.chip[data-filter="on"] .n') && document.querySelector('.chip[data-filter="on"] .n').textContent === "1");
     await page.waitForSelector(`${rowOf("Alpha Mod")} img.thumb`);

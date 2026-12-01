@@ -307,7 +307,7 @@ ul.mods.with-switch .mod .more { grid-column: 1 / -1; }
 .rowswitch.on { color: var(--ok); }
 .rowswitch.on .track { background: linear-gradient(135deg, var(--accent-a), var(--accent-b)); border-color: transparent; }
 .rowswitch.on .knob { transform: translateX(16px); background: #fff; }
-.rowswitch:disabled { opacity: .5; cursor: not-allowed; }
+.rowswitch[aria-disabled="true"] { opacity: .5; cursor: progress; }
 .rowswitch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .mod .name, .mod .meta { display: block; }
 .mod .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -934,13 +934,13 @@ function playsetOf(m) { return state.playset && state.playset.mods[m.id] ? state
 function isOn(m) { const p = playsetOf(m); return !!(p && p.enabled); }
 function isOff(m) { const p = playsetOf(m); return !!(p && !p.enabled); }
 async function loadPlayset() {
-  if (!state.check) return;
+  if (!state.check) { state.focusSwitch = null; return; }
   const id = state.check.checkId;
   state.playset = null; state.playsetInfo = null; state.playsetLoading = true;
   let res = null;
   try { res = await api("/api/playset", { checkId: id }); }
   catch (err) { /* the list works without it */ }
-  if (!state.check || state.check.checkId !== id) return;
+  if (!state.check || state.check.checkId !== id) { state.focusSwitch = null; return; }
   state.playset = res && res.found && !res.error && res.playset ? res : null;
   state.playsetLoading = false;
   if (res && res.error && !state.playsetErrorLogged) {  // once per window, not after every check
@@ -965,17 +965,18 @@ function switchCell(m) {
   if (!p) return el("span", { class: "rowswitch-cell dim", role: "img", "aria-label": "Not in your playset", title: `Not in your playset "${ps.playset}"`, text: "–" });
   return el("span", { class: "rowswitch-cell" },
     el("button", { class: `rowswitch${p.enabled ? " on" : ""}`, type: "button", role: "switch", "aria-checked": String(p.enabled),
-      "aria-label": `${m.name} in your playset "${ps.playset}"`, "data-switch": m.id, disabled: state.busy || state.closed || null,
-      title: p.enabled ? "Turned on. Click to turn it off in the playset." : "Turned off. Click to turn it on in the playset.",
+      "aria-label": m.name, "data-switch": m.id, "aria-disabled": state.busy || state.closed ? "true" : null,
+      title: p.enabled ? `Turned on in "${ps.playset}". Click to turn it off.` : `Turned off in "${ps.playset}". Click to turn it on.`,
       onclick: () => togglePlayset(m, p) },
       el("span", { class: "track", "aria-hidden": "true" }, el("span", { class: "knob" })),
       el("span", { class: "label", text: p.enabled ? "On" : "Off" })));
 }
 async function togglePlayset(m, p) {
-  if (state.busy || state.closed || !state.check) return;
+  if (state.closed || !state.check) return;
+  if (state.busy) { toast("Please wait for the current check or change to finish.", "fix"); return; }
   const ps = state.playset, on = !p.enabled;
-  state.focusSwitch = m.id;  // the list is redrawn; put the keyboard focus back on this switch afterwards
-  state.busy = true; renderSummary(); renderList();
+  state.focusSwitch = m.id;  // the list is redrawn once the new state is read; focus goes back to this switch then, if it was lost
+  state.busy = true; renderSummary();  // (also greys out the switches, without redrawing them)
   try {
     const res = await api("/api/playset/set", { checkId: state.check.checkId, id: m.id, enabled: on, expected: p.enabled,
       playsetId: ps.playsetId, database: ps.database });
@@ -1148,8 +1149,11 @@ function renderList() {
   }));
   list.classList.toggle("with-switch", !!state.playset);
   if (state.focusSwitch) {
+    // Only when the keyboard focus was lost with the old list; never pull it away from where the user went.
+    const lost = !document.activeElement || document.activeElement === document.body;
     const again = [...list.querySelectorAll("[data-switch]")].find((b) => b.dataset.switch === state.focusSwitch);
-    if (again && !again.disabled) { again.focus(); state.focusSwitch = null; }
+    if (again && lost) again.focus();
+    if (again || !lost) state.focusSwitch = null;
   }
 }
 
@@ -1159,6 +1163,9 @@ function renderSummary() {
   const fixN = (c.missing || 0) + (c.outdated || 0);
   const orphanN = c.orphan || 0;
   for (const b of document.querySelectorAll("#history-list .btn")) b.disabled = state.busy || state.closed || !state.historyFolder;
+  for (const b of document.querySelectorAll("[data-switch]")) {
+    if (state.busy || state.closed) b.setAttribute("aria-disabled", "true"); else b.removeAttribute("aria-disabled");
+  }
   // Folders can be changed while a check runs (its answer is then dropped), not during a fix or undo.
   const locked = (state.busy && !state.checking) || state.browsing || state.closed;
   for (const id of ["workshop", "moddir", "gamedir"]) $(id).readOnly = locked;
