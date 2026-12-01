@@ -16,6 +16,29 @@ The project's to-do list: what's done, what's next, and ideas for later. Nothing
 3. **Small, safe items from "Next" below** (diagnostics button, launcher setup check) can be done alongside whenever there's time. They make everything after them safer.
 4. Keep the habits that have worked: every change reviewed by the code reviewer, tests for each fix, a pull request, Windows checks passing, then merge and release (new tag like `v1.9`, with a lowercase v).
 
+## Review notes: scope and the screen (added after v1.8)
+
+The idea is sound, but the project has become two products: (1) the original job, keeping Workshop mods visible to the launcher (ugc files, history, undo), and (2) a playset manager that edits the launcher's own database. Aim to be a **safe companion to the launcher**, not a rival: see playsets, switch mods, fix what the launcher misses, and leave most creating and organising to the launcher.
+
+What to improve (use these when sketching the redesign):
+
+1. **The first screen shows too much before the first mod**: summary bar, 7 filter chips, playset box, sort, search and a note. Show one headline ("Everything's fine" / "4 mods need fixing") and tuck the rest away until needed.
+2. **Start inside a playset**, like the launcher does, instead of "All mods" with switches that quietly belong to the active playset. "All mods" becomes a secondary view for finding strays.
+3. **Separate the two jobs**: a **Playsets** area (what's on or off) and a **Fixes** area (ugc files, orphans, game version).
+4. **Plainer status words** than "Missing", "Outdated", "Orphaned", "Left alone", with a one-line explanation on the row.
+5. **Clearer "not in this playset"** than a dash where the switch would be. Make the On/Off option easier to find than it is inside the details.
+6. **Say what "needs fixing" really means.** Real use showed it confusing: "1 mod needs fixing / 1 to update" made it sound like a Steam download was needed. It means the mod was updated and Steam already downloaded it, but the small launcher file (`ugc_…mod`) is a step behind. Reword to something like "1 mod's launcher file is behind", with a line like "Steam has the newer version; the launcher still has the old details", and do the same for the "Outdated" status on rows.
+7. **Calm the warnings.** On a real PC (game 1.20.1.0) the "Other game version" filter showed 24 of 33 mods and "Conflicts" showed 21: too noisy to act on. Show them only when asked, and make conflicts count only mods that are turned on in the playset (see "Next", item 3).
+8. **Small things**: an empty playset shows "0 mods" and a zero-count filter bar that looks broken; the note about playset mods that aren't downloaded is a long grey line that's easy to miss.
+
+Biggest risks (not the screen):
+- **The launcher's undocumented database**: an update could break switching. The app already refuses to write when the layout differs. The diagnostics button and "Check my launcher setup" (see "Next") make this much easier to handle.
+- **Real-launcher behaviour is only confirmed by testing on a real PC** (see "Start here").
+- **Size**: about 5,600 lines in three big files. Covered by the tidy-up step.
+- **One tester**: ask friends to try it and report back, ideally with the playset line from History → Activity log.
+
+Playset creation and load order stay optional, and only after the redesign.
+
 ## Next (in this order)
 
 1. **"Copy diagnostics" button** in Settings. It gathers what's needed to fix a problem: app version, what the launcher database looks like (table and column names only, no mod lists), and the last log lines. One button instead of hunting through logs. This is the most useful thing for the biggest risk: the launcher's undocumented database.
