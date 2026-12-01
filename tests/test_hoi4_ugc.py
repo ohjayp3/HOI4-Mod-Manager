@@ -1846,16 +1846,21 @@ class PlaysetSwitchTests(unittest.TestCase):
         self.assertEqual(self.rows(), before)  # nothing changed, not even ugc_1
         self.assertFalse(self.folder().exists() and list(self.folder().iterdir()))  # no record, no backup
 
-    def test_a_different_active_playset_stops_the_change(self):
-        self.sql("UPDATE playsets SET isActive = CASE name WHEN 'Other' THEN 1 ELSE 0 END")
+    def test_a_playset_that_is_not_active_can_be_changed_too(self):
+        self.sql("UPDATE playsets SET isActive = CASE name WHEN 'Other' THEN 1 ELSE 0 END")  # "Other" is active; "Main" is not
+        record = self.switch({"ugc_1.mod": (True, False)})
+        self.assertEqual(record.playset, "Main")
+        self.assertIn(("Main", "mod/ugc_1.mod", 0, "integer"), self.rows())
+        self.assertIn(("Other", "mod/ugc_1.mod", 1, "integer"), self.rows())  # the active one wasn't touched
+        self.assertEqual(self.sql("SELECT name FROM playsets WHERE isActive = 1")[0][0], "Other")  # still the same one active
+        undo = hoi4_ugc.undo_playset_change(self.user, self.mod_dir, record.id)
+        self.assertEqual([(c.file, c.after) for c in undo.changes], [("ugc_1.mod", True)])
+
+    def test_a_playset_that_is_gone_stops_the_change(self):
         before = self.rows()
-        with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
-            self.switch({"ugc_1.mod": (True, False)})  # the user saw "Main"; "Other" is active now
-        self.assertEqual(cm.exception.code, "changed")
-        self.assertIn("different playset", str(cm.exception))
-        self.assertEqual(self.rows(), before)
         with self.assertRaises(hoi4_ugc.PlaysetError):
             self.switch({"ugc_1.mod": (True, False)}, playset="no-such-id")
+        self.assertEqual(self.rows(), before)
         with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
             self.switch({"ugc_1.mod": (True, False)}, playset=hoi4_ugc.read_playsets(self.user).active_id,
                         database_name="launcher-v2_openbeta.sqlite")  # the user saw the beta launcher's playsets
@@ -1866,11 +1871,6 @@ class PlaysetSwitchTests(unittest.TestCase):
         with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
             self.switch({"ugc_9.mod": (True, False)})
         self.assertEqual(cm.exception.code, "changed")  # not in the playset
-        self.sql("UPDATE playsets SET isActive = 1")
-        with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
-            self.switch({"ugc_1.mod": (True, False)})
-        self.assertEqual(cm.exception.code, "changed")  # two active playsets: which one is meant?
-        self.sql("UPDATE playsets SET isActive = 0 WHERE name = 'Other'")
         import sqlite3
         con = sqlite3.connect(str(self.user / "launcher-v2.sqlite"), isolation_level=None)
         con.execute("BEGIN IMMEDIATE")  # the launcher is in the middle of a save

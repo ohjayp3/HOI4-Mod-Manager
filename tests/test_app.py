@@ -1095,8 +1095,8 @@ class PlaysetSwitchTests(ServerTestCase):
             self.assertEqual(self.switch(check, seen, "1", False, True)[1]["error"], "launcherUnknown")
         status, res = self.switch(check, seen, "2", False, True)
         self.assertEqual((status, res["error"]), (409, "changed"))  # the window showed it as on, but it's off
-        status, res = self.switch(check, dict(seen, playsetId="other"), "1", False, True)
-        self.assertEqual((status, res["error"]), (409, "changed"))  # a different playset than the one seen
+        status, res = self.switch(check, dict(seen, playsetId="no-such-id"), "1", False, True)
+        self.assertEqual((status, res["error"]), (409, "changed"))  # a playset that isn't there
         self.assertEqual((self.mod_dir.parent / "launcher-v2.sqlite").read_bytes(), before)
         self.assertEqual(self.post("/api/playset/set", {"checkId": 999, "id": "1", "enabled": False, "expected": True,
                                                         "playsetId": seen["playsetId"], "database": seen["database"]})[0], 409)
