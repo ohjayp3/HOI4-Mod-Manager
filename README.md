@@ -24,7 +24,7 @@ Only for running from the source code: Python 3.8 or newer. No third-party packa
 Double-click **`HOI4ModManager.exe`** (or **`hoi4_ugc_app.pyw`** when running from the source code). The app opens in its own window with a frosted-glass design (it follows Windows' light or dark mode).
 
 The window has three tabs:
-- **Mods**: your mods are checked as soon as the window opens (checking only reads files; press **Check again** after Steam downloads something). A summary at the top says what needs doing, with the buttons to do it: **Update N launcher files** creates the small file the launcher reads for a mod that has none and updates one that has fallen behind (for example after Steam updated the mod), and **Remove N orphaned…** cleans up files for mods whose folder is gone (it shows you the list and asks first). Below it, every mod is listed with one coloured status, problems first. Small icons on a row point out things worth a look (another game version, a conflict, an update); hover over one for what it means, or click the mod for its full details. The buttons above the list (**All**, **Needs attention**, **Your mods**, **Updates**, **Conflicts**, **Other game version**) filter it, and there's a search box and **Sort**. Checking changes nothing.
+- **Mods**: your mods are checked as soon as the window opens (checking doesn't change your mods or playsets; the one exception is the optional "keep the launcher on GOG" setting, which is put back if a game update reset it; press **Check again** after Steam downloads something). A summary at the top says what needs doing, with the buttons to do it: **Update N launcher files** creates the small file the launcher reads for a mod that has none and updates one that has fallen behind (for example after Steam updated the mod), and **Remove N orphaned…** cleans up files for mods whose folder is gone (it shows you the list and asks first). Below it, every mod is listed with one coloured status, problems first. Small icons on a row point out things worth a look (another game version, a conflict, an update); hover over one for what it means, or click the mod for its full details. The buttons above the list (**All**, **Needs attention**, **Your mods**, **Updates**, **Conflicts**, **Other game version**) filter it, and there's a search box and **Sort**. Checking never changes your mods or playsets.
 - **History**: everything the app changed, with undo, and the activity log.
 - **Settings**: your folders (filled in for you; use **Browse…** only if they look wrong), the game launcher option and the optional online checks.
 
@@ -169,7 +169,7 @@ The report lists every status except OK in full, and ends with a one-line summar
 - **OUTDATED**: the ugc file says something different from the workshop mod's `descriptor.mod`: any setting, including `replace_path`, `dependencies`, `tags` and `picture`, or the location. Formatting differences (key order, spacing, line endings, comments, a trailing slash) are ignored.
 - **ORPHAN**: the ugc file points into one of the workshop folders that was scanned, but that mod's folder is gone, usually because you unsubscribed. `--prune` removes these.
 - **KEPT**: the ugc file is for a mod outside the scanned workshop folders, or its location couldn't be checked, or it has no location. Examples: a Steam library on a drive that's unplugged or offline, a library you didn't pass with `--workshop-dir`, or a local mod. (If a library's drive is connected but its whole HOI4 workshop folder is gone, its ugc files count as ORPHAN.) These are never removed. If a library is listed in Steam's settings but can't be reached, the script says so at the top.
-- **BROKEN**: the workshop folder has no `descriptor.mod` and no `.zip`. Usually Steam hasn't finished downloading it.
+- **BROKEN**: the workshop folder has no `descriptor.mod`, no `.zip` and no single other `.mod` file next to its game folders. Usually Steam hasn't finished downloading it.
 - **ERROR**: a file or folder couldn't be read or written (for example a permissions problem). The rest of the mods are still processed.
 
 ## How the ugc files are built
@@ -178,6 +178,7 @@ The report lists every status except OK in full, and ends with a one-line summar
 - Descriptors saved as UTF-8, UTF-16 (Notepad's "Unicode") or older Windows encodings (cp1252) are read correctly and written back as UTF-8.
 - If a descriptor is malformed (an unclosed `{` or quote, stray text), the parts that can't be read are left out and the report shows a NOTE for that mod, so the ugc file never ends up with two locations.
 - For mods that ship only as a `.zip`, the `descriptor.mod` inside the zip is used when there is one.
+- Some mods name their descriptor after the mod instead of `descriptor.mod`. If a folder has no `descriptor.mod` and no zip, but exactly one other `.mod` file next to game folders such as `common` or `events`, that file is used.
 
 ## Default locations
 

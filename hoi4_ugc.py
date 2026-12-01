@@ -9,6 +9,11 @@ It can also report on (``--check``) or clean up (``--prune``) descriptor files
 that are missing, out of date, or point at mods that are no longer downloaded.
 Files are never deleted or overwritten without a backup copy being kept.
 
+The same module also reads the Paradox launcher's playsets, can switch mods on and off
+in them (only the on/off value of one mod, in one transaction, with a full backup of the
+launcher's database first and an undo record), and can reset the launcher's
+``distPlatform`` setting in ``launcher-settings.json`` when that option is on.
+
 Only the Python standard library is used.
 """
 
@@ -402,11 +407,6 @@ def discover(steam_roots: Iterable[Path]) -> Discovery:
     return result
 
 
-def find_workshop_dirs(steam_roots: Iterable[Path]) -> List[Path]:
-    """Return every existing ``workshop/content/394360`` folder across libraries."""
-    return discover(steam_roots).workshop_dirs
-
-
 def _windows_documents_dir() -> Optional[Path]:
     """The real Documents folder on Windows (handles moved/OneDrive/localised folders)."""
     try:
@@ -676,11 +676,35 @@ def choose_zip(mod_folder: Path) -> Optional[Tuple[Path, Optional[str]]]:
     return (zips[0], None) if zips else None
 
 
+# Folders a mod's game files live in. A lone ``.mod`` file is only taken as the mod's descriptor when
+# one of these sits right next to it (otherwise the mod may be the old "X.mod + X/ folder" layout, whose
+# files are one level down and which the launcher file would then point at wrongly).
+_CONTENT_FOLDERS = frozenset((
+    "common", "events", "gfx", "interface", "localisation", "localization", "map", "history", "music",
+    "sound", "portraits", "tutorial", "flags", "fonts", "gui", "script", "dlc_metadata"))
+MAX_DESCRIPTOR_BYTES = 2_000_000
+
+
+def only_mod_file(mod_folder: Path) -> Optional[Path]:
+    """For a mod whose descriptor isn't called ``descriptor.mod`` (some uploads name it after the mod):
+    the one ``.mod`` file in the mod's top folder, or None if there isn't exactly one, it's hidden or
+    huge, or the mod has no game folders (common, events, gfx, ...) next to it."""
+    try:
+        files = [p for p in mod_folder.glob("*.mod") if p.is_file() and not p.name.startswith(".")]
+        if len(files) != 1 or files[0].stat().st_size > MAX_DESCRIPTOR_BYTES:
+            return None
+        if not any(p.is_dir() and p.name.lower() in _CONTENT_FOLDERS for p in mod_folder.iterdir()):
+            return None
+    except OSError:
+        return None
+    return files[0]
+
+
 def build_descriptor(mod_folder: Path, workshop_id: str) -> Optional[Tuple[str, List[str]]]:
     """Build the contents of ``ugc_<id>.mod`` for one downloaded workshop mod.
 
     Returns ``(text, problems)``, or ``None`` if the folder has neither a
-    ``descriptor.mod`` nor a zip. ``problems`` lists parts of a malformed
+    ``descriptor.mod`` (or a single other ``.mod`` file) nor a zip. ``problems`` lists parts of a malformed
     descriptor that had to be left out. Raises ``OSError`` if the folder can't be read.
     """
     mod_folder = absolute(mod_folder)
@@ -691,11 +715,16 @@ def build_descriptor(mod_folder: Path, workshop_id: str) -> Optional[Tuple[str, 
         location_line = f'path="{mod_folder.as_posix()}"'
     else:
         found = choose_zip(mod_folder)
-        if found is None:
-            return None
-        chosen, inner = found
-        body = inner or ""
-        location_line = f'archive="{chosen.as_posix()}"'
+        if found is not None:
+            chosen, inner = found
+            body = inner or ""
+            location_line = f'archive="{chosen.as_posix()}"'
+        else:
+            other = only_mod_file(mod_folder)  # a descriptor with another name
+            if other is None:
+                return None
+            body = read_text(other)
+            location_line = f'path="{mod_folder.as_posix()}"'
 
     pairs, problems = parse_pairs(body)
     def keep(p: Pair) -> bool:
@@ -1368,6 +1397,10 @@ def mod_files(folder: Path, max_game_files: int = MAX_CONFLICT_FILES) -> ModFile
             found = choose_zip(folder)
             if found is not None:
                 archive, text = found
+            else:
+                other = only_mod_file(folder)
+                if other is not None:
+                    text = read_text(other)
     except OSError as exc:
         problems.append(f"descriptor.mod: {describe_os_error(exc)}")
     latest_ok = time.time() + 2 * 86400  # ignore file times far in the future (a wrong clock)
@@ -1539,6 +1572,8 @@ def find_thumbnail(folder: Path) -> Optional[Path]:
     names: List[str] = []
     try:
         descriptor = folder / "descriptor.mod"
+        if not descriptor.is_file():
+            descriptor = only_mod_file(folder) or descriptor
         if descriptor.is_file():
             picture = parse_descriptor(read_text(descriptor)).get("picture")
             if picture:
@@ -1753,7 +1788,7 @@ def _read_copy(copy: Path, result: LauncherPlaysets) -> None:
             file = _mod_file(registry_id)
             if file is None:
                 continue
-            on = enabled is None or enabled in (1, True, "1", "true")  # the launcher's default is "on"
+            on = _as_bool(enabled)
             if on:
                 load_order += 1
             entries.append(PlaysetEntry(file, str(name) if name else file, on, load_order if on else None))
@@ -1764,7 +1799,7 @@ def _read_copy(copy: Path, result: LauncherPlaysets) -> None:
         by_playset.setdefault(str(playset_id), []).append(tuple(rest))
     first_active = True
     for pid, name, is_active in playsets:
-        active = is_active in (1, True, "1", "true")
+        active = _truthy(is_active)
         listing = PlaysetListing(str(pid), str(name) if name is not None else "Unnamed playset", active,
                                  entries_of(by_playset.get(str(pid), [])))
         result.listings.append(listing)
@@ -1899,8 +1934,28 @@ def launcher_running() -> Optional[bool]:
     return any(name.startswith(prefix) for name in names for prefix in LAUNCHER_PROCESSES)
 
 
+def _truthy(value: Any) -> bool:
+    """Is a value from the launcher's database "on"? (1, true, "1" or "true", in any letter case.)"""
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true")
+    return value is not None and value == 1
+
+
+def check_launcher_closed() -> None:
+    """Raise PlaysetError unless the Paradox launcher is known to be closed. The launcher keeps its own
+    copy of the playsets while it's open (and writes it back when it closes), so changes made meanwhile are lost."""
+    running = launcher_running()
+    if running:
+        raise PlaysetError("Close the Paradox launcher first, then try again. "
+                           "(It keeps its own copy of your playsets while it's open.)", "launcherRunning")
+    if running is None:
+        raise PlaysetError("Couldn't check whether the Paradox launcher is running, so nothing was changed. "
+                           "Make sure it's closed and try again.", "launcherUnknown")
+
+
 def _as_bool(value: Any) -> bool:
-    return value is None or value in (1, True, "1", "true")
+    """A mod's on/off value; the launcher's default for a missing value is "on"."""
+    return value is None or _truthy(value)
 
 
 def _like(current: Any, on: bool) -> Any:
@@ -1954,10 +2009,11 @@ def set_playset_mods(user_dir: Path, mod_dir: Path, wanted: Dict[str, Tuple[bool
     the one the user saw (``database_name``) or is laid out differently than expected, the
     playset isn't there (any more), a mod isn't in it,
     or a mod's state differs from what the user saw (unless ``skip_changed``, which leaves
-    those mods out and lists them in ``skipped``). The caller makes sure the launcher isn't
-    running.
+    those mods out and lists them in ``skipped``), or unless the Paradox launcher is known to
+    be closed (codes ``launcherRunning`` and ``launcherUnknown``).
     """
     import sqlite3
+    check_launcher_closed()
     database = find_launcher_database(absolute(user_dir))
     if database is None:
         raise PlaysetError("The launcher's database wasn't found. Start the Paradox launcher once, then try again.", "missing")
@@ -2287,7 +2343,7 @@ def is_newer_version(candidate: str, current: str) -> bool:
 
 
 def fetch_latest_release() -> Dict[str, str]:
-    """The newest published release of this checker: ``{"version", "url"}``. Raises ``OnlineError``."""
+    """The newest published release of this app: ``{"version", "url"}``. Raises ``OnlineError``."""
     try:
         data = _fetch_json(_test_url("HOI4_CHECKER_GITHUB_API", GITHUB_LATEST_URL))
     except OnlineError as exc:
@@ -2339,7 +2395,7 @@ _LABELS = {
     "outdated": "OUTDATED (ugc file differs from the workshop mod)",
     "orphan": "ORPHAN   (mod folder is gone, e.g. unsubscribed; --prune / option P removes these)",
     "kept": "KEPT     (not a mod in the scanned workshop folders; always left alone)",
-    "broken": "BROKEN   (workshop folder has no descriptor.mod or zip; still downloading?)",
+    "broken": "BROKEN   (workshop folder has no descriptor.mod, other .mod file or zip; still downloading?)",
     "error": "ERROR    (could not be read or checked)",
 }
 

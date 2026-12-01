@@ -279,6 +279,46 @@ class DescriptorTests(Base):
         self.assertIn('name="334"', text)
         self.assertIn("archive=", text)
 
+    def test_descriptor_with_another_name_is_used_when_it_is_the_only_mod_file(self):
+        folder = self.workshop / "3140102724"
+        folder.mkdir()
+        (folder / "common").mkdir()
+        (folder / "events").mkdir()
+        (folder / "._Playable_nonhist.mod").write_bytes(b"\0\0")  # a hidden sidecar file is ignored
+        (folder / "Playable_nonhist.mod").write_text('name="Playable"\nsupported_version="1.17.*"\n', encoding="utf-8")
+        (folder / "thumbnail.png").write_bytes(b"x")
+        text = hoi4_ugc.build_ugc_descriptor(folder, "3140102724")
+        self.assertIn('name="Playable"', text)
+        self.assertIn('supported_version="1.17.*"', text)
+        self.assertEqual(self.location_values(text), [folder.as_posix()])
+        status = {r.workshop_id: r for r in hoi4_ugc.scan([self.workshop], self.mod_dir)}["3140102724"]
+        self.assertEqual((status.status, status.name), ("missing", "Playable"))  # not "broken"
+        self.assertIsNone(hoi4_ugc.mod_files(folder).error)
+
+    def test_old_layout_with_the_content_in_a_subfolder_is_not_guessed(self):
+        folder = self.workshop / "3140102726"
+        (folder / "Old" / "common").mkdir(parents=True)
+        (folder / "Old.mod").write_text('name="Old"\npath="mod/Old"\n', encoding="utf-8")
+        self.assertIsNone(hoi4_ugc.build_ugc_descriptor(folder, "3140102726"))  # the files are one level down
+        self.assertEqual(self.scan()["3140102726"].status, "broken")
+        self.assertFalse((self.mod_dir / "ugc_3140102726.mod").exists())
+
+    def test_a_huge_other_mod_file_is_not_read(self):
+        folder = self.workshop / "3140102727"
+        (folder / "common").mkdir(parents=True)
+        (folder / "Big.mod").write_bytes(b"#" * (hoi4_ugc.MAX_DESCRIPTOR_BYTES + 1))
+        self.assertIsNone(hoi4_ugc.only_mod_file(folder))
+
+    def test_two_other_mod_files_are_too_ambiguous_to_pick_one(self):
+        folder = self.workshop / "3140102725"
+        folder.mkdir()
+        (folder / "common").mkdir()
+        (folder / "a.mod").write_text('name="A"\n', encoding="utf-8")
+        (folder / "b.mod").write_text('name="B"\n', encoding="utf-8")
+        self.assertIsNone(hoi4_ugc.build_ugc_descriptor(folder, "3140102725"))
+        status = {r.workshop_id: r for r in hoi4_ugc.scan([self.workshop], self.mod_dir)}["3140102725"]
+        self.assertEqual(status.status, "broken")
+
     def test_relative_workshop_dir_writes_absolute_path(self):
         self.add_mod("1", 'name="A"\n')
         cwd = os.getcwd()
@@ -1796,6 +1836,9 @@ class PlaysetSwitchTests(unittest.TestCase):
                                      ("Main", True, [("mod/ugc_1.mod", True), ("mod/ugc_2.mod", False), ("mod/mine.mod", True)])],
                          self.mods)
         self.main = hoi4_ugc.read_playsets(self.user).active_id
+        self.quiet = mock.patch.object(hoi4_ugc, "_program_names", return_value=["python"])  # the launcher isn't running
+        self.quiet.start()
+        self.addCleanup(self.quiet.stop)
 
     def sql(self, statement, *args):
         import sqlite3
@@ -1845,6 +1888,32 @@ class PlaysetSwitchTests(unittest.TestCase):
         self.assertEqual(cm.exception.code, "changed")
         self.assertEqual(self.rows(), before)  # nothing changed, not even ugc_1
         self.assertFalse(self.folder().exists() and list(self.folder().iterdir()))  # no record, no backup
+
+    def test_refused_unless_the_launcher_is_known_to_be_closed(self):
+        before = self.rows()
+        with mock.patch.object(hoi4_ugc, "_program_names", return_value=["python", "paradox launcher.exe"]):
+            with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
+                self.switch({"ugc_1.mod": (True, False)})
+        self.assertEqual(cm.exception.code, "launcherRunning")
+        with mock.patch.object(hoi4_ugc, "_program_names", return_value=None):
+            with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
+                self.switch({"ugc_1.mod": (True, False)})
+        self.assertEqual(cm.exception.code, "launcherUnknown")
+        self.assertEqual(self.rows(), before)  # nothing changed, no backup or record
+        self.assertFalse(self.folder().exists() and list(self.folder().iterdir()))
+        record = self.switch({"ugc_1.mod": (True, False)})  # closed: works, so the undo can be tried
+        with mock.patch.object(hoi4_ugc, "_program_names", return_value=["python", "paradox launcher.exe"]):
+            with self.assertRaises(hoi4_ugc.PlaysetError) as cm:
+                hoi4_ugc.undo_playset_change(self.user, self.mod_dir, record.id)  # undo needs it closed too
+        self.assertEqual(cm.exception.code, "launcherRunning")
+
+    def test_on_off_values_are_read_the_same_way_everywhere(self):
+        for value, on in [(1, True), (True, True), ("1", True), ("true", True), ("True", True), (" TRUE ", True),
+                          (0, False), (False, False), ("0", False), ("false", False), ("False", False), (2, False), ("", False)]:
+            self.assertEqual(hoi4_ugc._truthy(value), on, repr(value))
+        self.assertFalse(hoi4_ugc._truthy(None))
+        self.assertTrue(hoi4_ugc._as_bool(None))  # a missing value means "on" for a mod
+        self.assertFalse(hoi4_ugc._as_bool("False"))
 
     def test_a_playset_that_is_not_active_can_be_changed_too(self):
         self.sql("UPDATE playsets SET isActive = CASE name WHEN 'Other' THEN 1 ELSE 0 END")  # "Other" is active; "Main" is not
@@ -1958,6 +2027,7 @@ class PlaysetSwitchTests(unittest.TestCase):
         self.assertEqual(len(hoi4_ugc.list_playset_history(self.mod_dir)), 4)  # the records all stay
 
     def test_launcher_running_check(self):
+        self.quiet.stop()
         for names, expected in ((["systemd", "paradox launcher.exe"], True),   # Windows, or Proton
                                 (["bash", "paradox launche"], True),          # Linux "comm", cut to 15 characters
                                 (["paradox-launcher"], True), (["dowser.exe"], True),
@@ -1968,6 +2038,7 @@ class PlaysetSwitchTests(unittest.TestCase):
     @unittest.skipUnless(Path("/proc/self/cmdline").is_file(), "reads Linux /proc")
     def test_program_names_are_names_not_arguments(self):
         import subprocess
+        self.quiet.stop()  # this one looks at the real process list
         proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "Paradox Launcher"])  # only mentions it
         try:
             time.sleep(0.3)

@@ -212,6 +212,7 @@ function startServer(ws, md, base, env = {}) {
     ok((await page.locator("#playset-select option:checked").innerText()) === "All mods"
       && (await page.innerText("#playset-select")).includes("My Playset (active)") && (await page.innerText("#playset-select")).includes("Other"),
       "the Playset box lists the playsets and marks the active one");
+    ok((await page.getAttribute("#playset-select", "title")).includes("launcher-v2.sqlite"), "the Playset box says which launcher database it uses");
     ok(await chipCount("on") === 1, "Turned on filter counts the mods switched on");
     // An On/Off switch on every row of a mod that's in the playset, readable without opening anything.
     const sw = (name) => `${rowOf(name)} [data-switch]`;

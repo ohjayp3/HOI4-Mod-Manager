@@ -9,7 +9,8 @@ neither works). Behind the window runs a tiny web server that:
 * is opened with a one-time link that is swapped for a private cookie on
   first load, and refuses every request without that cookie,
 * uses the same code as ``hoi4_ugc.py``, so backups and the safe-removal
-  rules are exactly the same,
+  rules are exactly the same (that code also reads and changes the Paradox
+  launcher's playsets, only while the launcher is closed, with a backup first),
 * stays running while the window is open (even minimised or hidden) and
   stops a few seconds after it is closed.
 
@@ -79,7 +80,7 @@ CUSTOM_HEADER = "X-HOI4-Checker"   # forces a CORS preflight for any cross-site 
 DETAILS = {
     "missing": "No launcher file yet. It will be created.",
     "outdated": "The launcher file differs from the workshop mod. It will be updated.",
-    "broken": "The workshop folder has no descriptor.mod or zip. Steam may still be downloading it.",
+    "broken": "The workshop folder has no descriptor.mod (or other .mod file) or zip. Steam may still be downloading it, or the mod may be built in an unusual way.",
     "ok": "Up to date.",
 }
 
@@ -168,7 +169,7 @@ def mod_json(r: core.ModStatus, game_version: Optional[str] = None) -> Dict[str,
 
 
 def local_json(m: core.LocalMod, game_version: Optional[str] = None) -> Dict[str, Any]:
-    """One of your own mods (not from the Workshop). The checker only reads these."""
+    """One of your own mods (not from the Workshop). The app only reads these."""
     if m.status == "local-missing":
         details = m.detail
     elif m.status == "local-error":
@@ -734,17 +735,6 @@ class Session:
             "detail": info.found,
         }
 
-    @staticmethod
-    def _launcher_closed() -> None:
-        """Changes to playsets are only made while the Paradox launcher is closed."""
-        running = core.launcher_running()
-        if running:
-            raise ApiError(409, "launcherRunning", "Close the Paradox launcher first, then try again. "
-                                                   "(It keeps its own copy of your playsets while it's open.)")
-        if running is None:
-            raise ApiError(409, "launcherUnknown", "Couldn't check whether the Paradox launcher is running, so nothing "
-                                                   "was changed. Make sure it's closed and try again.")
-
     def playset_set(self, body: Dict[str, Any]) -> Dict[str, Any]:
         """Turn one mod on or off in one of the launcher's playsets (with a backup, and undo in History)."""
         mid, enabled, expected = body.get("id"), body.get("enabled"), body.get("expected")
@@ -759,8 +749,7 @@ class Session:
             file = checked["files"].get(mid)
             if file is None:
                 raise ApiError(404, "unknown", "That mod isn't in the list any more. Press Check mods again.")
-            self._launcher_closed()
-            mod_dir = checked["modDir"]
+            mod_dir = checked["modDir"]  # (the core code refuses while the launcher is open)
             try:
                 record = core.set_playset_mods(mod_dir.parent, mod_dir, {file: (expected, enabled)}, playset_id, database)
             except core.PlaysetError as exc:
@@ -776,7 +765,6 @@ class Session:
         if not isinstance(record_id, str):
             raise ApiError(400, "request", "Bad request")
         with self.work_lock:
-            self._launcher_closed()
             try:
                 record = core.undo_playset_change(mod_dir.parent, mod_dir, record_id)
             except core.PlaysetError as exc:
@@ -846,7 +834,7 @@ class Session:
             return result
 
     def app_update(self, body: Dict[str, Any]) -> Dict[str, Any]:
-        """Is a newer release of this checker out? (opt-in; asks GitHub once per run)"""
+        """Is a newer release of this app out? (opt-in; asks GitHub once per run)"""
         if not self._settings().get("checkAppUpdates"):
             return {"update": None, "current": APP_VERSION}
         with self.release_lock:  # asks GitHub at most once per run
@@ -901,7 +889,7 @@ class Session:
                       "changes": [{"file": c.file, "name": c.name, "action": c.action} for c in r.changes]}
                      for r in runs],
             "launcher": launcher,
-            "playsets": [{"id": r.id, "time": r.time, "playset": r.playset, "undoOf": r.undo_of,
+            "playsets": [{"id": r.id, "time": r.time, "playset": r.playset, "database": r.database, "undoOf": r.undo_of,
                           "changes": [{"file": c.file, "name": c.name, "after": c.after} for c in r.changes]}
                          for r in core.list_playset_history(mod_dir)[:MAX_HISTORY]],
             "backupDir": str(mod_dir / core.BACKUP_DIR_NAME),
@@ -1231,7 +1219,7 @@ def make_handler(session: Session):
                             reason = f"connection lost ({type(exc).__name__})"
                             return
                 if session.stopping.is_set():
-                    reason = "checker stopping"
+                    reason = "app stopping"
                 self._json(200, {"bye": session.stopping.is_set()})
             except OSError as exc:
                 reason = f"could not answer ({type(exc).__name__})"
