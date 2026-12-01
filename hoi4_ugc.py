@@ -1974,8 +1974,8 @@ def set_playset_mods(user_dir: Path, mod_dir: Path, wanted: Dict[str, Tuple[bool
     the one the user saw (``database_name``) or is laid out differently than expected, the
     playset isn't there (any more), a mod isn't in it,
     or a mod's state differs from what the user saw (unless ``skip_changed``, which leaves
-    those mods out and lists them in ``skipped``). The caller makes sure the launcher isn't
-    running.
+    those mods out and lists them in ``skipped``), or unless the Paradox launcher is known to
+    be closed (codes ``launcherRunning`` and ``launcherUnknown``).
     """
     import sqlite3
     check_launcher_closed()

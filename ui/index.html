@@ -444,7 +444,7 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
     </div>
     <div class="local-chip glass" tabindex="0" aria-describedby="local-tip">
       <span class="pulse" aria-hidden="true"></span><span id="local-label">Offline · nothing leaves your PC</span>
-      <span class="tip" role="tooltip" id="local-tip">The app only reads and changes mod files on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.</span>
+      <span class="tip" role="tooltip" id="local-tip">The app only reads and changes your mod files and the launcher's playsets on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.</span>
     </div>
   </header>
 
@@ -884,7 +884,7 @@ function showOnline(online) {
   $("local-label").textContent = uses.length ? "On this PC · online checks on" : "Offline · nothing leaves your PC";
   $("local-tip").textContent = uses.length
     ? `The app reads and changes mod files on this computer. Because you switched on online checks, it also ${uses.join(" and ")}. Nothing else is sent, and no website or other computer can control it. The green dot means it's running.`
-    : "The app only reads and changes mod files on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.";
+    : "The app only reads and changes your mod files and the launcher's playsets on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.";
 }
 async function setOnline(key, on) {
   const box = $(key === "modUpdates" ? "mod-updates" : "app-updates");

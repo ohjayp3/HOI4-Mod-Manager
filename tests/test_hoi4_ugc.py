@@ -1796,9 +1796,9 @@ class PlaysetSwitchTests(unittest.TestCase):
                                      ("Main", True, [("mod/ugc_1.mod", True), ("mod/ugc_2.mod", False), ("mod/mine.mod", True)])],
                          self.mods)
         self.main = hoi4_ugc.read_playsets(self.user).active_id
-        quiet = mock.patch.object(hoi4_ugc, "_program_names", return_value=["python"])  # the launcher isn't running
-        quiet.start()
-        self.addCleanup(quiet.stop)
+        self.quiet = mock.patch.object(hoi4_ugc, "_program_names", return_value=["python"])  # the launcher isn't running
+        self.quiet.start()
+        self.addCleanup(self.quiet.stop)
 
     def sql(self, statement, *args):
         import sqlite3
@@ -1987,6 +1987,7 @@ class PlaysetSwitchTests(unittest.TestCase):
         self.assertEqual(len(hoi4_ugc.list_playset_history(self.mod_dir)), 4)  # the records all stay
 
     def test_launcher_running_check(self):
+        self.quiet.stop()
         for names, expected in ((["systemd", "paradox launcher.exe"], True),   # Windows, or Proton
                                 (["bash", "paradox launche"], True),          # Linux "comm", cut to 15 characters
                                 (["paradox-launcher"], True), (["dowser.exe"], True),
@@ -1997,6 +1998,7 @@ class PlaysetSwitchTests(unittest.TestCase):
     @unittest.skipUnless(Path("/proc/self/cmdline").is_file(), "reads Linux /proc")
     def test_program_names_are_names_not_arguments(self):
         import subprocess
+        self.quiet.stop()  # this one looks at the real process list
         proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "Paradox Launcher"])  # only mentions it
         try:
             time.sleep(0.3)
