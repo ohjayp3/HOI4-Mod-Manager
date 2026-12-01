@@ -742,11 +742,8 @@ class Session:
         import platform
         lines = [f"HOI4 Mod Manager {APP_VERSION}",
                  f"{platform.system()} {platform.release()}, Python {platform.python_version()}",
-                 "Launcher setup check (no mod names, paths or personal details are included):"]
+                 "Launcher setup check (no mod or playset names are included, and paths are masked):"]
         lines += [f"- [{i.status.upper()}] {i.label}: {i.detail}" for i in items]
-        info = core.read_playsets(mod_dir.parent)
-        if info.error and info.found:
-            lines.append(f"Database layout found: {info.found}")
         update = next((i for i in items if i.key == "update" and i.status == "warn"), None)
         log("launcher setup checked: " + ", ".join(f"{i.key}={i.status}" for i in items))
         return {"items": [{"key": i.key, "label": i.label, "status": i.status, "detail": i.detail} for i in items],

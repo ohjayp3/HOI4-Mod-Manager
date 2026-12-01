@@ -1849,12 +1849,56 @@ class LauncherHealthTests(unittest.TestCase):
     def test_nothing_is_reported_without_a_failure_or_when_it_is_old_or_logs_are_missing(self):
         self.write("2026-12-01", "2026-12-01T14:00:17.248Z (pid:1) info [LauncherUpdateHandler]: up to date\n")
         self.assertIsNone(hoi4_ugc.find_launcher_update_problem(self.logs, self.today))
-        self.write("2026-11-20", FAILED_LINE.replace("2026-12-01", "2026-11-20"))  # too old (and not one of the newest two)
+        self.write("2026-11-20", FAILED_LINE.replace("2026-12-01", "2026-11-20"))  # too old
         self.assertIsNone(hoi4_ugc.find_launcher_update_problem(self.logs, self.today))
         self.assertIsNone(hoi4_ugc.find_launcher_update_problem(self.logs / "missing", self.today))
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("LOCALAPPDATA", None)
             self.assertIsNone(hoi4_ugc.find_launcher_update_problem(None, self.today))
+
+    def test_a_failure_that_was_followed_by_a_good_start_is_not_reported(self):
+        self.write("2026-12-01", FAILED_LINE + '2026-12-01T15:00:00.000Z (pid:99) info [LauncherUpdateHandler]: Launcher is up to date\n')
+        self.assertIsNone(hoi4_ugc.find_launcher_update_problem(self.logs, self.today))
+        self.write("2026-12-01", '2026-12-01T09:00:00.000Z (pid:5) info [LauncherUpdateHandler]: Launcher is up to date\n' + FAILED_LINE)
+        self.assertIsNotNone(hoi4_ugc.find_launcher_update_problem(self.logs, self.today))  # the latest start failed
+
+    def test_the_three_day_limit_and_other_failure_kinds(self):
+        import datetime
+        network = ('2026-11-28T09:00:00.000Z (pid:5) error [LauncherUpdateHandler]: Error while checking or performing a launcher update: '
+                   'VError: Performing a launcher update failed: network is unreachable\n')
+        self.write("2026-11-28", network)
+        problem = hoi4_ugc.find_launcher_update_problem(self.logs, self.today)  # exactly 3 days ago: still shown
+        self.assertEqual((problem.time, problem.code, problem.file), ("2026-11-28 09:00", None, None))
+        self.assertIsNone(hoi4_ugc.find_launcher_update_problem(self.logs, datetime.date(2026, 12, 2)))  # 4 days: dropped
+
+    def test_odd_logs_do_not_hang_or_crash(self):
+        start = time.monotonic()
+        self.write("2026-12-01", "2026-12-01T14:00:00.000Z (pid:1) error [LauncherUpdateHandler]: " + "launcher update " * 20000 + "\n")
+        (self.logs / "launcher-2026-11-30.log").write_bytes(b"\xff\xfe\x00garbage\n" * 1000)
+        self.assertIsNone(hoi4_ugc.find_launcher_update_problem(self.logs, self.today))
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_copyable_wording_has_no_names_or_paths_and_matches_the_failure_kind(self):
+        user = Path(self.tmp.name) / "user"
+        user.mkdir()
+        make_launcher_db(user, [("My Secret Playset", True, [("mod/ugc_1.mod", True)])], {"mod/ugc_1.mod": "Secret Mod"})
+        network = ('2026-12-01T09:00:00.000Z (pid:5) error [LauncherUpdateHandler]: Error while checking or performing a launcher update: '
+                   'VError: Performing a launcher update failed: network is unreachable\n')
+        import datetime
+        self.write(datetime.date.today().isoformat(), network.replace("2026-12-01", datetime.date.today().isoformat()))
+        with mock.patch.object(hoi4_ugc, "_program_names", return_value=["python"]):
+            text = " ".join(i.detail for i in hoi4_ugc.check_launcher_setup(user, self.logs))
+        self.assertNotIn("Secret", text)
+        self.assertNotIn("steam_api64", text)  # that explanation is only for a patch failure
+        self.assertIn("couldn't update itself", text)
+        self.assertEqual(hoi4_ugc._without_paths("denied: 'C:\\Users\\jo\\Documents\\x.sqlite' /home/bob/a"), "denied: '<path>' <path>")
+
+    def test_a_missing_log_folder_is_a_note_not_a_green_tick(self):
+        user = Path(self.tmp.name) / "user2"
+        user.mkdir()
+        with mock.patch.object(hoi4_ugc, "_program_names", return_value=["python"]):
+            items = {i.key: i for i in hoi4_ugc.check_launcher_setup(user, self.logs / "nowhere")}
+        self.assertEqual(items["update"].status, "info")
 
     def test_the_setup_check_reports_each_part_and_changes_nothing(self):
         import datetime
@@ -1870,6 +1914,7 @@ class LauncherHealthTests(unittest.TestCase):
                          [("database", "ok"), ("running", "ok"), ("update", "warn")])
         self.assertIn("1 playset(s)", items["database"].detail)
         self.assertIn("steam_api64", items["update"].detail + (hoi4_ugc.find_launcher_update_problem(self.logs).file or ""))
+        self.assertIn("a custom steam_api64.dll", items["update"].detail)  # a patch failure gets the likely reason
         self.assertEqual({p.name: p.read_bytes() for p in user.iterdir()}, before)
         empty = Path(self.tmp.name) / "empty"
         empty.mkdir()

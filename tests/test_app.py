@@ -1071,7 +1071,8 @@ class LauncherHealthApiTests(ServerTestCase):
         self.assertIn("couldn't update itself", res["updateProblem"])
         self.assertIn("HOI4 Mod Manager", res["text"])
         self.assertNotIn(str(self.mod_dir.parent), res["text"])  # no folder names in what's copied
-        self.assertNotIn("One", res["text"].replace("1 playset", ""))  # no mod names
+        self.assertNotIn("Main", res["text"])  # no playset names
+        self.assertNotIn("Recent activity", res["text"])
         self.assertEqual((self.mod_dir.parent / "launcher-v2.sqlite").read_bytes(), before)
         self.assertEqual(self.post("/api/launcher-health", {})[0], 400)
 

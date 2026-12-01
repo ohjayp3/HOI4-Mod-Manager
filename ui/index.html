@@ -485,7 +485,7 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
         <div class="list-tools">
           <span class="game-chip" id="game-chip"></span>
           <span class="game-chip" id="playset-chip" hidden></span>
-          <p class="launcher-notice" id="launcher-notice" hidden></p>
+          <p class="launcher-notice" id="launcher-notice" role="status" hidden></p>
           <label class="sort-wrap" id="playset-wrap" hidden><span>Playset</span>
             <select id="playset-select" class="input sort" aria-label="Playset to show"></select>
           </label>
@@ -575,7 +575,7 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
         <button class="btn" id="health-check" type="button">Check my launcher setup</button>
         <button class="btn" id="health-copy" type="button" hidden>Copy details</button>
       </div>
-      <ul class="health-list" id="health-list"></ul>
+      <ul class="health-list" id="health-list" aria-live="polite"></ul>
     </div>
 
     <div class="card glass">
@@ -1023,27 +1023,29 @@ async function togglePlayset(m, p) {
 }
 /* ---------- launcher health (Settings) ---------- */
 async function loadLauncherHealth(quiet) {
-  const button = $("health-check");
+  const button = $("health-check"), mine = state.healthGen = (state.healthGen || 0) + 1;
   if (!quiet) { button.disabled = true; }
   try {
     const res = await api("/api/launcher-health", { modDir: modDir() });
+    if (mine !== state.healthGen) return;  // a newer check was started meanwhile
     state.health = res;
-    const list = $("health-list");
+    const list = $("health-list"), words = { ok: "OK", warn: "Needs a look", info: "Note" };
     list.replaceChildren(...res.items.map((i) => el("li", {},
-      el("span", { class: "dot", "data-s": i.status === "ok" ? "ok" : i.status === "warn" ? "fix" : "all" }),
+      el("span", { class: "dot", role: "img", "aria-label": words[i.status] || i.status, title: words[i.status] || i.status,
+        "data-s": i.status === "ok" ? "ok" : i.status === "warn" ? "fix" : "all" }),
       el("div", {}, el("b", { text: i.label + ": " }), i.detail))));
     $("health-copy").hidden = false;
     $("launcher-notice").hidden = !res.updateProblem;
     $("launcher-notice").textContent = res.updateProblem
-      ? "The Paradox launcher couldn't update itself, but it still works. Details are in Settings, under Launcher health." : "";
+      ? "The Paradox launcher couldn't update itself the last time it tried. Details are in Settings, under Launcher health." : "";
     if (!quiet) log("Launcher setup checked.");
   } catch (err) {
     if (!quiet) await errorSheet(err);
-  } finally { button.disabled = false; }
+  } finally { if (!quiet) button.disabled = false; }
 }
 async function copyHealth() {
   if (!state.health) return;
-  const text = state.health.text + "\n\nRecent activity:\n" + $("log").textContent.split("\n").slice(-40).join("\n");
+  const text = state.health.text;
   try { await navigator.clipboard.writeText(text); toast("Copied. You can paste it into a message.", "ok"); }
   catch (err) {
     await sheet({ title: "Copy these details", icon: "info", tone: "all", body: el("textarea", { class: "input copybox", readonly: "readonly", rows: "10", text }),
