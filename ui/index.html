@@ -190,6 +190,12 @@ header.top { display: flex; align-items: center; gap: 16px; margin-bottom: 22px;
 .switch input:disabled ~ * { opacity: .5; cursor: not-allowed; }
 .hint-inline { color: var(--text-3); font-size: 13px; }
 .launcher-status { font-size: 13px; color: var(--text-3); }
+.health-list { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 10px; }
+.health-list li { display: grid; grid-template-columns: 12px 1fr; gap: 10px; align-items: start; font-size: 13.5px; color: var(--text-2); }
+.health-list li .dot { margin-top: 5px; }
+.health-list li b { color: var(--text); font-weight: 600; }
+.copybox { width: 100%; box-sizing: border-box; font: 12px/1.4 ui-monospace, Consolas, monospace; }
+.launcher-notice { margin: 8px 0 0; font-size: 13px; color: var(--text-2); }
 .launcher-status.done { color: var(--ok); }
 .launcher-status.problem { color: var(--error); }
 .field .hint { grid-column: 2 / 4; margin-top: -6px; font-size: 12.5px; color: var(--text-3); }
@@ -479,6 +485,7 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
         <div class="list-tools">
           <span class="game-chip" id="game-chip"></span>
           <span class="game-chip" id="playset-chip" hidden></span>
+          <p class="launcher-notice" id="launcher-notice" role="status" hidden></p>
           <label class="sort-wrap" id="playset-wrap" hidden><span>Playset</span>
             <select id="playset-select" class="input sort" aria-label="Playset to show"></select>
           </label>
@@ -559,6 +566,16 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
         <span class="launcher-status" id="launcher-status"></span>
       </div>
       <p class="lead" id="launcher-missing">Your game wasn't found yet. Press Check mods, or choose the game folder above.</p>
+    </div>
+
+    <div class="card glass">
+      <h2>Launcher health</h2>
+      <p class="lead">Checks that the app can read your Paradox launcher's playsets, whether the launcher is open, and whether the launcher's own update failed. It only reads.</p>
+      <div class="check-row">
+        <button class="btn" id="health-check" type="button">Check my launcher setup</button>
+        <button class="btn" id="health-copy" type="button" hidden>Copy details</button>
+      </div>
+      <ul class="health-list" id="health-list" aria-live="polite"></ul>
     </div>
 
     <div class="card glass">
@@ -1004,6 +1021,38 @@ async function togglePlayset(m, p) {
     loadHistory();
   }
 }
+/* ---------- launcher health (Settings) ---------- */
+async function loadLauncherHealth(quiet) {
+  const button = $("health-check"), mine = state.healthGen = (state.healthGen || 0) + 1;
+  if (!quiet) { button.disabled = true; }
+  try {
+    const res = await api("/api/launcher-health", { modDir: modDir() });
+    if (mine !== state.healthGen) return;  // a newer check was started meanwhile
+    state.health = res;
+    const list = $("health-list"), words = { ok: "OK", warn: "Needs a look", info: "Note" };
+    list.replaceChildren(...res.items.map((i) => el("li", {},
+      el("span", { class: "dot", role: "img", "aria-label": words[i.status] || i.status, title: words[i.status] || i.status,
+        "data-s": i.status === "ok" ? "ok" : i.status === "warn" ? "fix" : "all" }),
+      el("div", {}, el("b", { text: i.label + ": " }), i.detail))));
+    $("health-copy").hidden = false;
+    $("launcher-notice").hidden = !res.updateProblem;
+    $("launcher-notice").textContent = res.updateProblem
+      ? "The Paradox launcher couldn't update itself the last time it tried. Details are in Settings, under Launcher health." : "";
+    if (!quiet) log("Launcher setup checked.");
+  } catch (err) {
+    if (!quiet) await errorSheet(err);
+  } finally { if (!quiet) button.disabled = false; }
+}
+async function copyHealth() {
+  if (!state.health) return;
+  const text = state.health.text;
+  try { await navigator.clipboard.writeText(text); toast("Copied. You can paste it into a message.", "ok"); }
+  catch (err) {
+    await sheet({ title: "Copy these details", icon: "info", tone: "all", body: el("textarea", { class: "input copybox", readonly: "readonly", rows: "10", text }),
+      buttons: [{ text: "Close", kind: "primary", value: true }] });
+  }
+}
+
 function renderPlaysetInfo() {
   const chip = $("playset-chip"), note = $("playset-note"), viewNote = $("playset-view-note"), wrap = $("playset-wrap"), info = state.playsetInfo;
   chip.hidden = !info || !info.found;
@@ -1271,7 +1320,7 @@ async function check() {
   try {
     const result = await api("/api/check", { workshopDirs: workshopDirs(), modDir: modDir(), gameDir: gameDir() });
     if (gen !== state.gen) return;  // folders changed while checking: this answer is out of date
-    state.check = result; state.open.clear(); state.details = null; loadDetails(); loadUpdates(); loadPlayset();
+    state.check = result; state.open.clear(); state.details = null; loadDetails(); loadUpdates(); loadPlayset(); loadLauncherHealth(true);
     if (result.launcher !== undefined) showLauncher(result.launcher, true);
     const c = result.counts;
     log(`Checked ${result.mods.length} mods: ` + Object.keys(c).sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b))
@@ -1319,7 +1368,7 @@ async function apply(prune) {
       if (!create) return;
       result = await api("/api/apply", { ...body, createModDir: true });
     }
-    state.check = result; state.open.clear(); state.details = null; loadDetails(); loadUpdates(); loadPlayset();
+    state.check = result; state.open.clear(); state.details = null; loadDetails(); loadUpdates(); loadPlayset(); loadLauncherHealth(true);
     log(result.log);
     state.busy = false;
     setLoading($("fix"), false);
@@ -1589,6 +1638,8 @@ async function start() {
   for (const b of document.querySelectorAll("[data-browse]")) b.addEventListener("click", () => browse(b.dataset.browse));
   $("check").addEventListener("click", check);
   $("check-settings").addEventListener("click", () => { showTab("mods"); check(); });
+  $("health-check").addEventListener("click", () => loadLauncherHealth(false));
+  $("health-copy").addEventListener("click", copyHealth);
   $("go-settings").addEventListener("click", () => { showTab("settings"); $("workshop").focus(); });
   $("sort").addEventListener("change", (e) => { state.sort = e.target.value; renderList(); });
   $("playset-select").addEventListener("change", (e) => { state.view = e.target.value; state.filter = "all"; renderList(); });

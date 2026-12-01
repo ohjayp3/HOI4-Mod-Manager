@@ -735,6 +735,20 @@ class Session:
             "detail": info.found,
         }
 
+    def launcher_health(self, body: Dict[str, Any]) -> Dict[str, Any]:
+        """Read-only checks of the Paradox launcher setup, and a text to copy when reporting a problem."""
+        mod_dir = self._history_mod_dir(body)
+        items = core.check_launcher_setup(mod_dir.parent)
+        import platform
+        lines = [f"HOI4 Mod Manager {APP_VERSION}",
+                 f"{platform.system()} {platform.release()}, Python {platform.python_version()}",
+                 "Launcher setup check (no mod or playset names are included, and paths are masked):"]
+        lines += [f"- [{i.status.upper()}] {i.label}: {i.detail}" for i in items]
+        update = next((i for i in items if i.key == "update" and i.status == "warn"), None)
+        log("launcher setup checked: " + ", ".join(f"{i.key}={i.status}" for i in items))
+        return {"items": [{"key": i.key, "label": i.label, "status": i.status, "detail": i.detail} for i in items],
+                "text": "\n".join(lines), "updateProblem": update.detail if update else None}
+
     def playset_set(self, body: Dict[str, Any]) -> Dict[str, Any]:
         """Turn one mod on or off in one of the launcher's playsets (with a backup, and undo in History)."""
         mid, enabled, expected = body.get("id"), body.get("enabled"), body.get("expected")
@@ -1247,6 +1261,7 @@ def make_handler(session: Session):
                 "/api/open-folder": session.open_folder,
                 "/api/settings": session.settings,
                 "/api/history": session.history,
+                "/api/launcher-health": session.launcher_health,
                 "/api/details": session.details,
                 "/api/playset": session.playset,
                 "/api/playset/set": session.playset_set,

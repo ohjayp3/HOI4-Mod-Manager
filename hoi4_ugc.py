@@ -1941,6 +1941,160 @@ def _truthy(value: Any) -> bool:
     return value is not None and value == 1
 
 
+# --------------------------------------------------------------------------
+# Launcher health: can the app read the launcher, and did the launcher's own update fail?
+# --------------------------------------------------------------------------
+
+LAUNCHER_LOG_FILES = 2          # the newest launcher logs that are looked at
+LAUNCHER_LOG_DAYS = 3           # a failed update older than this isn't mentioned
+MAX_LAUNCHER_LOG_BYTES = 3_000_000
+_LOG_NAME = re.compile(r"launcher-(\d{4})-(\d{2})-(\d{2})\.log")
+_LOG_LINE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})\S*\s+\(pid:(\d+)\)")
+MAX_LOG_LINE = 4000   # longer lines aren't looked at (keeps the search fast)
+_UPDATE_CODE = re.compile(r'Code:\s*"([^"]+)"')
+_PATCHED_FILE = re.compile(r"applying patch to file '([^']+)'")
+
+
+@dataclass
+class LauncherUpdateProblem:
+    time: str                   # when it last failed, e.g. "2026-12-01 14:08" (the log's own clock, UTC)
+    code: Optional[str] = None  # the launcher's own error code, e.g. "xdelta-patch-failure"
+    file: Optional[str] = None  # the file its patch failed on (just the name), if the log says
+
+
+def launcher_logs_dir() -> Optional[Path]:
+    """Where the Paradox launcher keeps its daily logs (Windows only), or None."""
+    base = os.environ.get("LOCALAPPDATA")
+    return Path(base) / "Paradox Interactive" / "launcher-v2" / "logs" if base else None
+
+
+def find_launcher_update_problem(logs_dir: Optional[Path] = None, today: Optional[Any] = None) -> Optional[LauncherUpdateProblem]:
+    """Did the launcher's own self-update fail the last time it tried? Only reads its newest log files.
+
+    Looks at the launcher's "[LauncherUpdateHandler]" lines: a failure is reported only if the most
+    recent of those lines (the launcher's latest start) says the update failed, and it is within
+    ``LAUNCHER_LOG_DAYS`` days. If Paradox changes that wording, this simply finds nothing.
+    """
+    import datetime
+    logs_dir = logs_dir if logs_dir is not None else launcher_logs_dir()
+    if logs_dir is None:
+        return None
+    today = today or datetime.date.today()
+    try:
+        logs = sorted((p for p in logs_dir.iterdir() if _LOG_NAME.fullmatch(p.name) and p.is_file()),
+                      key=lambda p: p.name, reverse=True)[:LAUNCHER_LOG_FILES]
+    except OSError:
+        return None
+    last: Optional[Tuple[Any, LauncherUpdateProblem, bool]] = None  # (date, details, failed) of the latest update line
+    patched: Optional[str] = None
+    for path in reversed(logs):  # oldest of the newest files first, so the last update line seen is the latest
+        try:
+            with open(path, "rb") as fh:
+                size = fh.seek(0, 2)
+                fh.seek(max(0, size - MAX_LAUNCHER_LOG_BYTES))
+                text = fh.read().decode("utf-8", "replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            if len(line) > MAX_LOG_LINE:
+                continue
+            if "applying patch to file" in line:
+                m = _PATCHED_FILE.search(line)
+                if m:
+                    patched = re.split(r"[\\/]", m.group(1))[-1]
+            if "[LauncherUpdateHandler]" not in line:
+                continue
+            m = _LOG_LINE.match(line)
+            if not m:
+                continue
+            try:
+                when = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            except ValueError:
+                continue
+            lowered = line.lower()
+            failed = "launcher update" in lowered and "failed" in lowered
+            code = _UPDATE_CODE.search(line) if failed else None
+            problem = LauncherUpdateProblem(f"{m.group(1)}-{m.group(2)}-{m.group(3)} {m.group(4)}",
+                                            code.group(1) if code else None, patched if failed else None)
+            last = (when, problem, failed)
+            if failed:
+                patched = None  # the next failure needs its own patch line
+    if last is None or not last[2] or (today - last[0]).days > LAUNCHER_LOG_DAYS:
+        return None
+    return last[1]
+
+
+@dataclass
+class HealthItem:
+    key: str
+    label: str
+    status: str   # ok | warn | info
+    detail: str
+
+
+_PATHISH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\|/(?:home|Users|root|mnt|tmp)/)[^'\"\s,;)]*")
+
+
+def _without_paths(text: str) -> str:
+    """Text for a bug report: folder and file paths (they often contain a user name) become <path>."""
+    return _PATHISH.sub("<path>", text or "")
+
+
+def check_launcher_setup(user_dir: Path, logs_dir: Optional[Path] = None) -> List[HealthItem]:
+    """Read-only checks of everything the app needs from the Paradox launcher.
+
+    The wording is safe to copy into a bug report: no playset or mod names, and paths are masked.
+    """
+    items: List[HealthItem] = []
+    info = read_playsets(user_dir)
+    if info.database is None:
+        items.append(HealthItem("database", "Launcher database", "info",
+                                "Not found yet. Start the Paradox launcher once, then check again."))
+    elif info.error:
+        layout = f" What it looks like: {_without_paths(info.found)}." if info.found else ""
+        items.append(HealthItem("database", "Launcher database", "warn",
+                                f"{info.database.name} was found, but couldn't be read: {_without_paths(info.error)}.{layout} "
+                                "The app won't change anything while this is the case."))
+    else:
+        total = sum(len(l.entries) for l in info.listings)
+        items.append(HealthItem("database", "Launcher database", "ok",
+                                f"{info.database.name}: {len(info.listings)} playset(s), {total} mod entries, "
+                                f"{'an active playset found' if info.active else 'no active playset'}."))
+    running = launcher_running()
+    if running:
+        items.append(HealthItem("running", "Paradox launcher", "info",
+                                "It's open right now. Close it before switching mods (the app refuses while it's open)."))
+    elif running is None:
+        items.append(HealthItem("running", "Paradox launcher", "warn",
+                                "Couldn't tell whether it's open, so the app won't switch mods until that works."))
+    else:
+        items.append(HealthItem("running", "Paradox launcher", "ok", "It's closed, so switching mods is allowed."))
+    folder = logs_dir if logs_dir is not None else launcher_logs_dir()
+    problem = find_launcher_update_problem(folder)
+    if problem is not None:
+        what = ""
+        if problem.code:
+            what += f" Code: {problem.code}."
+        if problem.file:
+            what += f" Its patch failed on the file {problem.file}."
+        why = (" This usually means a file in the launcher's own folder was changed (for example a custom "
+               "steam_api64.dll).") if problem.code == "xdelta-patch-failure" else ""
+        items.append(HealthItem("update", "Launcher self-update", "warn",
+                                f"The Paradox launcher couldn't update itself the last time it tried "
+                                f"({problem.time} UTC).{what}{why} Your launcher may keep working on its current version."))
+    elif folder is None:
+        items.append(HealthItem("update", "Launcher self-update", "info", "Only checked on Windows."))
+    else:
+        try:
+            has_logs = folder.is_dir() and any(_LOG_NAME.fullmatch(p.name) for p in folder.iterdir())
+        except OSError:
+            has_logs = False
+        items.append(HealthItem("update", "Launcher self-update", "ok" if has_logs else "info",
+                                "The launcher's last update attempt didn't fail." if has_logs
+                                else "The launcher's log folder wasn't found, so this couldn't be checked."))
+    return items
+
+
 def check_launcher_closed() -> None:
     """Raise PlaysetError unless the Paradox launcher is known to be closed. The launcher keeps its own
     copy of the playsets while it's open (and writes it back when it closes), so changes made meanwhile are lost."""

@@ -1051,6 +1051,32 @@ class PlaysetTests(ServerTestCase):
         self.assertEqual((res["found"], res["playset"], res["mods"], res["error"]), (False, None, {}, None))
 
 
+class LauncherHealthApiTests(ServerTestCase):
+    def test_setup_check_and_copyable_text(self):
+        import datetime
+        from launcher_db import make_launcher_db
+        make_launcher_db(self.mod_dir.parent, [("Main", True, [("mod/ugc_1.mod", True)])], {"mod/ugc_1.mod": "One"})
+        logs = self.mod_dir.parent / "logs"
+        logs.mkdir()
+        today = datetime.date.today().isoformat()
+        (logs / f"launcher-{today}.log").write_text(
+            f'{today}T09:01:02.000Z (pid:1) error [LauncherUpdateHandler]: Error while checking or performing a launcher update: '
+            'VError: Performing a launcher update failed: Received error message. Code: "xdelta-patch-failure"\n', encoding="utf-8")
+        before = (self.mod_dir.parent / "launcher-v2.sqlite").read_bytes()
+        with mock.patch.object(app.core, "launcher_logs_dir", return_value=logs), \
+                mock.patch.object(app.core, "_program_names", return_value=["python"]):
+            status, res = self.post("/api/launcher-health", {"modDir": str(self.mod_dir)})
+        self.assertEqual(status, 200)
+        self.assertEqual({i["key"]: i["status"] for i in res["items"]}, {"database": "ok", "running": "ok", "update": "warn"})
+        self.assertIn("couldn't update itself", res["updateProblem"])
+        self.assertIn("HOI4 Mod Manager", res["text"])
+        self.assertNotIn(str(self.mod_dir.parent), res["text"])  # no folder names in what's copied
+        self.assertNotIn("Main", res["text"])  # no playset names
+        self.assertNotIn("Recent activity", res["text"])
+        self.assertEqual((self.mod_dir.parent / "launcher-v2.sqlite").read_bytes(), before)
+        self.assertEqual(self.post("/api/launcher-health", {})[0], 400)
+
+
 class PlaysetSwitchTests(ServerTestCase):
     def setUp(self):
         super().setUp()

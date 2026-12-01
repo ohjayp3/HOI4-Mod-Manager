@@ -230,6 +230,14 @@ function startServer(ws, md, base, env = {}) {
     await page.click(chip("on"));
     ok(await page.locator(".mod").count() === 1, "Turned on filter shows only those mods");
     await page.click(chip("on"));
+    // Launcher health (Settings): the check only reads and lists what it found.
+    await tab("settings");
+    await page.click("#health-check");
+    await page.waitForFunction(() => document.querySelectorAll("#health-list li").length >= 3);
+    const healthText = await page.innerText("#health-list");
+    ok(healthText.includes("Launcher database") && healthText.includes("launcher-v2.sqlite") && healthText.includes("Paradox launcher"), "the launcher health check lists what it found");
+    ok(await page.isVisible("#health-copy"), "details can be copied");
+    await tab("mods");
     // The Playset box: look at another playset, then back.
     await page.selectOption("#playset-select", { label: "Other" });
     await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
