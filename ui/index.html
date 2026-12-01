@@ -476,14 +476,14 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
     <div class="summary glass" id="summary" role="region" aria-label="What needs doing">
       <div class="summary-text">
         <h2 id="summary-title">Ready when you are</h2>
-        <p id="summary-sub">Press <b>Check mods</b> to see the status of every downloaded mod. Nothing changes until you choose to fix something.</p>
+        <p id="summary-sub">Press <b>Check mods</b> to see the status of every downloaded mod. Nothing changes until you choose to update something.</p>
       </div>
       <div class="summary-actions">
         <button class="btn ghost" id="open" type="button" hidden>Open mod folder</button>
         <button class="btn danger" id="prune" type="button" hidden>Remove orphaned</button>
         <button class="btn" id="go-settings" type="button" hidden>Open Settings</button>
         <button class="btn" id="check" type="button"><span class="spin"></span><span class="label">Check mods</span></button>
-        <button class="btn primary" id="fix" type="button" hidden><span class="spin"></span><span class="label">Fix mods</span></button>
+        <button class="btn primary" id="fix" type="button" hidden><span class="spin"></span><span class="label">Update launcher files</span></button>
       </div>
     </div>
 
@@ -613,7 +613,7 @@ pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; bord
 const $ = (id) => document.getElementById(id);
 // Statuses you may want to act on (the "Needs attention" filter).
 const ATTENTION = ["missing", "outdated", "orphan", "error", "local-missing", "local-error"];
-const STATUS_TEXT = { missing: "Missing", outdated: "Outdated", orphan: "Orphaned", error: "Problem", kept: "Left alone", broken: "Downloading?", ok: "Up to date",
+const STATUS_TEXT = { missing: "No launcher file", outdated: "Launcher file behind", orphan: "Orphaned", error: "Problem", kept: "Left alone", broken: "Downloading?", ok: "Up to date",
   local: "Your mod", "local-missing": "Can't load", "local-error": "Problem" };
 const ORDER = ["error", "local-error", "local-missing", "missing", "outdated", "orphan", "broken", "kept", "ok", "local"];
 // The filter buttons above the list. "always" ones show even at 0; the others only when they have mods.
@@ -1218,7 +1218,7 @@ function renderSummary() {
   $("prune").disabled = state.busy || state.closed;
   $("open").disabled = state.closed;
   $("check").disabled = $("check-settings").disabled = state.busy || state.browsing || state.closed;
-  $("fix").querySelector(".label").textContent = `Fix ${fixN} mod${fixN === 1 ? "" : "s"}`;
+  $("fix").querySelector(".label").textContent = `${c.outdated ? (c.missing ? "Create or update" : "Update") : "Create"} ${fixN} launcher file${fixN === 1 ? "" : "s"}`;
   $("prune").textContent = `Remove ${orphanN} orphaned…`;
   // The main button is the one you'd press next.
   $("check").classList.toggle("primary", !fixN && !state.noWorkshop);
@@ -1234,22 +1234,26 @@ function renderSummary() {
       sub.textContent = "It couldn't be found automatically. Open Settings and use Browse to choose it.";
     } else {
       title.textContent = "Ready when you are";
-      sub.replaceChildren("Press ", el("b", { text: "Check mods" }), " to see the status of every mod. Nothing changes until you choose to fix something.");
+      sub.replaceChildren("Press ", el("b", { text: "Check mods" }), " to see the status of every mod. Nothing changes until you choose to update something.");
       if (state.gen) sub.replaceChildren("Your folders changed. Press ", el("b", { text: "Check mods" }), " to look again.");
     }
   } else if (fixN || orphanN) {
     box.dataset.s = "fix";
     const parts = [];
-    if (fixN) parts.push(`${fixN} mod${fixN === 1 ? " needs" : "s need"} fixing`);
+    if (fixN) {
+      const verb = c.outdated ? (c.missing ? "creating or updating" : "updating") : "creating";
+      parts.push(fixN === 1 ? `1 mod's launcher file needs ${verb}` : `${fixN} mods' launcher files need ${verb}`);
+    }
     if (orphanN) parts.push(`${orphanN} orphaned file${orphanN === 1 ? "" : "s"}`);
     title.textContent = parts.join(" · ");
     const what = [];
     if (c.missing) what.push(`${c.missing} to create`);
     if (c.outdated) what.push(`${c.outdated} to update`);
-    sub.textContent = (what.length ? what.join(", ") + ". " : "") + "Everything is backed up first, so you can undo it in History.";
+    sub.textContent = (what.length ? what.join(", ") + ". " : "") + (fixN ? "The mods are already downloaded; only the small file the launcher reads is missing or behind. " : "") +
+      "Everything is backed up first, so you can undo it in History.";
   } else {
     box.dataset.s = problems ? "error" : "ok";
-    title.textContent = problems ? `Nothing to fix, but ${problems} mod${problems === 1 ? "" : "s"} need${problems === 1 ? "s" : ""} a look` : "All good";
+    title.textContent = problems ? `Nothing to update, but ${problems} mod${problems === 1 ? "" : "s"} need${problems === 1 ? "s" : ""} a look` : "All good";
     sub.textContent = problems ? "Open Needs attention below to see why." : "Every downloaded mod has an up-to-date file for the launcher.";
   }
 }
@@ -1284,8 +1288,8 @@ async function check() {
     if (result.launcher !== undefined) showLauncher(result.launcher, true);
     const c = result.counts;
     log(`Checked ${result.mods.length} mods: ` + Object.keys(c).sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b))
-      .map((k) => `${c[k]} ${(STATUS_TEXT[k] || k).toLowerCase()}`).join(", "));
-    if (!result.modDirExists) toast("Your HOI4 mod folder doesn't exist yet. It can be created when you fix mods.", "fix");
+      .map((k) => `${STATUS_TEXT[k] || k}: ${c[k]}`).join(", "));
+    if (!result.modDirExists) toast("Your HOI4 mod folder doesn't exist yet. It can be created when you update the launcher files.", "fix");
   } catch (err) {
     if (gen !== state.gen) return;
     state.check = null;
@@ -1308,7 +1312,7 @@ async function apply(prune) {
       title: `Remove ${orphans.length} orphaned file${orphans.length === 1 ? "" : "s"}?`, icon: "trash", tone: "orphan",
       body: [el("p", { text: "These mods' folders no longer exist, usually because you unsubscribed. Their ugc files will be moved to a backup folder, so you can undo this." }),
         el("ul", {}, orphans.map((m) => el("li", { text: m.name }))),
-        ((c.missing || 0) + (c.outdated || 0)) ? el("p", { text: "Missing and outdated files will be fixed at the same time." }) : null],
+        ((c.missing || 0) + (c.outdated || 0)) ? el("p", { text: "Missing and out-of-date launcher files will be updated at the same time." }) : null],
       buttons: [{ text: "Cancel", value: false }, { text: "Remove", kind: "primary", value: true }] });
     if (!ok) return;
   }
@@ -1361,7 +1365,7 @@ function showOutcome(result) {
     skipped.length ? el("span", { "data-s": "fix", text: `${skipped.length} skipped` }) : null);
   const body = [chips];
   if (failed) body.push(el("p", { text: "Some files could not be changed. The Activity log in the History tab has the details." }));
-  if (skipped.length) body.push(el("p", { text: "These changed after you pressed Check mods, so they were left untouched. Review them and fix again if needed: " + skipped.join(", ") }));
+  if (skipped.length) body.push(el("p", { text: "These changed after you pressed Check mods, so they were left untouched. Review them and update again if needed: " + skipped.join(", ") }));
   if (backupDir) body.push(el("p", {}, "Previous versions were saved in ", el("code", { text: backupDir })));
   if (!failed && !skipped.length) body.push(el("p", { text: "Open the Paradox launcher to see your mods." }));
   const good = !failed && !skipped.length;
@@ -1470,7 +1474,7 @@ function renderHistory(h) {
 }
 async function undo(run, changes) {
   if (state.closed) return;
-  if (state.busy) { toast("Please wait for the current check or fix to finish.", "fix"); return; }
+  if (state.busy) { toast("Please wait for the current check or update to finish.", "fix"); return; }
   const folder = state.historyFolder;
   if (!folder) { toast("The history is still loading. Try again in a moment.", "fix"); return; }
   const all = changes.length === run.changes.length;
@@ -1503,7 +1507,7 @@ async function undo(run, changes) {
 
 async function undoPlayset(r) {
   if (state.closed) return;
-  if (state.busy) { toast("Please wait for the current check or fix to finish.", "fix"); return; }
+  if (state.busy) { toast("Please wait for the current check or update to finish.", "fix"); return; }
   const folder = state.historyFolder;
   if (!folder) { toast("The history is still loading. Try again in a moment.", "fix"); return; }
   const ok = await sheet({ title: "Undo this playset change?", icon: "info", tone: "fix",
@@ -1647,7 +1651,7 @@ async function start() {
     if (s.workshopDirs.length) { log(`Found workshop folder: ${s.workshopDirs.join(" | ")}`); $("check").focus(); }
     else { state.noWorkshop = true; log("Could not find the workshop folder automatically."); render(); }
     stayConnected();
-    // Checking only reads files, so it starts by itself when the folders are known. Fixing still waits for you.
+    // Checking only reads files, so it starts by itself when the folders are known. Updating still waits for you.
     if (s.workshopDirs.length && s.modDir) check();
     return;
   } catch (err) { await errorSheet(err); }

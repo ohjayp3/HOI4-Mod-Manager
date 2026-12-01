@@ -77,8 +77,8 @@ MAX_HISTORY = 200        # history entries shown
 CUSTOM_HEADER = "X-HOI4-Checker"   # forces a CORS preflight for any cross-site request
 
 DETAILS = {
-    "missing": "No ugc file yet. It will be created.",
-    "outdated": "The ugc file differs from the workshop mod. It will be updated.",
+    "missing": "No launcher file yet. It will be created.",
+    "outdated": "The launcher file differs from the workshop mod. It will be updated.",
     "broken": "The workshop folder has no descriptor.mod or zip. Steam may still be downloading it.",
     "ok": "Up to date.",
 }

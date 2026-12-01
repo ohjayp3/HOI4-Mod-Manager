@@ -131,7 +131,7 @@ function startServer(ws, md, base, env = {}) {
     ok(await page.inputValue("#workshop") === ws, "workshop folder filled in");
     // Checking only reads, so it starts by itself; fixing waits for the user.
     const autoChecked = await page.waitForSelector(".mod", { timeout: 15000 }).then(() => true, () => false);
-    ok(autoChecked && (await page.innerText("#summary-title")).includes("need fixing"), "mods are checked as soon as the window opens");
+    ok(autoChecked && (await page.innerText("#summary-title")).includes("launcher file"), "mods are checked as soon as the window opens");
     ok(!fs.existsSync(path.join(md, "ugc_100.mod")) && fs.existsSync(path.join(md, "ugc_900.mod")), "the automatic check changes nothing");
     ok(await page.isVisible("#fix") && (await page.innerText("#check")).includes("Check again"), "fixing still waits for you");
     ok(await page.isVisible("#panel-mods") && await page.isHidden("#panel-settings") && await page.isHidden("#panel-history"), "Mods tab shown first");
@@ -201,7 +201,7 @@ function startServer(ws, md, base, env = {}) {
     await page.waitForSelector(".mod");
     ok(await page.isVisible("#panel-mods"), "Enter in a folder box checks and shows the Mods tab");
     ok(await page.locator(".mod").count() === 4, "four rows after check");
-    ok((await page.innerText("#summary-title")).includes("2 mods need fixing") && (await page.innerText("#summary-title")).includes("1 orphaned file"), "summary says what needs doing");
+    ok((await page.innerText("#summary-title")).includes("2 mods' launcher files need creating") && (await page.innerText("#summary-title")).includes("1 orphaned file"), "summary says what needs doing");
     ok(await page.locator(".mod .name", { hasText: "Beta <b>Mod</b>" }).count() === 1, "mod names are shown as text, not HTML");
     ok(await page.isVisible("#fix") && await page.isVisible("#prune"), "fix and remove buttons shown");
     ok((await page.innerText("#game-chip")).includes("1.14.8"), "game version is shown");
@@ -342,7 +342,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok(await page.locator(".mod").count() === 1, "version filter shows only mismatched mods");
     await page.click(chip("version"));
     ok(await page.locator(".mod").count() === 4, "clicking the filter again shows all mods");
-    ok((await page.innerText("#fix")).includes("Fix 2 mods"), "fix button counts mods");
+    ok((await page.innerText("#fix")).includes("Create 2 launcher files"), "update button counts files");
 
     await page.click(chip("attention"));
     ok(await page.locator(".mod").count() === 3, "Needs attention shows the missing and orphaned mods");
