@@ -169,7 +169,7 @@ The report lists every status except OK in full, and ends with a one-line summar
 - **OUTDATED**: the ugc file says something different from the workshop mod's `descriptor.mod`: any setting, including `replace_path`, `dependencies`, `tags` and `picture`, or the location. Formatting differences (key order, spacing, line endings, comments, a trailing slash) are ignored.
 - **ORPHAN**: the ugc file points into one of the workshop folders that was scanned, but that mod's folder is gone, usually because you unsubscribed. `--prune` removes these.
 - **KEPT**: the ugc file is for a mod outside the scanned workshop folders, or its location couldn't be checked, or it has no location. Examples: a Steam library on a drive that's unplugged or offline, a library you didn't pass with `--workshop-dir`, or a local mod. (If a library's drive is connected but its whole HOI4 workshop folder is gone, its ugc files count as ORPHAN.) These are never removed. If a library is listed in Steam's settings but can't be reached, the script says so at the top.
-- **BROKEN**: the workshop folder has no `descriptor.mod` and no `.zip`. Usually Steam hasn't finished downloading it.
+- **BROKEN**: the workshop folder has no `descriptor.mod`, no `.zip` and no single other `.mod` file next to its game folders. Usually Steam hasn't finished downloading it.
 - **ERROR**: a file or folder couldn't be read or written (for example a permissions problem). The rest of the mods are still processed.
 
 ## How the ugc files are built
@@ -178,6 +178,7 @@ The report lists every status except OK in full, and ends with a one-line summar
 - Descriptors saved as UTF-8, UTF-16 (Notepad's "Unicode") or older Windows encodings (cp1252) are read correctly and written back as UTF-8.
 - If a descriptor is malformed (an unclosed `{` or quote, stray text), the parts that can't be read are left out and the report shows a NOTE for that mod, so the ugc file never ends up with two locations.
 - For mods that ship only as a `.zip`, the `descriptor.mod` inside the zip is used when there is one.
+- Some mods name their descriptor after the mod instead of `descriptor.mod`. If a folder has no `descriptor.mod` and no zip, but exactly one other `.mod` file next to game folders such as `common` or `events`, that file is used.
 
 ## Default locations
 

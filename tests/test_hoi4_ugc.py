@@ -282,6 +282,9 @@ class DescriptorTests(Base):
     def test_descriptor_with_another_name_is_used_when_it_is_the_only_mod_file(self):
         folder = self.workshop / "3140102724"
         folder.mkdir()
+        (folder / "common").mkdir()
+        (folder / "events").mkdir()
+        (folder / "._Playable_nonhist.mod").write_bytes(b"\0\0")  # a hidden sidecar file is ignored
         (folder / "Playable_nonhist.mod").write_text('name="Playable"\nsupported_version="1.17.*"\n', encoding="utf-8")
         (folder / "thumbnail.png").write_bytes(b"x")
         text = hoi4_ugc.build_ugc_descriptor(folder, "3140102724")
@@ -292,9 +295,24 @@ class DescriptorTests(Base):
         self.assertEqual((status.status, status.name), ("missing", "Playable"))  # not "broken"
         self.assertIsNone(hoi4_ugc.mod_files(folder).error)
 
+    def test_old_layout_with_the_content_in_a_subfolder_is_not_guessed(self):
+        folder = self.workshop / "3140102726"
+        (folder / "Old" / "common").mkdir(parents=True)
+        (folder / "Old.mod").write_text('name="Old"\npath="mod/Old"\n', encoding="utf-8")
+        self.assertIsNone(hoi4_ugc.build_ugc_descriptor(folder, "3140102726"))  # the files are one level down
+        self.assertEqual(self.scan()["3140102726"].status, "broken")
+        self.assertFalse((self.mod_dir / "ugc_3140102726.mod").exists())
+
+    def test_a_huge_other_mod_file_is_not_read(self):
+        folder = self.workshop / "3140102727"
+        (folder / "common").mkdir(parents=True)
+        (folder / "Big.mod").write_bytes(b"#" * (hoi4_ugc.MAX_DESCRIPTOR_BYTES + 1))
+        self.assertIsNone(hoi4_ugc.only_mod_file(folder))
+
     def test_two_other_mod_files_are_too_ambiguous_to_pick_one(self):
         folder = self.workshop / "3140102725"
         folder.mkdir()
+        (folder / "common").mkdir()
         (folder / "a.mod").write_text('name="A"\n', encoding="utf-8")
         (folder / "b.mod").write_text('name="B"\n', encoding="utf-8")
         self.assertIsNone(hoi4_ugc.build_ugc_descriptor(folder, "3140102725"))

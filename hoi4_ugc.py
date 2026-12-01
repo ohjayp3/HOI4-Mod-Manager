@@ -676,14 +676,28 @@ def choose_zip(mod_folder: Path) -> Optional[Tuple[Path, Optional[str]]]:
     return (zips[0], None) if zips else None
 
 
+# Folders a mod's game files live in. A lone ``.mod`` file is only taken as the mod's descriptor when
+# one of these sits right next to it (otherwise the mod may be the old "X.mod + X/ folder" layout, whose
+# files are one level down and which the launcher file would then point at wrongly).
+_CONTENT_FOLDERS = frozenset((
+    "common", "events", "gfx", "interface", "localisation", "localization", "map", "history", "music",
+    "sound", "portraits", "tutorial", "flags", "fonts", "gui", "script", "dlc_metadata"))
+MAX_DESCRIPTOR_BYTES = 2_000_000
+
+
 def only_mod_file(mod_folder: Path) -> Optional[Path]:
     """For a mod whose descriptor isn't called ``descriptor.mod`` (some uploads name it after the mod):
-    the one ``.mod`` file in the mod's top folder, or None if there isn't exactly one."""
+    the one ``.mod`` file in the mod's top folder, or None if there isn't exactly one, it's hidden or
+    huge, or the mod has no game folders (common, events, gfx, ...) next to it."""
     try:
-        files = [p for p in mod_folder.glob("*.mod") if p.is_file()]
+        files = [p for p in mod_folder.glob("*.mod") if p.is_file() and not p.name.startswith(".")]
+        if len(files) != 1 or files[0].stat().st_size > MAX_DESCRIPTOR_BYTES:
+            return None
+        if not any(p.is_dir() and p.name.lower() in _CONTENT_FOLDERS for p in mod_folder.iterdir()):
+            return None
     except OSError:
         return None
-    return files[0] if len(files) == 1 else None
+    return files[0]
 
 
 def build_descriptor(mod_folder: Path, workshop_id: str) -> Optional[Tuple[str, List[str]]]:
