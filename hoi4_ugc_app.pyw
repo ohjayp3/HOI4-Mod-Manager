@@ -746,7 +746,7 @@ class Session:
                                                    "was changed. Make sure it's closed and try again.")
 
     def playset_set(self, body: Dict[str, Any]) -> Dict[str, Any]:
-        """Turn one mod on or off in the launcher's active playset (with a backup, and undo in History)."""
+        """Turn one mod on or off in one of the launcher's playsets (with a backup, and undo in History)."""
         mid, enabled, expected = body.get("id"), body.get("enabled"), body.get("expected")
         playset_id, database = body.get("playsetId"), body.get("database")
         if not (isinstance(mid, str) and isinstance(enabled, bool) and isinstance(expected, bool)

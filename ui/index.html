@@ -308,7 +308,6 @@ ul.mods.with-switch .mod .more { grid-column: 1 / -1; }
 .rowswitch.on .track { background: linear-gradient(135deg, var(--accent-a), var(--accent-b)); border-color: transparent; }
 .rowswitch.on .knob { transform: translateX(16px); background: #fff; }
 .rowswitch[aria-disabled="true"] { opacity: .5; cursor: progress; }
-.rowswitch.static { cursor: default; }
 .rowswitch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .mod .name, .mod .meta { display: block; }
 .mod .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -980,7 +979,7 @@ function playsetLine(m) {
   const which = v.active ? `your playset "${v.name}"` : `the playset "${v.name}" (not your active one)`;
   if (!p) return el("p", { text: `Not in ${which} in the launcher.` });
   const hint = p.enabled ? " Use the switch on the right to turn it off." : " Use the switch on the right to turn it on.";
-  return el("p", { text: (p.enabled ? `Turned on in ${which} (number ${p.order} in the load order).` : `In ${which}, but turned off.`) + hint });
+  return el("p", { text: (p.enabled ? `Turned on in ${which}, number ${p.order} in the load order.` : `In ${which}, but turned off.`) + hint });
 }
 // The On/Off switch shown at the right of each row.
 function switchCell(m) {
@@ -1509,7 +1508,7 @@ async function undoPlayset(r) {
   if (!folder) { toast("The history is still loading. Try again in a moment.", "fix"); return; }
   const ok = await sheet({ title: "Undo this playset change?", icon: "info", tone: "fix",
     body: [el("ul", {}, r.changes.map((c) => el("li", { text: `${c.name}: turned ${c.after ? "off" : "on"} again` }))),
-      el("p", { text: "The Paradox launcher needs to be closed. Mods you've changed again since are left as they are. It applies the next time you start the game from the launcher." })],
+      el("p", { text: "The Paradox launcher needs to be closed. Mods you've changed again since are left as they are. It applies the next time you start the game from the launcher, if that playset is the active one." })],
     buttons: [{ text: "Cancel", value: false }, { text: "Undo", kind: "primary", value: true }] });
   if (!ok) return;
   state.busy = true; renderSummary();
