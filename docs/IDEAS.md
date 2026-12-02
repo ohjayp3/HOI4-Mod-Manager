@@ -81,4 +81,5 @@ Another route to consider: the Microsoft Store, which handles installing, updati
 - **v1.5**: shows which mods are turned on in the launcher's playset (read only).
 - **v1.6**: turn mods on and off in the playset, with backup and undo.
 - **README**: a "Known limits" section.
+- **Safety fixes from the audit**: backups and history stay in order when the clock is set back (e.g. daylight saving ends), and the launcher-open check has a fallback if Windows' `tasklist` is blocked.
 - **Playset picker and switching (steps 1 and 2 of 4)**: choose any playset in a box above the list, see its mods and switch them on and off (same backup and undo as before). Still to come: choosing which playset is active, creating playsets / adding mods / load order.

@@ -590,7 +590,7 @@ def set_launcher_platform(game_dir: Path, platform: str, backup_dir: Path) -> Op
     updated = data[:m.start(2)] + platform.encode("utf-8") + data[m.end(2):]
     json.loads(decode(updated))  # never write a file the launcher couldn't read
     backup_dir.mkdir(parents=True, exist_ok=True)
-    stamp = time.strftime("%Y%m%d-%H%M%S")
+    stamp = _run_stamp(backup_dir)
     backup = backup_dir / f"launcher-settings.{stamp}.json.bak"
     n = 2
     while backup.exists():
@@ -1015,7 +1015,7 @@ class Backup:
 
     def __init__(self, mod_dir: Path, dry_run: bool, restore_of: Optional[str] = None):
         self.root = mod_dir / BACKUP_DIR_NAME
-        self.stamp = time.strftime("%Y%m%d-%H%M%S")
+        self.stamp = _run_stamp(self.root)
         self.dir: Optional[Path] = None
         self.dry_run = dry_run
         self.used = False
@@ -1190,6 +1190,22 @@ class HistoryRun:
 def _run_sort_key(run_id: str) -> Tuple[str, int]:
     m = _RUN_ID.fullmatch(run_id)
     return (m.group(1) + m.group(2), int(m.group(3) or 1)) if m else ("", 0)
+
+
+_STAMP_IN_NAME = re.compile(r"(\d{8}-\d{6})")
+
+
+def _run_stamp(folder: Path) -> str:
+    """Now, as ``YYYYMMDD-HHMMSS``, for naming a backup or run: but never earlier than the newest one
+    already in ``folder``. (When the clock is set back, for example when daylight saving ends, a plain
+    "now" would sort before older backups, so history would be in the wrong order and the "keep the newest
+    10" clean-up could delete the newest copies.)"""
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    try:
+        newest = max((m.group(1) for m in (_STAMP_IN_NAME.search(p.name) for p in folder.iterdir()) if m), default="")
+    except OSError:
+        return stamp  # no folder yet, or it can't be listed
+    return max(stamp, newest)
 
 
 def _really_in(path: Path, parent: str) -> bool:
@@ -1892,15 +1908,57 @@ class PlaysetRecord:
     warning: Optional[str] = None    # the change was made, but something after it went wrong
 
 
+def _windows_process_names() -> Optional[List[str]]:
+    """The program name of every running process, asked of Windows directly (no ``tasklist`` program needed)."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class ProcessEntry(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ProcessID", wintypes.DWORD),
+                        ("th32DefaultHeapID", ctypes.c_size_t), ("th32ModuleID", wintypes.DWORD),
+                        ("cntThreads", wintypes.DWORD), ("th32ParentProcessID", wintypes.DWORD),
+                        ("pcPriClassBase", wintypes.LONG), ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        for name in ("Process32FirstW", "Process32NextW"):
+            getattr(kernel32, name).argtypes = [wintypes.HANDLE, ctypes.POINTER(ProcessEntry)]
+            getattr(kernel32, name).restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        snapshot = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+        if snapshot is None or snapshot == ctypes.c_void_p(-1).value:
+            return None
+        names: List[str] = []
+        try:
+            entry = ProcessEntry()
+            entry.dwSize = ctypes.sizeof(entry)
+            more = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+            while more:
+                names.append(entry.szExeFile)
+                more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+        finally:
+            kernel32.CloseHandle(snapshot)
+        return names or None
+    except (OSError, AttributeError, ValueError, TypeError):
+        return None
+
+
 def _program_names() -> Optional[List[str]]:
     """The program name of every running process (lower-case file names), or None if unknown."""
     import subprocess
     names: List[str] = []
     try:
         if os.name == "nt":
-            out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, timeout=15,
-                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
-            names = [line.split('","')[0].strip('"') for line in out.decode("mbcs", "replace").splitlines()]
+            try:
+                out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, timeout=15,
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+                names = [line.split('","')[0].strip('"') for line in out.decode("mbcs", "replace").splitlines()]
+            except (OSError, subprocess.SubprocessError):
+                names = []  # tasklist blocked or missing: ask Windows directly below
+            if not any(n.strip() for n in names):
+                names = _windows_process_names() or []
         elif Path("/proc/self/cmdline").is_file():
             # Linux: the program each process was started as (argv[0], which may contain spaces, e.g.
             # ".../Paradox Launcher" or a Windows path under Proton), plus the kernel's short name.
@@ -2232,7 +2290,7 @@ def set_playset_mods(user_dir: Path, mod_dir: Path, wanted: Dict[str, Tuple[bool
                 if updates:
                     # The exact state just before the change (we hold the write lock, so nothing can save in between).
                     folder.mkdir(parents=True, exist_ok=True)
-                    stamp = time.strftime("%Y%m%d-%H%M%S")
+                    stamp = _run_stamp(folder)
                     record_id, n = stamp, 1
                     while (folder / f"{record_id}.json").exists() or (folder / f"{record_id}.sqlite.bak").exists():
                         n += 1

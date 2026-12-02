@@ -2127,6 +2127,25 @@ class PlaysetSwitchTests(unittest.TestCase):
         self.assertEqual(len(list(self.folder().glob("*.sqlite.bak"))), 2)
         self.assertEqual(len(hoi4_ugc.list_playset_history(self.mod_dir)), 4)  # the records all stay
 
+    def test_a_clock_set_back_does_not_put_new_backups_before_old_ones(self):
+        folder = self.folder()
+        folder.mkdir(parents=True)
+        (folder / "20991231-120000.json").write_text("{}", encoding="utf-8")  # as if the clock was an hour ahead before
+        self.assertEqual(hoi4_ugc._run_stamp(folder), "20991231-120000")
+        self.assertEqual(hoi4_ugc._run_stamp(folder / "missing"), time.strftime("%Y%m%d-%H%M%S"))  # no folder yet
+        record = self.switch({"ugc_1.mod": (True, False)})
+        self.assertTrue(record.id.startswith("20991231-120000-"), record.id)  # sorts after the older one
+        self.assertEqual(hoi4_ugc.list_playset_history(self.mod_dir)[0].id, record.id)  # and is listed as the newest
+
+    @unittest.skipUnless(os.name == "nt", "asks Windows for its process list")
+    def test_windows_process_list_without_tasklist(self):
+        names = hoi4_ugc._windows_process_names()
+        self.assertIsNotNone(names)
+        self.assertTrue(any(n.lower().startswith("python") for n in names), names[:10])
+        with mock.patch("subprocess.run", side_effect=OSError("tasklist is blocked")):
+            found = hoi4_ugc._program_names()  # falls back to the direct list
+        self.assertTrue(found and any(n.startswith("python") for n in found))
+
     def test_launcher_running_check(self):
         self.quiet.stop()
         for names, expected in ((["systemd", "paradox launcher.exe"], True),   # Windows, or Proton
