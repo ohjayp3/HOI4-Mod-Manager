@@ -7,6 +7,7 @@ function showTab(name) {
     t.tabIndex = on ? 0 : -1;
     $(t.getAttribute("aria-controls")).hidden = !on;
   }
+  $("bar-search").hidden = name !== "mods";  // the search belongs to the mod list
   if (name === "history") loadHistory();
   if (name === "settings") showPathEnds();
 }

@@ -13,8 +13,8 @@ async function loadLauncherHealth(quiet) {
       el("div", {}, el("b", { text: i.label + ": " }), i.detail))));
     $("health-copy").hidden = false;
     $("launcher-notice").hidden = !res.updateProblem;
-    $("launcher-notice").textContent = res.updateProblem
-      ? "The Paradox launcher couldn't update itself the last time it tried. Details are in Settings, under Launcher health." : "";
+    $("launcher-notice").title = res.updateProblem
+      ? "The Paradox launcher couldn't update itself the last time it tried. It's usually a changed file in the launcher's own folder, such as a custom steam_api64.dll. Click for details." : "";
     if (!quiet) log("Launcher setup checked.");
   } catch (err) {
     if (!quiet) await errorSheet(err);

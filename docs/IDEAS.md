@@ -55,6 +55,8 @@ Layout "B", refined in Apple's current design language (Liquid Glass), designed 
 
 Other ideas kept for later: a small "Why?" explanation on each note, drag to reorder load order, keyboard shortcuts (/ for search, arrows, Space to switch), reduce-transparency fallback, a first-run card, a "last checked" status line.
 
+**Step 1 is built** (top bar, large playset title that starts in the active playset, problems grouped first, launcher-update chip). Still to do, in order: the summary card becomes the floating bar (step 3), green switches and row notes (step 2), the details panel (step 4), filter/sort/search polish and keyboard (step 5).
+
 Build in small steps, keeping the app working and tested at each one: (1) top bar, large title and grouped list; (2) green switches and row notes; (3) floating update bar; (4) details panel; (5) filters, sort, search polish, then keyboard.
 
 ## Next (in this order)

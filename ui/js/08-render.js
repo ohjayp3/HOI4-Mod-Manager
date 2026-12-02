@@ -1,8 +1,17 @@
 /* ---------- rendering: the playset box, the mod list and the summary ---------- */
+// The big playset title is a drop-down that would otherwise be as wide as its longest entry; fit it to the chosen name.
+function fitTitleSelect(select) {
+  const probe = el("span", { class: "title-probe", text: select.options[select.selectedIndex] ? select.options[select.selectedIndex].text : "" });
+  select.parentNode.append(probe);
+  select.style.width = Math.ceil(probe.getBoundingClientRect().width) + 34 + "px";
+  probe.remove();
+}
+
 function renderPlaysetInfo() {
   const chip = $("playset-chip"), note = $("playset-note"), viewNote = $("playset-view-note"), wrap = $("playset-wrap"), info = state.playsetInfo;
   chip.hidden = !info || !info.found;
   note.hidden = true; viewNote.hidden = true; wrap.hidden = true;
+  $("title-static").hidden = false; $("active-tag").hidden = true;  // "Your mods", until there are playsets to pick from
   if (!info || !info.found) return;
   if (info.error) {
     chip.textContent = "Playset couldn't be read";
@@ -11,19 +20,27 @@ function renderPlaysetInfo() {
   }
   if (!info.playset) { chip.textContent = "No active playset"; chip.title = "The launcher has no active playset yet."; return; }
   // The Playset box: every playset in the launcher, with the active one marked.
-  chip.hidden = true; wrap.hidden = false;
+  chip.hidden = true; wrap.hidden = false; $("title-static").hidden = true;
   const listings = info.listings || [];
-  if (state.view !== "all" && !listings.some((l) => l.id === state.view)) state.view = "all";  // that playset is gone
+  const activeId = (listings.find((l) => l.id === info.playsetId) || listings.find((l) => l.active) || {}).id || "all";
+  // The window opens inside your active playset; "All mods" is the other way to look.
+  if (!state.view || (state.view !== "all" && !listings.some((l) => l.id === state.view))) state.view = activeId;
   const select = $("playset-select");
   const signature = JSON.stringify(listings.map((l) => [l.id, l.name, l.active]));
   if (select.dataset.signature !== signature) {  // only rebuilt when the playsets changed (keeps an open box open)
     select.dataset.signature = signature;
-    select.replaceChildren(el("option", { value: "all", text: "All mods" }),
-      ...listings.map((l) => el("option", { value: l.id, text: l.name + (l.active ? " (active)" : "") })));
+    const option = (l) => el("option", { value: l.id, text: l.name });
+    const active = listings.filter((l) => l.id === activeId), others = listings.filter((l) => l.id !== activeId);
+    select.replaceChildren(
+      ...(active.length ? [el("optgroup", { label: "Active playset" }, active.map(option))] : []),
+      ...(others.length ? [el("optgroup", { label: "Other playsets" }, others.map(option))] : []),
+      el("optgroup", { label: "Library" }, [el("option", { value: "all", text: "All mods" })]));
   }
   select.value = state.view;
+  fitTitleSelect(select);
   select.title = info.database ? `Playsets are read from, and changed in, the launcher database ${info.database}` : "";
   const v = currentView();
+  $("active-tag").hidden = !(v.only && v.active);
   const missing = v.notListed;
   if (missing.length) {
     note.hidden = false;
@@ -125,7 +142,9 @@ function renderList() {
     .filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q));
   sortMods(mods);
   const total = inView.length;
-  $("count").textContent = mods.length === total ? `${total} mods` : `${mods.length} of ${total} mods`;
+  const otherVersion = inView.filter(isVersionMismatch).length;
+  $("count").textContent = (mods.length === total ? `${total} mods` : `${mods.length} of ${total} mods`) +
+    (otherVersion ? ` · ${otherVersion} made for another game version` : "");
   empty.hidden = mods.length > 0;
   if (!mods.length) {
     if (total && state.filter === "conflict" && state.detailsLoading) {
@@ -139,7 +158,9 @@ function renderList() {
     } else empty.replaceChildren(el("h3", { text: total ? "No mods match" : "No mods found" }),
       el("p", { text: total ? "Try another search or filter." : "Subscribe to mods on the Steam Workshop, let Steam download them, then check again." }));
   }
-  list.replaceChildren(...mods.map((m, index) => {
+  let index = 0;
+  const modItem = (m) => {
+    index += 1;
     const key = m.id + m.status;
     const isOpen = state.open.has(key);
     const moreId = `more-${index}`;
@@ -171,7 +192,16 @@ function renderList() {
       state.playset ? switchCell(m) : null,
       more);
     return item;
-  }));
+  };
+  // Problems first, then the rest. The headings only appear when there is something to separate.
+  const attention = mods.filter((m) => ATTENTION.includes(m.status)), rest = mods.filter((m) => !ATTENTION.includes(m.status));
+  const view = currentView();
+  const groups = attention.length && rest.length
+    ? [["Needs attention", attention], [view && view.only ? "In this playset" : "Everything else", rest]]
+    : [[null, mods]];
+  list.replaceChildren(...groups.filter(([, items]) => items.length).map(([title, items]) => el("li", { class: "group" },
+    title ? el("h3", { class: "ghead" }, title, el("small", { text: String(items.length) })) : null,
+    el("ul", { class: "group-list" }, items.map(modItem)))));
   list.classList.toggle("with-switch", !!state.playset);
   if (state.focusSwitch) {
     // Only when the keyboard focus was lost with the old list; never pull it away from where the user went.

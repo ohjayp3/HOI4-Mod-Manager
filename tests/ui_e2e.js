@@ -200,6 +200,15 @@ function startServer(ws, md, base, env = {}) {
     await page.keyboard.press("Enter");
     await page.waitForSelector(".mod");
     ok(await page.isVisible("#panel-mods"), "Enter in a folder box checks and shows the Mods tab");
+    await page.waitForSelector("#playset-wrap:not([hidden])");
+    // The window opens inside the active playset (its mods only); "All mods" is the other way to look.
+    ok((await page.locator("#playset-select option:checked").innerText()) === "My Playset" && await page.isVisible("#active-tag"), "it opens in the active playset, tagged Active");
+    ok(await page.locator(".mod").count() === 2, "the active playset shows only its own mods");
+    ok((await page.innerText("#count")).includes("2 mods"), "the line under the title counts them");
+    ok((await page.locator(".ghead").evaluateAll((els) => els.map((e) => e.firstChild.textContent))).join("|") === "Needs attention|In this playset", "problems are grouped first, under headings");
+    ok(await page.locator(".group-list").count() === 2 && await page.locator(".group-list .mod").count() === 2, "each group is its own rounded list");
+    await page.selectOption("#playset-select", "all");
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 4);
     ok(await page.locator(".mod").count() === 4, "four rows after check");
     ok((await page.innerText("#summary-title")).includes("2 mods' launcher files need creating") && (await page.innerText("#summary-title")).includes("1 orphaned file"), "summary says what needs doing");
     ok(await page.locator(".mod .name", { hasText: "Beta <b>Mod</b>" }).count() === 1, "mod names are shown as text, not HTML");
@@ -208,10 +217,10 @@ function startServer(ws, md, base, env = {}) {
     // The launcher's active playset, read without changing anything.
     const launcherDb = path.join(path.dirname(md), "launcher-v2.sqlite");
     const dbBefore = fs.readFileSync(launcherDb);
-    await page.waitForSelector("#playset-wrap:not([hidden])");
     ok((await page.locator("#playset-select option:checked").innerText()) === "All mods"
-      && (await page.innerText("#playset-select")).includes("My Playset (active)") && (await page.innerText("#playset-select")).includes("Other"),
-      "the Playset box lists the playsets and marks the active one");
+      && (await page.locator("#playset-select optgroup[label='Active playset'] option").allInnerTexts()).join() === "My Playset"
+      && (await page.locator("#playset-select optgroup[label='Other playsets'] option").allInnerTexts()).join() === "Other",
+      "the Playset box lists the playsets, with the active one first");
     ok((await page.getAttribute("#playset-select", "title")).includes("launcher-v2.sqlite"), "the Playset box says which launcher database it uses");
     ok(await chipCount("on") === 1, "Turned on filter counts the mods switched on");
     // An On/Off switch on every row of a mod that's in the playset, readable without opening anything.
@@ -231,12 +240,26 @@ function startServer(ws, md, base, env = {}) {
     ok(await page.locator(".mod").count() === 1, "Turned on filter shows only those mods");
     await page.click(chip("on"));
     // Launcher health (Settings): the check only reads and lists what it found.
+    ok(await page.isHidden("#launcher-notice"), "no launcher-update chip when nothing failed");
     await tab("settings");
+    ok(await page.isHidden("#bar-search"), "the search belongs to the Mods tab only");
     await page.click("#health-check");
     await page.waitForFunction(() => document.querySelectorAll("#health-list li").length >= 3);
     const healthText = await page.innerText("#health-list");
     ok(healthText.includes("Launcher database") && healthText.includes("launcher-v2.sqlite") && healthText.includes("Paradox launcher"), "the launcher health check lists what it found");
     ok(await page.isVisible("#health-copy"), "details can be copied");
+    // The chip that appears when the launcher's own update failed (the answer is faked here), and where it leads.
+    await page.route("**/api/launcher-health", async (route) => {
+      const real = await route.fetch(); const body = await real.json();
+      await route.fulfill({ response: real, json: { ...body, updateProblem: "The Paradox launcher couldn't update itself." } });
+    });
+    await page.click("#health-check");
+    await page.waitForSelector("#launcher-notice:not([hidden])");
+    await page.unroute("**/api/launcher-health");
+    await tab("mods");
+    ok((await page.innerText("#launcher-notice")).includes("Launcher update failed") && (await page.getAttribute("#launcher-notice", "title")).includes("steam_api64"), "a failed launcher update shows a chip with the explanation");
+    await page.click("#launcher-notice");
+    ok(await page.isVisible("#panel-settings") && await page.isVisible("#health-check"), "the chip leads to the launcher health card");
     await tab("mods");
     // The Playset box: look at another playset, then back.
     await page.selectOption("#playset-select", { label: "Other" });
@@ -262,7 +285,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click(sw("Alpha Mod"));  // and back
     await page.waitForFunction(() => document.querySelector('[data-switch="100"]').getAttribute("aria-checked") === "false" && !document.querySelector("[data-switch][aria-disabled]"));
     ok(stateOf("Other", "ugc_100.mod") === "[(0,)]", "and back again");
-    await page.selectOption("#playset-select", { label: "My Playset (active)" });
+    await page.selectOption("#playset-select", { label: "My Playset" });
     await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
     ok(await page.locator("[data-switch]").count() === 2 && await page.isHidden("#playset-view-note"), "the active playset: its mods, with working switches");
     await page.selectOption("#playset-select", "all");

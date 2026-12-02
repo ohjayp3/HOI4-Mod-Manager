@@ -3,6 +3,7 @@ async function start() {
   for (const b of document.querySelectorAll("[data-browse]")) b.addEventListener("click", () => browse(b.dataset.browse));
   $("check").addEventListener("click", check);
   $("check-settings").addEventListener("click", () => { showTab("mods"); check(); });
+  $("launcher-notice").addEventListener("click", () => { showTab("settings"); $("health-check").scrollIntoView({ block: "center" }); });
   $("health-check").addEventListener("click", () => loadLauncherHealth(false));
   $("health-copy").addEventListener("click", copyHealth);
   $("go-settings").addEventListener("click", () => { showTab("settings"); $("workshop").focus(); });
