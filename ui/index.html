@@ -23,6 +23,7 @@
 /* @include css/14-toasts.css */
 /* @include css/15-top-bar-and-title.css */
 /* @include css/16-row-notes.css */
+/* @include css/17-details-panel.css */
 </style>
 </head>
 <body>
@@ -108,6 +109,9 @@
       <ul class="mods" id="mods"></ul>
       <div class="empty" id="empty" hidden></div>
     </section>
+
+    <!-- The details of the mod you clicked -->
+    <aside class="detail-panel glass" id="detail-panel" role="complementary" aria-labelledby="detail-title" hidden></aside>
   </section>
 
   <!-- History: undo past changes, and the activity log -->
@@ -223,10 +227,11 @@
 // @include js/06-playsets.js
 // @include js/07-health.js
 // @include js/08-render.js
-// @include js/09-tabs.js
-// @include js/10-actions.js
-// @include js/11-history.js
-// @include js/12-start.js
+// @include js/09-details-panel.js
+// @include js/10-tabs.js
+// @include js/11-actions.js
+// @include js/12-history.js
+// @include js/13-start.js
 </script>
 </body>
 </html>

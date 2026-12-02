@@ -1,7 +1,6 @@
 /* The On/Off switch at the right of a row (only when the launcher's playset could be read). The row
    itself is a button, so the switch is a sibling of it: buttons can't be nested. */
 ul.mods.with-switch .mod { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-ul.mods.with-switch .mod .more { grid-column: 1 / -1; }
 /* the same width on every row, so the names line up */
 .rowswitch-cell { width: 128px; padding-right: 16px; display: flex; align-items: center; justify-content: flex-end; gap: 14px; }
 .rowswitch-cell.dim { justify-content: center; color: var(--text-3); opacity: .6; }
@@ -28,3 +27,10 @@ ul.mods.with-switch .mod .more { grid-column: 1 / -1; }
   .rowswitch-cell .order { display: none; }
   .rowswitch { padding: 2px; }
 }
+
+/* the row's text: name and details each on their own line, cut off with ... when too long */
+.mod .name, .mod .meta { display: block; }
+.mod .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mod .meta { font-size: 12.5px; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mod .meta code { font-family: var(--mono); font-size: 12px; }
+.badges { display: inline-flex; align-items: center; gap: 6px; }

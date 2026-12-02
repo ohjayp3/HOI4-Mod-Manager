@@ -143,7 +143,7 @@ function renderList() {
   const list = $("mods");
   const empty = $("empty");
   $("list-card").hidden = !state.check;
-  if (!state.check) { list.replaceChildren(); return; }
+  if (!state.check) { list.replaceChildren(); renderPanel(); return; }
   renderListHead();
   const q = state.query.toLowerCase();
   const filter = FILTERS.find((f) => f.key === state.filter) || FILTERS[0];
@@ -184,27 +184,10 @@ function renderList() {
   let index = 0;
   const modItem = (m) => {
     index += 1;
-    const key = m.id + m.status;
-    const isOpen = state.open.has(key);
-    const moreId = `more-${index}`;
-    const more = el("div", { class: "more", id: moreId },
-      el("p", { text: m.details }),
-      el("p", { class: isVersionMismatch(m) ? "warn" : "", text: versionText(m) }),
-      m.oldLocation && m.status === "outdated" ? el("p", {}, "Currently points to ", el("code", { text: m.oldLocation })) : null,
-      m.problems.length ? el("p", { class: "warn", text: "Note: this mod's descriptor.mod is malformed. " + m.problems.join("; ") }) : null,
-      playsetLine(m),
-      baseLines(m),
-      conflictLines(m),
-      updateLines(m),
-      detailsOf(m) ? el("p", { text: `${fmtSize(detailsOf(m).size)} in ${detailsOf(m).files} file${detailsOf(m).files === 1 ? "" : "s"}` +
-        (detailsOf(m).updated ? (m.local ? `, last changed ${fmtDate(detailsOf(m).updated)}`
-          : `, last updated ${fmtDate(detailsOf(m).updated)}` + (detailsOf(m).updatedFrom === "steam" ? " (Steam's record)" : " (its newest file)")) : "") }) : null,
-      detailsOf(m) && detailsOf(m).error ? el("p", { class: "warn", text: `Some of this mod's files couldn't be read, so its size and conflicts may be incomplete: ${detailsOf(m).error}` }) : null,
-      el("p", {}, "File: ", el("code", { text: m.file })));
+    const isOpen = state.selected === modKey(m);
     const d = detailsOf(m);
-    const item = el("li", { class: `mod${isOpen ? " open" : ""}`, "data-s": m.status },
-      el("button", { type: "button", "aria-expanded": String(isOpen), "aria-controls": moreId,
-        onclick: () => { state.open.has(key) ? state.open.delete(key) : state.open.add(key); renderList(); } },
+    const item = el("li", { class: `mod${isOpen ? " sel" : ""}`, "data-s": m.status, "data-key": modKey(m) },
+      el("button", { type: "button", "aria-expanded": String(isOpen), "aria-controls": "detail-panel", onclick: () => selectMod(m) },
         thumbFor(m),
         el("span", { class: "text" }, el("span", { class: "name", text: m.name }),
           el("span", { class: "meta" }, el("code", { text: m.local ? m.file : m.id }),
@@ -213,8 +196,7 @@ function renderList() {
         el("span", { class: "badges" }, versionNote(m), flags(m),
           m.status === "ok" ? null : el("span", { class: "pill", text: STATUS_TEXT[m.status] || m.status })),
         svg("chev", "chev")),
-      state.playset ? switchCell(m) : null,
-      more);
+      state.playset ? switchCell(m) : null);
     return item;
   };
   // Problems first, then the rest. The headings only appear when there is something to separate.
@@ -228,10 +210,13 @@ function renderList() {
     title ? el("h3", { class: "ghead", id: `ghead-${groupNo}` }, title, " ", el("small", { text: String(items.length) })) : null,
     el("ul", { class: "group-list", "aria-labelledby": title ? `ghead-${groupNo++}` : null }, items.map(modItem)))));
   list.classList.toggle("with-switch", !!state.playset);
+  renderPanel();
   if (state.focusSwitch) {
     // Only when the keyboard focus was lost with the old list; never pull it away from where the user went.
     const lost = !document.activeElement || document.activeElement === document.body;
-    const again = [...list.querySelectorAll("[data-switch]")].find((b) => b.dataset.switch === state.focusSwitch);
+    const inPanel = state.focusSwitch.startsWith("panel:");
+    const again = inPanel ? document.querySelector("[data-panel-switch]")
+      : [...list.querySelectorAll("[data-switch]")].find((b) => b.dataset.switch === state.focusSwitch);
     if (again && lost) again.focus();
     if (again || !lost) state.focusSwitch = null;
   }
@@ -243,7 +228,7 @@ function renderSummary() {
   const fixN = (c.missing || 0) + (c.outdated || 0);
   const orphanN = c.orphan || 0;
   for (const b of document.querySelectorAll("#history-list .btn")) b.disabled = state.busy || state.closed || !state.historyFolder;
-  for (const b of document.querySelectorAll("[data-switch]")) {
+  for (const b of document.querySelectorAll("[data-switch], [data-panel-switch]")) {
     if (state.busy || state.playsetLoading || state.closed) b.setAttribute("aria-disabled", "true"); else b.removeAttribute("aria-disabled");
   }
   // Folders can be changed while a check runs (its answer is then dropped), not during a fix or undo.

@@ -8,7 +8,8 @@
 .topbar .tab[aria-selected="true"] { color: var(--bg); background: var(--text); box-shadow: none; }
 .bar-space { flex: 1; }
 .topbar .local-chip { margin-left: 0; }
-.topbar .search { margin-left: 0; width: 250px; }
+.topbar .search { margin-left: 0; flex: 1 1 120px; min-width: 0; max-width: 250px; width: auto; }
+.topbar .search .input { min-width: 0; width: 100%; }
 .topbar .search .input { background: transparent; border: 0; box-shadow: none; }
 .launcher-chip {
   display: inline-flex; align-items: center; gap: 8px; padding: 8px 15px; border-radius: 999px; cursor: pointer;

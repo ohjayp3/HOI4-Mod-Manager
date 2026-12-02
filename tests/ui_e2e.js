@@ -248,10 +248,10 @@ function startServer(ws, md, base, env = {}) {
     ok(await page.locator(`${rowOf("Beta <b>Mod</b>")} [data-switch]`).count() === 0 && (await page.innerText(`${rowOf("Beta <b>Mod</b>")} .rowswitch-cell`)) === "–", "a mod that isn't in the playset has no switch");
     ok(await chipCount("off") === 1, "Turned off filter counts the mods switched off");
     await page.click(`${rowOf("Gamma Mod")} > button`);
-    ok((await page.innerText(`${rowOf("Gamma Mod")} .more`)).includes('In your playset "My Playset", but turned off'), "a mod that's off says so");
+    ok((await page.innerText("#detail-panel")).includes('In your playset "My Playset", but turned off'), "a mod that's off says so");
     await page.click(`${rowOf("Gamma Mod")} > button`);
     await page.click(`${rowOf("Beta <b>Mod</b>")} > button`);
-    ok((await page.innerText(`${rowOf("Beta <b>Mod</b>")} .more`)).includes("Not in your playset"), "a mod not in the playset says so");
+    ok((await page.innerText("#detail-panel")).includes("Not in your playset"), "a mod not in the playset says so");
     await page.click(`${rowOf("Beta <b>Mod</b>")} > button`);
     ok((await page.innerText("#playset-note")).includes("Missing Mod"), "playset mods that aren't downloaded are listed");
     await page.click(chip("on"));
@@ -288,7 +288,7 @@ function startServer(ws, md, base, env = {}) {
     ok((await page.innerText("#playset-view-note")).includes("isn't your active playset") && (await page.innerText("#playset-note")).includes("Other Missing Mod"), "it says it isn't the active one, and lists its mods that aren't downloaded");
     ok(await chipCount("all") === 2 && await chipCount("on") === 1 && await chipCount("off") === 1, "the filter counts are for that playset");
     await page.click(`${rowOf("Alpha Mod")} > button`);
-    ok((await page.innerText(`${rowOf("Alpha Mod")} .more`)).includes("not your active one"), "the details name the playset too");
+    ok((await page.innerText("#detail-panel")).includes("not your active one"), "the details name the playset too");
     await page.click(`${rowOf("Alpha Mod")} > button`);
     ok(Buffer.compare(dbBefore, fs.readFileSync(launcherDb)) === 0, "just looking at another playset leaves the launcher's database untouched");
     // Switch a mod in that other playset: only that playset changes.
@@ -329,6 +329,31 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click("#sheet-buttons .primary");
     await page.waitForFunction(() => document.getElementById("toasts").textContent.includes("put back"));
     ok(enabledIn("ugc_300.mod") === "[(0,)]", "undo turns it off again");
+    // The details panel: opens on a click, has the same switch, closes with Esc or its button.
+    await tab("mods");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    ok(await page.isVisible("#detail-panel") && await page.getAttribute(`${rowOf("Gamma Mod")} > button`, "aria-expanded") === "true", "clicking a mod opens the details panel");
+    ok((await page.innerText("#detail-panel h3")) === "Gamma Mod" && await page.locator(`${rowOf("Gamma Mod")}.sel`).count() === 1, "the panel names the mod and the row is marked");
+    await page.keyboard.press("Escape");
+    ok(await page.isHidden("#detail-panel") && await page.evaluate(() => { const li = document.activeElement.closest("li.mod"); return !!li && li.dataset.key.startsWith("300"); }), "Escape closes the panel and returns to the row");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    ok(await page.getAttribute("#detail-panel [data-panel-switch]", "aria-checked") === "false", "the panel has the same On/Off switch");
+    await page.waitForFunction(() => !document.querySelector("[data-switch][aria-disabled]"));
+    await page.focus("#detail-panel [data-panel-switch]");
+    await page.keyboard.press("Space");
+    await page.waitForFunction(() => document.querySelector("#detail-panel [data-panel-switch]") && document.querySelector("#detail-panel [data-panel-switch]").getAttribute("aria-checked") === "true" && !document.querySelector("[data-panel-switch][aria-disabled]"), null, { timeout: 15000 });
+    ok(enabledIn("ugc_300.mod") === "[(1,)]" && await page.getAttribute(sw("Gamma Mod"), "aria-checked") === "true", "the panel's switch changes the playset, and the list follows");
+    ok(await page.evaluate(() => document.activeElement && document.activeElement.hasAttribute("data-panel-switch")), "keyboard focus stays on the panel's switch");
+    await page.keyboard.press("Space");  // and back off
+    await page.waitForFunction(() => document.querySelector("#detail-panel [data-panel-switch]").getAttribute("aria-checked") === "false" && !document.querySelector("[data-panel-switch][aria-disabled]"), null, { timeout: 15000 });
+    ok(enabledIn("ugc_300.mod") === "[(0,)]", "and back again");
+    await page.click("#detail-close");
+    ok(await page.isHidden("#detail-panel"), "the close button closes it");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    await tab("history");
+    ok(await page.isHidden("#detail-panel"), "the panel belongs to the Mods tab");
+    await tab("mods");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
     // Using a switch must not open the row, or pull the cursor away from where you went next.
     await tab("mods");
     const notBusy = () => page.waitForFunction(() => document.querySelector("[data-switch]") && !document.querySelector("[data-switch][aria-disabled]"));
@@ -338,7 +363,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click(`${rowOf("Gamma Mod")} > button`);  // open the row
     await page.click(sw("Gamma Mod"));  // turns Gamma on
     await gammaIs(true);
-    ok(await page.locator(`${rowOf("Gamma Mod")}.open`).count() === 1, "clicking a switch doesn't close the row");
+    ok(await page.locator(`${rowOf("Gamma Mod")}.sel`).count() === 1, "clicking a switch doesn't close the details");
     await page.click(`${rowOf("Gamma Mod")} > button`);  // close it again
     await notBusy();
     await page.route("**/api/playset/set", async (route) => { await new Promise((r) => setTimeout(r, 1500)); await route.continue(); });  // keeps the change busy for a while
@@ -377,7 +402,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok(await page.locator(".mod").count() === 2, "conflict filter shows only those mods");
     ok(await page.locator(".flag[data-flag='conflict']").count() === 2, "conflicting mods carry a small conflict icon");
     await page.click(`${rowOf("Gamma Mod")} > button`);
-    ok((await page.innerText(`${rowOf("Gamma Mod")} .more`)).includes("common/ideas/shared.txt"), "conflict details name the shared file");
+    ok((await page.innerText("#detail-panel")).includes("common/ideas/shared.txt"), "conflict details name the shared file");
     await page.click(`${rowOf("Gamma Mod")} > button`);
     await page.click(chip("conflict"));
     ok((await page.getAttribute("#gamedir", "placeholder")).startsWith("Found automatically"), "game folder box says where the game was found");
@@ -385,7 +410,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok(await page.locator(flag("Beta <b>Mod</b>", "version")).count() === 1, "older mod gets a quiet version note (1.13.* on 1.14.8)");
     ok((await page.getAttribute(flag("Beta <b>Mod</b>", "version"), "title")).includes("older game version"), "the note explains itself");
     await page.click(`${rowOf("Alpha Mod")} > button`);
-    ok((await page.innerText(`${rowOf("Alpha Mod")} .more`)).includes("matches your game"), "details say the version matches");
+    ok((await page.innerText("#detail-panel")).includes("matches your game"), "details say the version matches");
     await page.click(`${rowOf("Alpha Mod")} > button`);
     ok(await chipCount("version") === 1, "mismatch count shown");
     await page.click(chip("version"));
@@ -402,7 +427,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.fill("#search", "");
 
     await page.click('.mod[data-s="missing"] > button');
-    ok(await page.isVisible('.mod.open .more'), "row expands to show details");
+    ok(await page.isVisible("#detail-panel") && (await page.innerText("#detail-panel")).includes("File: ugc_"), "clicking a row opens the details panel");
 
     await page.click("#prune");
     await page.waitForSelector("#scrim.show");
@@ -516,7 +541,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok(await page.locator(chip("conflict")).count() === 0, "conflict filter goes away once nothing conflicts");
     ok(await page.locator(flag("Gamma Mod", "conflict")).count() === 0, "a patch and its mod aren't flagged");
     await page.click(`${rowOf("Gamma Mod")} > button`);
-    ok((await page.innerText(`${rowOf("Gamma Mod")} .more`)).includes("Goes with Gamma Patch"), "the patch is explained");
+    ok((await page.innerText("#detail-panel")).includes("Goes with Gamma Patch"), "the patch is explained");
     await page.click(`${rowOf("Gamma Mod")} > button`);
     await page.unroute("**/api/details");
     // Libraries too big to compare say so instead of silently showing no conflicts.
@@ -560,11 +585,11 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click(chip("update"));
     ok(await page.locator(".mod").count() === 2, "update filter shows only those mods");
     await page.click(`${rowOf("Gamma Mod")} > button`);
-    ok((await page.innerText(`${rowOf("Gamma Mod")} .more`)).includes("judged from file dates"), "possible update explained");
+    ok((await page.innerText("#detail-panel")).includes("judged from file dates"), "possible update explained");
     await page.click(`${rowOf("Gamma Mod")} > button`);
     await page.click(`${rowOf("Alpha Mod")} > button`);
-    ok((await page.innerText(`${rowOf("Alpha Mod")} .more`)).includes("newer version is on the Steam Workshop"), "update explained");
-    ok(await page.locator(`${rowOf("Alpha Mod")} .more button:text-is("Open on Steam Workshop")`).count() === 1, "link to the Workshop page");
+    ok((await page.innerText("#detail-panel")).includes("newer version is on the Steam Workshop"), "update explained");
+    ok(await page.locator(`#detail-panel button:text-is("Open on Steam Workshop")`).count() === 1, "link to the Workshop page");
     await page.click(`${rowOf("Alpha Mod")} > button`);
     await tab("settings");
     await page.click("label:has(#app-updates)");
@@ -597,7 +622,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     const badge = await page.waitForSelector(flag("My Gamma Edit", "base"), { timeout: 5000 }).then(() => true, () => false);
     ok(badge, "base updated icon shown");
     await page.click(`${row} > button`);
-    const more = await page.innerText(`${row} .more`);
+    const more = await page.innerText("#detail-panel");
     ok(more.includes("Based on Gamma Mod") && more.includes("after you last changed this mod"), "based-on and its update explained");
     ok(!more.includes("Open on Steam Workshop"), "no Workshop link for your own mod");
     await page.click(`${row} > button`);

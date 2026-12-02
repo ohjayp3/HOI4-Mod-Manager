@@ -19,7 +19,6 @@
   .summary-actions { width: 100%; justify-content: stretch; }
   .summary-actions .btn { flex: 1 1 auto; }
   .search { margin-left: 0; width: 100%; }
-  .more { padding-left: 16px; }
   /* Icons and status go on a second line so the mod name keeps the full width. */
   .mod > button { grid-template-columns: 36px minmax(0, 1fr) 18px; column-gap: 10px; row-gap: 6px; }
   .mod > button > .thumb { grid-row: 1 / span 2; }
