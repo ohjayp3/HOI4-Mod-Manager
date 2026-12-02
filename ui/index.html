@@ -202,16 +202,20 @@
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
+<!-- How this page is put together: when the app serves it, every "@include" line below is replaced by that
+     file. All the js files share one scope (a function can live in any of them), and they are joined in the
+     order listed, so 00-core.js must stay first and 12-start.js (which starts the app) last. The css files
+     are joined in order too, so a later rule wins over an earlier one. Keep every file under ui/ listed. -->
 <script>
 // @include js/00-core.js
 // @include js/01-server.js
 // @include js/02-helpers.js
-// @include js/03-render.js
+// @include js/03-versions.js
 // @include js/04-details.js
 // @include js/05-online.js
 // @include js/06-playsets.js
 // @include js/07-health.js
-// @include js/08-list.js
+// @include js/08-render.js
 // @include js/09-tabs.js
 // @include js/10-actions.js
 // @include js/11-history.js

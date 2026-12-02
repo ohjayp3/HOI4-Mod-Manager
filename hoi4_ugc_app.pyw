@@ -1095,6 +1095,11 @@ _GONE_PAGE = (b"<!doctype html><meta charset=utf-8><title>HOI4 Mod Manager</titl
 
 
 _INCLUDE_RE = re.compile(rb"^[ \t]*(?://|/\*) @include ([A-Za-z0-9_./-]+?)(?: \*/)?[ \t]*$\n?", re.M)
+_INCLUDE_ANY = re.compile(rb"^[ \t]*(?://|/\*)[ \t]*@include", re.M)
+
+
+def _lf(data: bytes) -> bytes:
+    return data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
 
 
 def assemble_page(index_file: Path) -> bytes:
@@ -1111,10 +1116,13 @@ def assemble_page(index_file: Path) -> bytes:
         target = (base / relative).resolve()
         if base not in target.parents or not target.is_file():
             raise OSError(f"ui file missing or outside the ui folder: {relative}")
-        data = target.read_bytes()
+        data = _lf(target.read_bytes())
         return data if data.endswith(b"\n") else data + b"\n"
 
-    return _INCLUDE_RE.sub(include, index_file.read_bytes())
+    page = _INCLUDE_RE.sub(include, _lf(index_file.read_bytes()))  # (line endings first, so a CRLF copy still works)
+    if _INCLUDE_ANY.search(page):
+        raise OSError("an @include line in ui/index.html wasn't understood (no spaces, one file name per line)")
+    return page
 
 
 def page_and_csp() -> Tuple[bytes, str]:

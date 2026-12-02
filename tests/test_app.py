@@ -134,12 +134,23 @@ class SecurityTests(ServerTestCase):
             with self.assertRaises(OSError):
                 app.assemble_page(ui / "index.html")
 
+    def test_a_marker_that_is_not_understood_is_an_error_not_a_silent_gap(self):
+        ui = Path(self.tmp.name) / "ui_bad"
+        (ui / "js").mkdir(parents=True)
+        (ui / "js" / "a.js").write_text("const a = 1;\n", encoding="utf-8")
+        for marker in ("// @include js/a.js and more", "// @include js/a js", "//@include js/a.js"):
+            (ui / "index.html").write_text(f"<script>\n{marker}\n</script>\n", encoding="utf-8")
+            with self.assertRaises(OSError):
+                app.assemble_page(ui / "index.html")
+        (ui / "index.html").write_bytes(b"<script>\r\n// @include js/a.js\r\n</script>\r\n")  # CRLF markers work
+        self.assertEqual(app.assemble_page(ui / "index.html"), b"<script>\nconst a = 1;\n</script>\n")
+
     def test_every_real_include_exists_and_none_is_left_over(self):
         page = app.assemble_page(app.UI_FILE)
-        self.assertNotIn(b"@include", page)
+        self.assertIsNone(re.search(rb"^[ \t]*(?://|/\*) @include", page, re.M))  # no marker line is left over
         files = {p.relative_to(app.UI_FILE.parent).as_posix() for p in app.UI_FILE.parent.rglob("*") if p.is_file()}
-        included = set(re.findall(rb"@include ([\w./-]+?)(?: \*/)?\s*$", app.UI_FILE.read_bytes(), re.M))
-        self.assertEqual({i.decode() for i in included}, files - {"index.html"})  # no file is forgotten, none is missing
+        included = [i.decode() for i in re.findall(rb"^[ \t]*(?://|/\*) @include ([\w./-]+?)(?: \*/)?\s*$", app.UI_FILE.read_bytes(), re.M)]
+        self.assertEqual(sorted(included), sorted(files - {"index.html"}))  # every file once: none forgotten, none twice
 
     def test_script_hash_matches_browser_for_windows_line_endings(self):
         # A Windows checkout may give ui/index.html CRLF line endings; browsers hash the
@@ -155,6 +166,8 @@ class SecurityTests(ServerTestCase):
             status, page, res = self.request("GET", "/", custom=False)
         self.assertEqual(status, 200)
         self.assertNotIn(b"\r", page)
+        self.assertIn(b"function check", page)  # the app's code really is in the page, not just left-over include lines
+        self.assertIn(b"--bg:", page)  # and so are the styles
         script = re.search(rb"<script>(.*?)</script>", page, re.DOTALL).group(1)
         digest = base64.b64encode(hashlib.sha256(script).digest()).decode()
         self.assertIn(f"'sha256-{digest}'", res.getheader("Content-Security-Policy"))

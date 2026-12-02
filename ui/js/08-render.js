@@ -1,3 +1,4 @@
+/* ---------- rendering: the playset box, the mod list and the summary ---------- */
 function renderPlaysetInfo() {
   const chip = $("playset-chip"), note = $("playset-note"), viewNote = $("playset-view-note"), wrap = $("playset-wrap"), info = state.playsetInfo;
   chip.hidden = !info || !info.found;

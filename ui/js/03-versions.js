@@ -1,4 +1,4 @@
-/* ---------- rendering ---------- */
+/* ---------- game version text ---------- */
 /* Game version compatibility */
 function versionText(m) {
   const game = state.check && state.check.game ? state.check.game.version : null;
