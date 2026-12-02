@@ -2130,21 +2130,58 @@ class PlaysetSwitchTests(unittest.TestCase):
     def test_a_clock_set_back_does_not_put_new_backups_before_old_ones(self):
         folder = self.folder()
         folder.mkdir(parents=True)
-        (folder / "20991231-120000.json").write_text("{}", encoding="utf-8")  # as if the clock was an hour ahead before
-        self.assertEqual(hoi4_ugc._run_stamp(folder), "20991231-120000")
+        hour_ahead = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() + 3600))  # the clock was an hour ahead before
+        (folder / f"{hour_ahead}.json").write_text("{}", encoding="utf-8")
+        self.assertEqual(hoi4_ugc._run_stamp(folder), hour_ahead)
         self.assertEqual(hoi4_ugc._run_stamp(folder / "missing"), time.strftime("%Y%m%d-%H%M%S"))  # no folder yet
         record = self.switch({"ugc_1.mod": (True, False)})
-        self.assertTrue(record.id.startswith("20991231-120000-"), record.id)  # sorts after the older one
+        self.assertTrue(record.id.startswith(hour_ahead + "-"), record.id)  # sorts after the older one
         self.assertEqual(hoi4_ugc.list_playset_history(self.mod_dir)[0].id, record.id)  # and is listed as the newest
+
+    def test_odd_or_far_future_names_do_not_hold_the_names_in_the_future(self):
+        folder = self.folder()
+        folder.mkdir(parents=True)
+        for name in ("20991231-120000.json", "99999999-999999.json", "x123456789-1234567y.json", "20261301-000000.bak"):
+            (folder / name).write_text("{}", encoding="utf-8")
+        got = hoi4_ugc._run_stamp(folder)
+        self.assertEqual(got[:2], "20")
+        self.assertLess(got, "20990101-000000")  # none of them counted
+        self.assertLessEqual(abs(time.mktime(time.strptime(got, "%Y%m%d-%H%M%S")) - time.time()), 5)
+
+    def test_the_newest_copies_are_kept_while_the_clock_is_behind(self):
+        folder = self.folder()
+        folder.mkdir(parents=True)
+        hour_ahead = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() + 3600))
+        (folder / f"{hour_ahead}.json").write_text("{}", encoding="utf-8")
+        (folder / f"{hour_ahead}.sqlite.bak").write_bytes(b"old")
+        with mock.patch.object(hoi4_ugc, "MAX_PLAYSET_DB_BACKUPS", 2):
+            records = [self.switch({"ugc_1.mod": (i % 2 == 0, i % 2 == 1)}) for i in range(3)]
+        left = sorted(p.name for p in folder.glob("*.sqlite.bak"))
+        self.assertEqual(left, sorted(f"{r.id}.sqlite.bak" for r in records[1:]))  # the two newest; the old one went
+
+    def test_ugc_runs_use_the_same_ordering(self):
+        mod_dir = Path(self.tmp.name) / "mod_for_runs"
+        root = mod_dir / hoi4_ugc.BACKUP_DIR_NAME
+        hour_ahead = time.strftime("%Y%m%d-%H%M%S", time.localtime(time.time() + 3600))
+        (root / hour_ahead).mkdir(parents=True)  # an earlier run's folder
+        self.assertEqual(hoi4_ugc.Backup(mod_dir, dry_run=True).stamp, hour_ahead)
+        (root / hour_ahead).rmdir()
+        self.assertEqual(hoi4_ugc.Backup(mod_dir, dry_run=True).stamp, time.strftime("%Y%m%d-%H%M%S"))
 
     @unittest.skipUnless(os.name == "nt", "asks Windows for its process list")
     def test_windows_process_list_without_tasklist(self):
         names = hoi4_ugc._windows_process_names()
         self.assertIsNotNone(names)
         self.assertTrue(any(n.lower().startswith("python") for n in names), names[:10])
-        with mock.patch("subprocess.run", side_effect=OSError("tasklist is blocked")):
-            found = hoi4_ugc._program_names()  # falls back to the direct list
+        found = hoi4_ugc._program_names()
         self.assertTrue(found and any(n.startswith("python") for n in found))
+        with mock.patch.object(hoi4_ugc, "_windows_process_names", return_value=None), \
+                mock.patch("subprocess.run", side_effect=OSError("tasklist is blocked")):
+            self.assertIsNone(hoi4_ugc._program_names())  # nothing could be listed: unknown, so switching is refused
+        csv = b'"System","4","Services","0","100 K"\r\n"Paradox Launcher.exe","5","Console","1","9 K"\r\n'
+        fake = types.SimpleNamespace(returncode=0, stdout=csv)
+        with mock.patch.object(hoi4_ugc, "_windows_process_names", return_value=None), mock.patch("subprocess.run", return_value=fake):
+            self.assertIn("paradox launcher.exe", hoi4_ugc._program_names())  # the tasklist fallback still works
 
     def test_launcher_running_check(self):
         self.quiet.stop()
