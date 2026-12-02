@@ -1,5 +1,16 @@
 # HOI4 Mod Manager
 
+## Getting started in five lines
+
+1. Download **HOI4ModManager.exe** from the [Releases](../../releases/latest) page and double-click it (no install needed).
+2. Windows may warn "unknown publisher" the first time: click **More info**, then **Run anyway**.
+3. It checks your Workshop mods straight away. If it says some launcher files are missing or behind, press the button to update them (a backup is made first, and every change can be undone in the **History** tab).
+4. Pick a playset to see its mods and use the **On / Off** switches (close the Paradox launcher first).
+5. Something odd? **Settings > Launcher health > Check my launcher setup**, then **Copy details** to paste into a bug report.
+
+The rest of this page explains everything in more detail.
+
+
 A small app that looks after your Hearts of Iron IV mods: it keeps your Steam Workshop mods visible in the Paradox launcher, shows your own mods too, and warns about mods made for another game version, mods that may conflict, and (if you switch it on) Workshop updates. Everything it changes can be undone. (Formerly called HOI4 Workshop Checker.)
 
 At its core, it creates `ugc_<id>.mod` files for the Workshop mods you have downloaded, so the launcher picks them all up.
@@ -214,3 +225,7 @@ python packaging/build_exe.py
 ```
 
 The result is `dist\HOI4ModManager.exe`.
+
+## Licence
+
+MIT. See the [LICENSE](LICENSE) file. You may use, change and share this software as long as you keep the copyright notice.
