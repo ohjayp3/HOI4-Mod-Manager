@@ -1,6 +1,7 @@
 /* ---------- tabs ---------- */
 function showTab(name) {
   state.tab = name;
+  document.body.dataset.tab = name;
   for (const t of document.querySelectorAll(".tab")) {
     const on = t.dataset.tab === name;
     t.setAttribute("aria-selected", String(on));

@@ -2,7 +2,7 @@
 .flag { width: 26px; height: 26px; border-radius: 50%; display: inline-grid; place-items: center; flex: none;
   color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); border: 1px solid color-mix(in srgb, var(--c) 35%, transparent); }
 .flag svg { width: 15px; height: 15px; }
-.flag[data-s="version"], .flag[data-s="base"], .flag[data-s="descriptor"] { --c: var(--fix); }
+.flag[data-s="base"], .flag[data-s="descriptor"] { --c: var(--fix); }
 .flag[data-s="gone"] { --c: var(--other); }
 .thumb { width: 44px; height: 44px; border-radius: 10px; object-fit: cover; display: block; border: 1px solid var(--glass-border); background: var(--field); }
 .thumb.ph { display: grid; place-items: center; font: 600 17px/1 var(--display); color: var(--text-2);

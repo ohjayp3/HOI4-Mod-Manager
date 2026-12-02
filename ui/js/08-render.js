@@ -117,9 +117,12 @@ function renderFilters() {
 
 /* Small icons on a row for things worth a look; the full story is in the details. */
 // A quiet grey note instead of a warning triangle: most mods made for another version still work.
+// (Narrow windows show just its icon.)
 function versionNote(m) {
   if (!isVersionMismatch(m) || !m.supportedVersion) return null;
-  return el("span", { class: "note", title: versionText(m) }, svg("info"), `Made for ${m.supportedVersion.replace(/\.\*$/, "")}`);
+  const version = m.supportedVersion.replace(/\.\*$/, "");
+  return el("span", { class: "note", role: "img", title: versionText(m), "aria-label": `Other game version: made for ${version}` },
+    svg("info"), el("span", { class: "note-text", text: `Made for ${version}` }));
 }
 function flags(m) {
   const out = [];

@@ -5,6 +5,8 @@ async function start() {
   $("check-settings").addEventListener("click", () => { showTab("mods"); check(); });
   $("launcher-notice").addEventListener("click", () => { showTab("settings"); $("health-check").scrollIntoView({ block: "center" }); $("health-check").focus(); });
   window.addEventListener("resize", () => fitTitleSelect($("playset-select")));
+  document.body.dataset.tab = state.tab;
+  if (window.ResizeObserver) new ResizeObserver(() => document.documentElement.style.setProperty("--bar-h", $("summary").offsetHeight + "px")).observe($("summary"));
   $("outside-note").addEventListener("click", () => { state.view = "all"; state.viewIsAuto = false; state.filter = "attention"; renderList(); });
   $("health-check").addEventListener("click", () => loadLauncherHealth(false));
   $("health-copy").addEventListener("click", copyHealth);

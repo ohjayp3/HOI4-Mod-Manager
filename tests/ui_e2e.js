@@ -613,6 +613,16 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
       ok(!wide, `no sideways scrolling on a narrow window (${name} tab)`);
     }
     await tab("mods");
+    const bar = await page.evaluate(() => { const r = document.getElementById("summary").getBoundingClientRect(); return { left: r.left, right: r.right, bottom: r.bottom, width: innerWidth, height: innerHeight, pos: getComputedStyle(document.getElementById("summary")).position }; });
+    ok(bar.pos === "fixed" && bar.left >= 0 && bar.right <= bar.width + 0.5 && bar.bottom <= bar.height, `the floating bar stays inside a narrow window (${Math.round(bar.left)}..${Math.round(bar.right)} of ${bar.width})`);
+    const room = await page.waitForFunction(() => { const bh = document.getElementById("summary").offsetHeight; return bh > 0 && parseFloat(getComputedStyle(document.querySelector(".app")).paddingBottom) >= bh; }, null, { timeout: 5000 }).then(() => true, () => false);
+    ok(room, "there's room under the list for the bar, even in a narrow window");
+    await tab("history");
+    ok(await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".app")).paddingBottom) < 100), "no empty gap at the bottom of the other tabs");
+    await tab("mods");
+    await page.emulateMedia({ forcedColors: "active" });
+    ok(await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".rowswitch .track")).borderTopWidth) >= 2), "switches keep a visible outline in Windows High Contrast");
+    await page.emulateMedia({ forcedColors: "none" });
     await page.evaluate(() => { for (const n of document.querySelectorAll(".mod .name")) n.textContent += " with a long realistic name"; });
     const nameWidths = await page.$$eval(".mod .name", (els) => els.map((e) => e.getBoundingClientRect().width));
     ok(nameWidths.length > 0 && Math.min(...nameWidths) > 150, `mod names keep their width on a phone (${nameWidths.map(Math.round).join(", ")} px)`);

@@ -1,0 +1,4 @@
+/* ---------- quiet notes on a row ---------- */
+.badges .note { display: inline-flex; align-items: center; gap: 5px; color: var(--text-3); font-size: 13px; white-space: nowrap; }
+.badges .note svg { width: 14px; height: 14px; }
+@media (max-width: 760px) { .badges .note .note-text { display: none; } }  /* narrow window: just the icon (its tooltip has the words) */

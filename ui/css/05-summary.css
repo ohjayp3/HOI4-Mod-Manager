@@ -1,7 +1,6 @@
 /* what needs doing: a floating bar at the bottom of the window */
 .summary {
-  position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 6;
-  width: min(1060px, calc(100% - 32px)); border-radius: 30px;
+  position: fixed; left: 16px; right: 16px; bottom: 22px; margin: 0 auto; max-width: 1060px; z-index: 6; border-radius: 30px;
   display: flex; align-items: center; gap: 8px 18px; flex-wrap: wrap; padding: 12px 12px 12px 26px;
 }
 .summary-text { flex: 1 1 260px; min-width: 0; }
@@ -9,7 +8,9 @@
 .summary p { margin: 1px 0 0; color: var(--text-2); font-size: 13.5px; }
 .summary[data-s] h2 { color: var(--text); }
 .summary-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
-.app { padding-bottom: 170px; }
+/* room under the list for the bar (its real height is measured by the page); none on the other tabs */
+body[data-tab="mods"] .app { padding-bottom: calc(var(--bar-h, 90px) + 56px); }
+html { scroll-padding-bottom: calc(var(--bar-h, 90px) + 40px); }
 .title-tools { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 @media (max-width: 760px) { .summary { border-radius: 24px; padding: 14px 16px; } }
 

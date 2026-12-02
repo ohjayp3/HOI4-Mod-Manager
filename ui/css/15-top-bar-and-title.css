@@ -1,6 +1,6 @@
 /* ---------- top bar, large playset title, grouped list ---------- */
-:root { --switch-on: #30c35d; --switch-off: rgba(120, 120, 135, 0.38); }
-@media (prefers-color-scheme: dark) { :root { --switch-on: #3ad06a; --switch-off: rgba(150, 150, 170, 0.4); } }
+:root { --switch-on: #30c35d; --switch-off: rgba(105, 105, 125, 0.5); }
+@media (prefers-color-scheme: dark) { :root { --switch-on: #3ad06a; --switch-off: rgba(150, 150, 170, 0.45); } }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .topbar { display: flex; align-items: center; gap: 12px; margin-bottom: 26px; flex-wrap: wrap; }
 .topbar .tabs { margin: 0; padding: 4px; }
@@ -49,4 +49,5 @@ ul.group-list {
   background: var(--glass); border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow);
   -webkit-backdrop-filter: blur(20px) saturate(160%); backdrop-filter: blur(20px) saturate(160%);
 }
+@media (max-width: 560px) { ul.group-list { padding: 2px; border-radius: 20px; } .mod > button { padding: 10px 4px 10px 10px; } }
 @media (max-width: 760px) { .big-title { font-size: 30px; } .topbar .search { width: 100%; } }
