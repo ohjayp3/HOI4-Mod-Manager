@@ -207,6 +207,24 @@ function startServer(ws, md, base, env = {}) {
     ok((await page.innerText("#count")).includes("2 mods"), "the line under the title counts them");
     ok((await page.locator(".ghead").evaluateAll((els) => els.map((e) => e.firstChild.textContent))).join("|") === "Needs attention|In this playset", "problems are grouped first, under headings");
     ok(await page.locator(".group-list").count() === 2 && await page.locator(".group-list .mod").count() === 2, "each group is its own rounded list");
+    ok((await page.innerText("#outside-note")).includes("2 more need attention outside this playset"), "mods needing attention outside the playset are pointed out");
+    await page.fill("#search", "beta");
+    await page.waitForSelector("#empty:not([hidden])");
+    ok((await page.innerText("#empty")).includes("1 downloaded mod outside this playset match"), "a search that only matches outside the playset says so");
+    await page.click("#empty .btn");
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 1);
+    ok((await page.locator("#playset-select option:checked").innerText()) === "All mods", "and offers to search all mods");
+    await page.fill("#search", "");
+    await page.selectOption("#playset-select", { label: "My Playset" });
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
+    // The big title never makes the page wider than the window, even for a very long name, and it keeps its width across tabs.
+    const wide = await page.evaluate(() => { const s = document.getElementById("playset-select"); s.options[s.selectedIndex].text = "A very long playset name ".repeat(5); fitTitleSelect(s); return document.documentElement.scrollWidth > innerWidth; });
+    ok(wide === false, "a very long playset name doesn't make the page scroll sideways");
+    await page.evaluate(() => { const s = document.getElementById("playset-select"); s.options[s.selectedIndex].text = "My Playset"; fitTitleSelect(s); });
+    const w1 = await page.evaluate(() => document.getElementById("playset-select").getBoundingClientRect().width);
+    await tab("settings"); await page.evaluate(() => renderList()); await tab("mods");
+    const w2 = await page.evaluate(() => document.getElementById("playset-select").getBoundingClientRect().width);
+    ok(w1 > 60 && Math.abs(w1 - w2) < 2, "the title keeps its width when the list is redrawn on another tab");
     await page.selectOption("#playset-select", "all");
     await page.waitForFunction(() => document.querySelectorAll(".mod").length === 4);
     ok(await page.locator(".mod").count() === 4, "four rows after check");

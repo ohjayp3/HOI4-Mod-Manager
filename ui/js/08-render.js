@@ -1,10 +1,12 @@
 /* ---------- rendering: the playset box, the mod list and the summary ---------- */
 // The big playset title is a drop-down that would otherwise be as wide as its longest entry; fit it to the chosen name.
 function fitTitleSelect(select) {
+  if (!select || select.offsetParent === null) return;  // on another tab it can't be measured: keep the last width
   const probe = el("span", { class: "title-probe", text: select.options[select.selectedIndex] ? select.options[select.selectedIndex].text : "" });
   select.parentNode.append(probe);
-  select.style.width = Math.ceil(probe.getBoundingClientRect().width) + 34 + "px";
+  const wanted = Math.ceil(probe.getBoundingClientRect().width) + 34;
   probe.remove();
+  if (wanted > 34) select.style.width = `min(${wanted}px, 100%)`;  // (never wider than the window)
 }
 
 function renderPlaysetInfo() {
@@ -24,7 +26,9 @@ function renderPlaysetInfo() {
   const listings = info.listings || [];
   const activeId = (listings.find((l) => l.id === info.playsetId) || listings.find((l) => l.active) || {}).id || "all";
   // The window opens inside your active playset; "All mods" is the other way to look.
-  if (!state.view || (state.view !== "all" && !listings.some((l) => l.id === state.view))) state.view = activeId;
+  if (!state.view || state.viewIsAuto || (state.view !== "all" && !listings.some((l) => l.id === state.view))) {
+    state.view = activeId; state.viewIsAuto = true;  // (until you pick one yourself)
+  }
   const select = $("playset-select");
   const signature = JSON.stringify(listings.map((l) => [l.id, l.name, l.active]));
   if (select.dataset.signature !== signature) {  // only rebuilt when the playsets changed (keeps an open box open)
@@ -142,6 +146,12 @@ function renderList() {
     .filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q));
   sortMods(mods);
   const total = inView.length;
+  const viewNow = currentView();
+  const outside = viewNow && viewNow.only ? state.check.mods.filter((m) => !viewNow.mods[m.id]) : [];
+  const outsideAttention = outside.filter((m) => ATTENTION.includes(m.status)).length;
+  const outsideNote = $("outside-note");
+  outsideNote.hidden = !outsideAttention;
+  outsideNote.textContent = outsideAttention ? `${outsideAttention} more need${outsideAttention === 1 ? "s" : ""} attention outside this playset` : "";
   const otherVersion = inView.filter(isVersionMismatch).length;
   $("count").textContent = (mods.length === total ? `${total} mods` : `${mods.length} of ${total} mods`) +
     (otherVersion ? ` · ${otherVersion} made for another game version` : "");
@@ -155,8 +165,14 @@ function renderList() {
       empty.replaceChildren(el("h3", { text: "Nothing needs attention" }), el("p", { text: "Every mod is fine. Pick All to see them." }));
     } else if (!total && currentView() && currentView().only) {
       empty.replaceChildren(el("h3", { text: "No mods here" }), el("p", { text: "None of this playset's mods are in your list." }));
-    } else empty.replaceChildren(el("h3", { text: total ? "No mods match" : "No mods found" }),
-      el("p", { text: total ? "Try another search or filter." : "Subscribe to mods on the Steam Workshop, let Steam download them, then check again." }));
+    } else {
+      const matchesOutside = q ? outside.filter((m) => m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q)).length : 0;
+      empty.replaceChildren(el("h3", { text: total ? "No mods match" : "No mods found" }),
+        el("p", { text: total ? "Try another search or filter." : "Subscribe to mods on the Steam Workshop, let Steam download them, then check again." }),
+        matchesOutside ? el("p", {}, `${matchesOutside} downloaded mod${matchesOutside === 1 ? "" : "s"} outside this playset match. `,
+          el("button", { class: "btn", type: "button", text: "Search all mods",
+            onclick: () => { state.view = "all"; state.viewIsAuto = false; state.filter = "all"; renderList(); } })) : null);
+    }
   }
   let index = 0;
   const modItem = (m) => {
@@ -199,9 +215,10 @@ function renderList() {
   const groups = attention.length && rest.length
     ? [["Needs attention", attention], [view && view.only ? "In this playset" : "Everything else", rest]]
     : [[null, mods]];
+  let groupNo = 0;
   list.replaceChildren(...groups.filter(([, items]) => items.length).map(([title, items]) => el("li", { class: "group" },
-    title ? el("h3", { class: "ghead" }, title, el("small", { text: String(items.length) })) : null,
-    el("ul", { class: "group-list" }, items.map(modItem)))));
+    title ? el("h3", { class: "ghead", id: `ghead-${groupNo}` }, title, " ", el("small", { text: String(items.length) })) : null,
+    el("ul", { class: "group-list", "aria-labelledby": title ? `ghead-${groupNo++}` : null }, items.map(modItem)))));
   list.classList.toggle("with-switch", !!state.playset);
   if (state.focusSwitch) {
     // Only when the keyboard focus was lost with the old list; never pull it away from where the user went.

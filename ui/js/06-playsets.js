@@ -19,7 +19,7 @@ function isOff(m) { const p = playsetOf(m); return !!(p && !p.enabled); }
 async function loadPlayset() {
   if (!state.check) { state.focusSwitch = null; return; }
   const id = state.check.checkId;
-  state.playset = null; state.playsetInfo = null; state.playsetLoading = true;
+  state.playsetLoading = true;  // (the previous playset stays on screen meanwhile, so the list doesn't jump)
   renderSummary();  // greys the switches that are still showing, until the new state is read
   let res = null;
   try { res = await api("/api/playset", { checkId: id }); }

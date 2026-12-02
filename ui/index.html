@@ -42,6 +42,7 @@
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 3 19h18L12 4Z"/><path d="M12 10v4.5M12 17.2v.1"/></svg>
     <span>Launcher update failed</span>
   </button>
+  <span class="sr-only" role="status" id="launcher-notice-live"></span>
   <div class="search glass" id="bar-search" role="search">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
     <input id="search" class="input" type="search" placeholder="Search mods" aria-label="Search mods">
@@ -76,15 +77,14 @@
         <div class="titleblock">
           <h2 class="big-title">
             <span id="title-static">Your mods</span>
-            <label id="playset-wrap" hidden><span class="sr-only">Playset to show</span>
-              <select id="playset-select" aria-label="Playset to show"></select>
-            </label>
+            <span id="playset-wrap" hidden><select id="playset-select" aria-label="Playset to show"></select></span>
             <span class="active-tag" id="active-tag" hidden>Active</span>
           </h2>
           <div class="subline">
             <span class="game-chip" id="game-chip"></span>
             <span class="game-chip" id="playset-chip" hidden></span>
             <span class="count" id="count" aria-live="polite"></span>
+            <button type="button" class="link-btn" id="outside-note" hidden></button>
           </div>
         </div>
         <div class="title-tools">

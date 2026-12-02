@@ -3,12 +3,14 @@ async function start() {
   for (const b of document.querySelectorAll("[data-browse]")) b.addEventListener("click", () => browse(b.dataset.browse));
   $("check").addEventListener("click", check);
   $("check-settings").addEventListener("click", () => { showTab("mods"); check(); });
-  $("launcher-notice").addEventListener("click", () => { showTab("settings"); $("health-check").scrollIntoView({ block: "center" }); });
+  $("launcher-notice").addEventListener("click", () => { showTab("settings"); $("health-check").scrollIntoView({ block: "center" }); $("health-check").focus(); });
+  window.addEventListener("resize", () => fitTitleSelect($("playset-select")));
+  $("outside-note").addEventListener("click", () => { state.view = "all"; state.viewIsAuto = false; state.filter = "attention"; renderList(); });
   $("health-check").addEventListener("click", () => loadLauncherHealth(false));
   $("health-copy").addEventListener("click", copyHealth);
   $("go-settings").addEventListener("click", () => { showTab("settings"); $("workshop").focus(); });
   $("sort").addEventListener("change", (e) => { state.sort = e.target.value; renderList(); });
-  $("playset-select").addEventListener("change", (e) => { state.view = e.target.value; state.filter = "all"; renderList(); });
+  $("playset-select").addEventListener("change", (e) => { state.view = e.target.value; state.viewIsAuto = false; state.filter = "all"; renderList(); });
   const tabs = [...document.querySelectorAll(".tab")];
   for (const t of tabs) {
     t.addEventListener("click", () => showTab(t.dataset.tab));

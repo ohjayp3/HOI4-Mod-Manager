@@ -8,6 +8,7 @@ function showTab(name) {
     $(t.getAttribute("aria-controls")).hidden = !on;
   }
   $("bar-search").hidden = name !== "mods";  // the search belongs to the mod list
+  if (name === "mods") fitTitleSelect($("playset-select"));
   if (name === "history") loadHistory();
   if (name === "settings") showPathEnds();
 }

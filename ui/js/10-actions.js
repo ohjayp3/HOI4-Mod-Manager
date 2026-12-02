@@ -4,7 +4,8 @@ async function check() {
   const gen = state.gen;
   state.busy = true; state.checking = true; renderSummary();
   setLoading($("check"), true, "Checking…");
-  if (state.check) $("mods").replaceChildren(...Array.from({ length: 6 }, () => el("li", { class: "skeleton" })));
+  if (state.check) $("mods").replaceChildren(el("li", { class: "group" },
+    el("ul", { class: "group-list" }, Array.from({ length: 6 }, () => el("li", { class: "skeleton" })))));
   $("empty").hidden = true;
   try {
     const result = await api("/api/check", { workshopDirs: workshopDirs(), modDir: modDir(), gameDir: gameDir() });
