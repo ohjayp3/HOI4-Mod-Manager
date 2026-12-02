@@ -119,10 +119,17 @@ function renderFilters() {
   const open = state.moreFilters || activeMore;
   if (moreChips.length) {
     chips.push(el("button", { class: "chip more-toggle", id: "more-filters", type: "button", "aria-expanded": String(open), "aria-controls": "more-chips",
-      onclick: () => { state.moreFilters = !open; renderFilters(); } }, open ? "Fewer filters" : "More filters", el("span", { "aria-hidden": "true", text: open ? " ▴" : " ▾" })));
+      // (while one of the hidden filters is the active one, "Fewer filters" also switches that filter off)
+      onclick: () => { if (activeMore) state.filter = "all"; state.moreFilters = !open; renderList(); } },
+      open ? "Fewer filters" : "More filters",
+      open ? null : el("span", { class: "n", title: "Filters that have mods in them", text: String(moreChips.length) }),
+      el("span", { "aria-hidden": "true", text: open ? " ▴" : " ▾" })));
     chips.push(el("span", { class: "more-chips", id: "more-chips", hidden: open ? null : "" }, moreChips));
   }
+  const f = document.activeElement;  // a rebuild must not drop the keyboard focus
+  const keep = $("filters").contains(f) ? (f.id ? `#${f.id}` : f.dataset && f.dataset.filter ? `[data-filter="${f.dataset.filter}"]` : null) : null;
   $("filters").replaceChildren(...chips);
+  if (keep) { const again = $("filters").querySelector(keep); if (again) again.focus(); }
 }
 
 /* Small icons on a row for things worth a look; the full story is in the details. */
@@ -153,8 +160,12 @@ function renderList() {
   const list = $("mods");
   const empty = $("empty");
   $("list-card").hidden = !state.check;
-  if (!state.check) { list.replaceChildren(); renderPanel(); return; }
+  if (!state.check) { list.replaceChildren(); renderPanel(); $("search").placeholder = "Search mods"; $("search").setAttribute("aria-label", "Search mods"); return; }
   renderListHead();
+  const hasOrder = !!currentView();  // load order only means something with a playset
+  const orderOption = $("sort").querySelector('option[value="order"]');
+  orderOption.hidden = orderOption.disabled = !hasOrder;
+  if (!hasOrder && state.sort === "order") { state.sort = "status"; $("sort").value = "status"; }
   const q = state.query.toLowerCase();
   const filter = FILTERS.find((f) => f.key === state.filter) || FILTERS[0];
   const inView = viewMods();
@@ -165,7 +176,8 @@ function renderList() {
   if (state.selected && !mods.some((m) => modKey(m) === state.selected)) state.selected = "";  // its row is gone (search, filter, playset): so is the panel
   const total = inView.length;
   const viewNow = currentView();
-  $("search").placeholder = viewNow && viewNow.only ? `Search ${viewNow.name}` : "Search mods";
+  const searchText = viewNow && viewNow.only ? `Search in ${viewNow.name}` : "Search mods";
+  $("search").placeholder = searchText; $("search").setAttribute("aria-label", searchText);  // (what you see is what is announced)
   const outside = viewNow && viewNow.only ? state.check.mods.filter((m) => !viewNow.mods[m.id]) : [];
   const outsideAttention = outside.filter((m) => ATTENTION.includes(m.status)).length;
   const outsideNote = $("outside-note");
@@ -214,7 +226,7 @@ function renderList() {
   // Problems first, then the rest. The headings only appear when there is something to separate.
   const attention = mods.filter((m) => ATTENTION.includes(m.status)), rest = mods.filter((m) => !ATTENTION.includes(m.status));
   const view = currentView();
-  const groups = attention.length && rest.length
+  const groups = attention.length && rest.length && state.sort !== "order"
     ? [["Needs attention", attention], [view && view.only ? "In this playset" : "Everything else", rest]]
     : [[null, mods]];
   let groupNo = 0;

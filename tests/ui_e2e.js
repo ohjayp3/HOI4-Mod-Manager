@@ -390,7 +390,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     const viewBefore = await page.inputValue("#playset-select");
     await page.selectOption("#playset-select", { label: "My Playset" });
     await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
-    ok((await page.getAttribute("#search", "placeholder")) === "Search My Playset", "the search box names the playset it searches");
+    ok((await page.getAttribute("#search", "placeholder")) === "Search in My Playset" && (await page.getAttribute("#search", "aria-label")) === "Search in My Playset", "the search box names the playset it searches, and is announced the same way");
     await page.evaluate(() => document.activeElement && document.activeElement.blur());
     await page.keyboard.press("/");
     ok(await page.evaluate(() => document.activeElement && document.activeElement.id === "search"), "the / key jumps to the search box");
@@ -401,8 +401,19 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click("#more-filters");
     ok((await page.getAttribute("#more-filters", "aria-expanded")) !== expandedBefore, "More filters opens and closes");
     await page.click("#more-filters");
+    // With a hidden filter active, the toggle switches it off instead of doing nothing.
+    await openMore();
+    if (await page.locator(chip("version")).count()) {
+      await page.click(chip("version"));
+      await page.click("#more-filters");
+      ok((await page.getAttribute(chip("all"), "aria-pressed")) === "true", "'Fewer filters' also switches off an active hidden filter");
+    }
+    await page.focus("#more-filters");
+    await page.keyboard.press("Enter");
+    ok(await page.evaluate(() => document.activeElement && document.activeElement.id === "more-filters"), "keyboard focus stays on the More filters button");
+    await page.keyboard.press("Enter");
     await page.selectOption("#sort", "order");
-    ok((await page.locator(".mod .name").allInnerTexts()).join("|") === "Alpha Mod|Gamma Mod", "Sort by load order puts the turned-on mods first, in order");
+    ok((await page.locator(".mod .name").allInnerTexts()).join("|") === "Alpha Mod|Gamma Mod" && await page.locator(".ghead").count() === 0, "Sort by load order lists the mods in that order, without the problem group");
     await page.selectOption("#sort", "status");
     await page.focus(`${rowOf("Alpha Mod")} > button`);
     await page.keyboard.press("Enter");  // opens the panel (focus moves into it)
@@ -411,8 +422,11 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok((await page.innerText("#detail-panel h3")) === "Gamma Mod" && await page.evaluate(() => { const li = document.activeElement.closest("li.mod"); return !!li && li.dataset.key.startsWith("300"); }), "arrow keys move to the next mod and the open details follow");
     await page.keyboard.press("ArrowUp");
     ok((await page.innerText("#detail-panel h3")) === "Alpha Mod", "and back up again");
+    await page.keyboard.press("Control+End");
+    ok(await page.evaluate(() => { const li = document.activeElement.closest("li.mod"); return !!li && li.dataset.key.startsWith("100"); }), "Ctrl+End on a row isn't taken over by the list");
     await page.keyboard.press("Escape");
     ok(await page.isHidden("#detail-panel"), "Esc closes the panel");
+    ok(await page.evaluate(() => { const o = document.querySelector('#sort option[value="order"]'); return !o.disabled && !o.hidden; }), "Load order can be chosen while a playset is shown");
     await page.selectOption("#playset-select", viewBefore);
     await page.waitForFunction(() => document.querySelectorAll(".mod").length > 0);
     // Using a switch must not open the row, or pull the cursor away from where you went next.

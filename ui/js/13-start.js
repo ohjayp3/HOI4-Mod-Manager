@@ -13,18 +13,23 @@ async function start() {
   });
   $("mods").addEventListener("keydown", (e) => {  // arrow keys, Home and End move between the mods (and the open details follow)
     const button = e.target.closest ? e.target.closest("li.mod > button") : null;
-    if (!button || !["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+    if (!button || !["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
     const rows = [...$("mods").querySelectorAll("li.mod > button")];
     const at = rows.indexOf(button);
     const to = Math.max(0, Math.min(rows.length - 1, e.key === "ArrowDown" ? at + 1 : e.key === "ArrowUp" ? at - 1 : e.key === "Home" ? 0 : rows.length - 1));
     e.preventDefault();
     if (to === at) return;
     const key = rows[to].parentNode.dataset.key;
-    if (state.selected) {  // a panel is open: it shows the mod you move to
-      state.selected = key; renderList();
-      const row = [...document.querySelectorAll("li.mod")].find((li) => li.dataset.key === key);
-      if (row) row.querySelector(":scope > button").focus();
-    } else rows[to].focus();
+    if (state.selected) {  // a panel is open: it shows the mod you move to (only the marked row and the panel change: quick even for long lists)
+      state.selected = key;
+      for (const li of document.querySelectorAll("li.mod")) {
+        const on = li.dataset.key === key;
+        li.classList.toggle("sel", on);
+        li.querySelector(":scope > button").setAttribute("aria-expanded", String(on));
+      }
+      renderPanel();
+    }
+    rows[to].focus();
   });
   document.addEventListener("keydown", (e) => {  // Esc closes the details panel (but a dialog's own Esc comes first)
     const typing = e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
