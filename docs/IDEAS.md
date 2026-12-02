@@ -40,6 +40,23 @@ Biggest risks (not the screen):
 
 Playset creation and load order stay optional, and only after the redesign.
 
+## Redesign: decisions so far (chosen with the sketches, December 2026)
+
+Layout "B", refined in Apple's current design language (Liquid Glass), designed for a desktop window only (no phone layouts; a very narrow window just stacks and never scrolls sideways). Decided:
+
+- **Content first, glass on top.** The mod list is a calm, nearly solid surface; only the toolbar, chips and the update bar are glass.
+- **Top bar:** a segmented control (Mods, History, Settings), the launcher-update chip (tooltip explains it, click opens Settings > Launcher health) and a search field.
+- **A large title that is the playset picker** ("Germany" with a chevron, an Active tag, a subtitle with mod count, game version and how many mods are made for another game version). Filter and Sort buttons sit at the right of the title. Starts inside the active playset instead of "All mods".
+- **Grouped list, problems first:** "Needs attention" above "In this playset", each a rounded container with thin dividers. Rows show the load-order number, a quiet status word ("Launcher file behind") and small grey notes ("Made for 1.11") instead of warning triangles.
+- **Green switches** (Apple style), larger.
+- **Floating update bar at the bottom** ("1 launcher file to update", Later and Update buttons), only shown when there is something to do.
+- **Details panel:** clicking a row opens a panel on the right (switch, plain-English explanation with the Update button, a tidy facts list, Open on Steam Workshop, Show files). Esc or X closes it; arrow keys move through mods; in a half-screen window it floats over the list.
+- Plainer status words and calmer warnings (Conflicts and Other game version only when asked) as listed in the review notes above.
+
+Other ideas kept for later: a small "Why?" explanation on each note, drag to reorder load order, keyboard shortcuts (/ for search, arrows, Space to switch), reduce-transparency fallback, a first-run card, a "last checked" status line.
+
+Build in small steps, keeping the app working and tested at each one: (1) top bar, large title and grouped list; (2) green switches and row notes; (3) floating update bar; (4) details panel; (5) filters, sort, search polish, then keyboard.
+
 ## Next (in this order)
 
 0. **Launcher update-failed notice**, **Check my launcher setup** and **Copy details**: DONE (v1.11), see Settings, Launcher health. The original idea, for reference: the Paradox launcher writes a daily log in `AppData\Local\Paradox Interactive\launcher-v2\logs\`. When its self-update fails it logs `launcher update ... failed` (for example `xdelta-patch-failure` when a file such as a custom `steam_api64.dll` was changed). Read that log, read only, and show a calm notice: "The Paradox launcher couldn't update itself (it tried today). It still works." with a Copy details button. It can't tell whether a newer launcher exists (no official way to ask), and it depends on the launcher's log wording, so if that changes the notice just stops appearing. Build it together with items 1 and 2 below (launcher health).
