@@ -29,7 +29,8 @@ What to improve (use these when sketching the redesign):
 5. **Clearer "not in this playset"** than a dash where the switch would be. Make the On/Off option easier to find than it is inside the details.
 6. **Say what "needs fixing" really means.** Real use showed it confusing: "1 mod needs fixing / 1 to update" made it sound like a Steam download was needed. It means the mod was updated and Steam already downloaded it, but the small launcher file (`ugc_…mod`) is a step behind. Reword to something like "1 mod's launcher file is behind", with a line like "Steam has the newer version; the launcher still has the old details", and do the same for the "Outdated" status on rows.
 7. **Calm the warnings.** On a real PC (game 1.20.1.0) the "Other game version" filter showed 24 of 33 mods and "Conflicts" showed 21: too noisy to act on. Show them only when asked, and make conflicts count only mods that are turned on in the playset (see "Next", item 3).
-8. **Small things**: an empty playset shows "0 mods" and a zero-count filter bar that looks broken; the note about playset mods that aren't downloaded is a long grey line that's easy to miss.
+8. **The launcher update-failed note should be a chip, not a sentence.** On the Mods tab it's currently a long line next to the game version (seen on a real PC). Make it a small warning chip in the same style as the game-version chip, with short text ("Launcher update failed"). The explanation goes in a tooltip (also shown on keyboard focus and on tap): "The Paradox launcher couldn't update itself the last time it tried. It's usually a changed file in the launcher's folder, such as a custom steam_api64.dll. Click for details." Clicking opens Settings at Launcher health. It still disappears once the launcher updates. Alternatives considered: a pill next to "Offline" in the top bar (less noticeable), or an icon only (easiest to miss).
+9. **Small things**: an empty playset shows "0 mods" and a zero-count filter bar that looks broken; the note about playset mods that aren't downloaded is a long grey line that's easy to miss.
 
 Biggest risks (not the screen):
 - **The launcher's undocumented database**: an update could break switching. The app already refuses to write when the layout differs. The diagnostics button and "Check my launcher setup" (see "Next") make this much easier to handle.
@@ -80,4 +81,5 @@ Another route to consider: the Microsoft Store, which handles installing, updati
 - **v1.5**: shows which mods are turned on in the launcher's playset (read only).
 - **v1.6**: turn mods on and off in the playset, with backup and undo.
 - **README**: a "Known limits" section.
+- **Safety fixes from the audit**: backups and history stay in order when the clock is set back (e.g. daylight saving ends), and the launcher-open check has a fallback if Windows' `tasklist` is blocked.
 - **Playset picker and switching (steps 1 and 2 of 4)**: choose any playset in a box above the list, see its mods and switch them on and off (same backup and undo as before). Still to come: choosing which playset is active, creating playsets / adding mods / load order.
