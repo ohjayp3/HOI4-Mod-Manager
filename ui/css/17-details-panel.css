@@ -1,6 +1,6 @@
 /* ---------- the details panel ---------- */
 .detail-panel {
-  position: fixed; right: 24px; top: 84px; bottom: calc(var(--bar-h, 90px) + 46px); width: 360px; z-index: 5;
+  position: fixed; right: 24px; top: 84px; bottom: calc(var(--bar-h, 90px) + 46px); width: 360px; z-index: 4;
   border-radius: 26px; padding: 20px; overflow: auto; display: flex; flex-direction: column; gap: 14px;
 }
 .detail-panel[hidden] { display: none; }
@@ -8,6 +8,7 @@
 .phead .thumb { width: 44px; height: 44px; flex: none; }
 .ptitle { min-width: 0; flex: 1; }
 .ptitle h3 { margin: 0; font: 650 17px/1.25 var(--display); overflow-wrap: anywhere; }
+.ptitle h3:focus { outline: none; }
 .ptitle code { font-family: var(--mono); font-size: 12px; color: var(--text-3); }
 .pclose { flex: none; width: 32px; height: 32px; border-radius: 50%; border: 0; cursor: pointer; display: grid; place-items: center;
   background: var(--row-hover); color: var(--text-2); }
@@ -24,6 +25,12 @@
 .mod.sel { background: color-mix(in srgb, var(--accent-b) 10%, transparent); }
 .mod.sel .chev { transform: rotate(90deg); }
 /* wide windows: the list makes room for the panel; narrower ones: the panel floats over it */
-@media (min-width: 1100px) { body.panel-open .app { margin-left: 24px; margin-right: 408px; max-width: none; } }
+@media (min-width: 1100px) {
+  body[data-tab="mods"].panel-open .app { max-width: 1120px; margin-left: max(24px, calc((100vw - 1120px - 408px) / 2)); margin-right: 408px; }
+}
+@media (forced-colors: active) {  /* Windows High Contrast */
+  .mod.sel { outline: 2px solid Highlight; }
+  .callout, .prow { border: 1px solid CanvasText; }
+}
 @media (max-width: 1099px) { .detail-panel { width: min(420px, calc(100% - 32px)); right: 16px; box-shadow: 0 30px 80px rgba(0, 0, 0, 0.35), var(--glass-shadow); } }
 @media (max-width: 560px) { .detail-panel { left: 16px; width: auto; top: 70px; } }

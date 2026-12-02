@@ -6,7 +6,8 @@ async function start() {
   $("launcher-notice").addEventListener("click", () => { showTab("settings"); $("health-check").scrollIntoView({ block: "center" }); $("health-check").focus(); });
   window.addEventListener("resize", () => fitTitleSelect($("playset-select")));
   document.addEventListener("keydown", (e) => {  // Esc closes the details panel (but a dialog's own Esc comes first)
-    if (e.key === "Escape" && state.selected && !$("scrim").classList.contains("show")) closePanel(true);
+    const typing = e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+    if (e.key === "Escape" && state.tab === "mods" && state.selected && !typing && !$("scrim").classList.contains("show")) closePanel(true);
   });
   document.body.dataset.tab = state.tab;
   if (window.ResizeObserver) new ResizeObserver(() => document.documentElement.style.setProperty("--bar-h", $("summary").offsetHeight + "px")).observe($("summary"));

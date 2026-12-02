@@ -2,7 +2,12 @@
 // Clicking a mod opens this panel on the right: its switch, a plain-English explanation and the facts.
 const modKey = (m) => m.id + m.status;
 function selectedMod() { return state.check && state.selected ? state.check.mods.find((m) => modKey(m) === state.selected) || null : null; }
-function selectMod(m) { state.selected = state.selected === modKey(m) ? "" : modKey(m); renderList(); }
+function selectMod(m) {
+  const opening = state.selected !== modKey(m);
+  state.selected = opening ? modKey(m) : "";
+  renderList();
+  if (opening && $("detail-title")) $("detail-title").focus();  // keyboard and screen-reader users land in the panel (Esc comes back)
+}
 function closePanel(refocus) {
   const key = state.selected;
   state.selected = "";
@@ -30,18 +35,30 @@ function detailParagraphs(m, skipStatusText) {
     el("p", {}, "File: ", el("code", { text: m.file })),
   ].flat(2);  // (some of the parts are lists of paragraphs)
 }
+// The panel's own copy of the picture (the list row keeps the original), with the same fall-back to a letter.
+function panelThumb(m) {
+  const original = thumbFor(m), src = original.tagName === "IMG" ? original.getAttribute("src") : null;
+  if (!src) return original.cloneNode(true);
+  const img = el("img", { class: "thumb", alt: "", src });
+  img.addEventListener("error", () => img.replaceWith(el("span", { class: "thumb ph", "aria-hidden": "true", text: initial(m.name) })));
+  return img;
+}
 function renderPanel() {
   const panel = $("detail-panel"), m = selectedMod();
   panel.hidden = !m;
   document.body.classList.toggle("panel-open", !!m);
   if (!m) { panel.replaceChildren(); return; }
+  // Redrawing must not drop the keyboard focus if it was inside the panel.
+  const f = document.activeElement;
+  const focusAgain = panel.contains(f) ? (f.id ? `#${f.id}` : f.hasAttribute("data-panel-switch") ? "[data-panel-switch]" : null) : null;
   const p = playsetOf(m), sentence = playsetText(m), problem = ATTENTION.includes(m.status);
   panel.replaceChildren(
-    el("div", { class: "phead" }, thumbFor(m).cloneNode(true),  // (a copy: the list row keeps its own picture)
-      el("div", { class: "ptitle" }, el("h3", { id: "detail-title", text: m.name }), el("code", { text: m.local ? m.file : m.id })),
+    el("div", { class: "phead" }, panelThumb(m),
+      el("div", { class: "ptitle" }, el("h3", { id: "detail-title", tabindex: "-1", text: m.name }), el("code", { text: m.local ? m.file : m.id })),
       el("button", { class: "pclose", id: "detail-close", type: "button", "aria-label": "Close details", title: "Close (Esc)", onclick: () => closePanel(true) },
         el("span", { "aria-hidden": "true", text: "✕" }))),
     sentence ? el("div", { class: "prow" }, el("span", { text: sentence }), p ? switchButton(m, p, true) : null) : null,
     problem ? el("div", { class: "callout" }, el("b", { text: STATUS_TEXT[m.status] || m.status }), el("p", { text: m.details })) : null,
     el("div", { class: "pbody" }, detailParagraphs(m, problem)));
+  if (focusAgain) { const again = panel.querySelector(focusAgain); if (again) again.focus(); }
 }

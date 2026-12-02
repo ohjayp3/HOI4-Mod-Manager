@@ -354,6 +354,36 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok(await page.isHidden("#detail-panel"), "the panel belongs to the Mods tab");
     await tab("mods");
     await page.click(`${rowOf("Gamma Mod")} > button`);
+    // Details panel: keyboard, other tabs, filters, redraws.
+    await tab("mods");
+    const appMargin = () => page.evaluate(() => getComputedStyle(document.querySelector(".app")).marginRight);
+    const marginClosed = await appMargin();
+    await page.focus(`${rowOf("Gamma Mod")} > button`);
+    await page.keyboard.press("Enter");
+    ok(await page.evaluate(() => document.activeElement && document.activeElement.id === "detail-title"), "opening a row with the keyboard moves focus into the panel");
+    await page.focus("#detail-close");
+    await page.evaluate(() => renderList());  // a redraw from a background answer
+    ok(await page.evaluate(() => document.activeElement && document.activeElement.id === "detail-close"), "a redraw doesn't drop keyboard focus inside the panel");
+    await tab("settings");
+    const marginOther = await appMargin();
+    await tab("mods");
+    await page.keyboard.press("Escape");
+    ok(await page.isHidden("#detail-panel"), "Esc closes the panel");
+    ok(marginOther === marginClosed, "an open panel doesn't shift the page on the other tabs");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    await tab("settings");
+    await page.keyboard.press("Escape");
+    await tab("mods");
+    ok(await page.isVisible("#detail-panel"), "Esc on another tab doesn't close the panel");
+    await page.focus("#search");
+    await page.keyboard.press("Escape");
+    ok(await page.isVisible("#detail-panel"), "Esc in the search box doesn't close the panel");
+    const shownBefore = await page.locator(".mod").count();
+    await page.fill("#search", "alpha");
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 1);
+    ok(await page.isHidden("#detail-panel"), "a mod that a search hides doesn't keep its panel open");
+    await page.fill("#search", "");
+    await page.waitForFunction((n) => document.querySelectorAll(".mod").length === n, shownBefore);
     // Using a switch must not open the row, or pull the cursor away from where you went next.
     await tab("mods");
     const notBusy = () => page.waitForFunction(() => document.querySelector("[data-switch]") && !document.querySelector("[data-switch][aria-disabled]"));
