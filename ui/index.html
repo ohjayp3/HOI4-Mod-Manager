@@ -22,6 +22,7 @@
 /* @include css/13-modal.css */
 /* @include css/14-toasts.css */
 /* @include css/15-top-bar-and-title.css */
+/* @include css/16-switches-and-notes.css */
 </style>
 </head>
 <body>
@@ -64,7 +65,6 @@
         <p id="summary-sub">Press <b>Check mods</b> to see the status of every downloaded mod. Nothing changes until you choose to update something.</p>
       </div>
       <div class="summary-actions">
-        <button class="btn ghost" id="open" type="button" hidden>Open mod folder</button>
         <button class="btn danger" id="prune" type="button" hidden>Remove orphaned</button>
         <button class="btn" id="go-settings" type="button" hidden>Open Settings</button>
         <button class="btn" id="check" type="button"><span class="spin"></span><span class="label">Check mods</span></button>
@@ -88,6 +88,7 @@
           </div>
         </div>
         <div class="title-tools">
+          <button class="btn ghost" id="open" type="button" hidden>Open mod folder</button>
           <label class="sort-wrap"><span>Sort</span>
             <select id="sort" class="input sort">
               <option value="status">Status</option>

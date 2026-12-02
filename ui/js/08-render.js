@@ -116,11 +116,15 @@ function renderFilters() {
 }
 
 /* Small icons on a row for things worth a look; the full story is in the details. */
+// A quiet grey note instead of a warning triangle: most mods made for another version still work.
+function versionNote(m) {
+  if (!isVersionMismatch(m) || !m.supportedVersion) return null;
+  return el("span", { class: "note", title: versionText(m) }, svg("info"), `Made for ${m.supportedVersion.replace(/\.\*$/, "")}`);
+}
 function flags(m) {
   const out = [];
   // Short label for screen readers (the full story is in the details); the longer text shows on hover.
   const add = (kind, icon, label, text) => out.push(el("span", { class: "flag", "data-s": kind, "data-flag": kind, role: "img", title: text, "aria-label": label }, svg(icon)));
-  if (isVersionMismatch(m)) add("version", "warn", "Other game version", versionText(m));
   if (hasConflict(m)) add("conflict", "conflict", "May conflict", "May conflict with other mods. Open for details.");
   const u = updateOf(m);
   if (u && u.state === "update") add("update", "download", "Update on Workshop", "A newer version is on the Steam Workshop. Open for details.");
@@ -203,7 +207,8 @@ function renderList() {
           el("span", { class: "meta" }, el("code", { text: m.local ? m.file : m.id }),
             d ? `  ·  ${fmtSize(d.size)}` : "",
             d && d.updated ? `  ·  ${m.local ? "changed" : "updated"} ${fmtDate(d.updated)}` : "")),
-        el("span", { class: "badges" }, flags(m), el("span", { class: "pill", text: STATUS_TEXT[m.status] || m.status })),
+        el("span", { class: "badges" }, versionNote(m), flags(m),
+          m.status === "ok" ? null : el("span", { class: "pill", text: STATUS_TEXT[m.status] || m.status })),
         svg("chev", "chev")),
       state.playset ? switchCell(m) : null,
       more);
@@ -253,6 +258,7 @@ function renderSummary() {
   $("check").classList.toggle("primary", !fixN && !state.noWorkshop);
   $("go-settings").hidden = !(state.noWorkshop && !state.check);
   const title = $("summary-title"), sub = $("summary-sub"), box = $("summary");
+  sub.title = "";
   const problems = state.check ? state.check.mods.filter((m) => ["error", "local-missing", "local-error"].includes(m.status)).length : 0;
   if (state.busy && !state.check) {
     box.dataset.s = "all"; title.textContent = "Checking your mods…"; sub.textContent = "Checking doesn't change your mods or playsets.";
@@ -278,8 +284,8 @@ function renderSummary() {
     const what = [];
     if (c.missing) what.push(`${c.missing} to create`);
     if (c.outdated) what.push(`${c.outdated} to update`);
-    sub.textContent = (what.length ? what.join(", ") + ". " : "") + (fixN ? "The mods are already downloaded; only the small file the launcher reads is missing or behind. " : "") +
-      "Everything is backed up first, so you can undo it in History.";
+    sub.textContent = (what.length ? what.join(", ") + ". " : "") + "Backed up first; undo any time in History.";
+    sub.title = fixN ? "The mods are already downloaded; only the small file the launcher reads for each is missing or behind." : "";
   } else {
     box.dataset.s = problems ? "error" : "ok";
     title.textContent = problems ? `Nothing to update, but ${problems} mod${problems === 1 ? "" : "s"} need${problems === 1 ? "s" : ""} a look` : "All good";

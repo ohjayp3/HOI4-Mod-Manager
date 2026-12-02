@@ -123,7 +123,7 @@ function startServer(ws, md, base, env = {}) {
     const chip = (key) => `.chip[data-filter="${key}"]`;
     const chipCount = async (key) => (await page.locator(chip(key)).count()) ? Number(await page.innerText(`${chip(key)} .n`)) : 0;
     const rowOf = (name) => `.mod:has(.name:text-is(${JSON.stringify(name)}))`;
-    const flag = (name, kind) => `${rowOf(name)} .flag[data-flag="${kind}"]`;
+    const flag = (name, kind) => kind === "version" ? `${rowOf(name)} .badges .note` : `${rowOf(name)} .flag[data-flag="${kind}"]`;  // (the other-version warning is a quiet note now)
 
     await page.goto(url);
     ok(new URL(page.url()).search === "", "one-time start-up code is removed from the address");
@@ -381,9 +381,9 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click(`${rowOf("Gamma Mod")} > button`);
     await page.click(chip("conflict"));
     ok((await page.getAttribute("#gamedir", "placeholder")).startsWith("Found automatically"), "game folder box says where the game was found");
-    ok(await page.locator(flag("Alpha Mod", "version")).count() === 0, "a mod that matches the game version gets no version icon");
-    ok(await page.locator(flag("Beta <b>Mod</b>", "version")).count() === 1, "older mod gets a version warning icon (1.13.* on 1.14.8)");
-    ok((await page.getAttribute(flag("Beta <b>Mod</b>", "version"), "title")).includes("older game version"), "the icon explains itself");
+    ok(await page.locator(flag("Alpha Mod", "version")).count() === 0, "a mod that matches the game version gets no version note");
+    ok(await page.locator(flag("Beta <b>Mod</b>", "version")).count() === 1, "older mod gets a quiet version note (1.13.* on 1.14.8)");
+    ok((await page.getAttribute(flag("Beta <b>Mod</b>", "version"), "title")).includes("older game version"), "the note explains itself");
     await page.click(`${rowOf("Alpha Mod")} > button`);
     ok((await page.innerText(`${rowOf("Alpha Mod")} .more`)).includes("matches your game"), "details say the version matches");
     await page.click(`${rowOf("Alpha Mod")} > button`);

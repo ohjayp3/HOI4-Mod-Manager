@@ -50,6 +50,7 @@ function switchCell(m) {
   const v = currentView(), p = playsetOf(m);
   if (!p) return el("span", { class: "rowswitch-cell dim", role: "img", "aria-label": "Not in this playset", title: `Not in the playset "${v.name}"`, text: "–" });
   return el("span", { class: "rowswitch-cell" },
+    el("span", { class: "order", "aria-hidden": "true", title: "Place in the load order", text: p.enabled && p.order ? String(p.order) : "" }),
     el("button", { class: `rowswitch${p.enabled ? " on" : ""}`, type: "button", role: "switch", "aria-checked": String(p.enabled),
       "aria-label": m.name, "data-switch": m.id, "aria-disabled": state.busy || state.playsetLoading || state.closed ? "true" : null,
       title: p.enabled ? `Turned on in "${v.name}". Click to turn it off.` : `Turned off in "${v.name}". Click to turn it on.`,
