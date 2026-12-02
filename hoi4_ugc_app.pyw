@@ -1094,10 +1094,41 @@ _GONE_PAGE = (b"<!doctype html><meta charset=utf-8><title>HOI4 Mod Manager</titl
               b"<h1>This window has expired</h1><p>Close it and start the HOI4 Mod Manager again.</p>")
 
 
+_INCLUDE_RE = re.compile(rb"^[ \t]*(?://|/\*) @include ([A-Za-z0-9_./-]+?)(?: \*/)?[ \t]*$\n?", re.M)
+_INCLUDE_ANY = re.compile(rb"^[ \t]*(?://|/\*)[ \t]*@include", re.M)
+
+
+def _lf(data: bytes) -> bytes:
+    return data.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+
+
+def assemble_page(index_file: Path) -> bytes:
+    """The page as served: ``index.html`` with every ``@include <file>`` line replaced by that file.
+
+    The page is kept in small files (ui/css/*.css, ui/js/*.js) that are joined here, so it is still
+    served as one page with one inline script (which the Content-Security-Policy hash needs).
+    Included files must be inside the ui folder.
+    """
+    base = index_file.parent.resolve()
+
+    def include(match) -> bytes:
+        relative = match.group(1).decode("ascii")
+        target = (base / relative).resolve()
+        if base not in target.parents or not target.is_file():
+            raise OSError(f"ui file missing or outside the ui folder: {relative}")
+        data = _lf(target.read_bytes())
+        return data if data.endswith(b"\n") else data + b"\n"
+
+    page = _INCLUDE_RE.sub(include, _lf(index_file.read_bytes()))  # (line endings first, so a CRLF copy still works)
+    if _INCLUDE_ANY.search(page):
+        raise OSError("an @include line in ui/index.html wasn't understood (no spaces, one file name per line)")
+    return page
+
+
 def page_and_csp() -> Tuple[bytes, str]:
     # Browsers turn CRLF/CR into LF before hashing an inline script, so do the
     # same; otherwise a Windows checkout (CRLF) would have its script blocked.
-    page = UI_FILE.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    page = assemble_page(UI_FILE).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
     hashes = " ".join("'sha256-" + base64.b64encode(hashlib.sha256(m.group(1)).digest()).decode() + "'"
                       for m in _SCRIPT_RE.finditer(page))
     csp = (f"default-src 'none'; script-src {hashes}; style-src 'unsafe-inline'; img-src 'self' data:; "
@@ -1194,7 +1225,7 @@ def make_handler(session: Session):
             try:
                 page, csp = page_and_csp()
             except OSError:
-                self._send(500, b"The ui/index.html file is missing. Keep the ui folder next to "
+                self._send(500, b"The ui folder (ui/index.html and its css and js files) is missing. Keep it next to "
                                 b"hoi4_ugc_app.pyw.", "text/plain; charset=utf-8")
                 return
             self._send(200, page, "text/html; charset=utf-8", {"Content-Security-Policy": csp})

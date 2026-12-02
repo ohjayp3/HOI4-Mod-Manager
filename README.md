@@ -1,5 +1,16 @@
 # HOI4 Mod Manager
 
+## Getting started in five lines
+
+1. Download **HOI4ModManager.exe** from the [Releases](../../releases/latest) page and double-click it (no install needed).
+2. Windows may warn "unknown publisher" the first time: click **More info**, then **Run anyway**.
+3. It checks your Workshop mods straight away. If it says some launcher files are missing or behind, press the button to update them (a backup is made first, and every change can be undone in the **History** tab).
+4. Pick a playset to see its mods and use the **On / Off** switches (close the Paradox launcher first).
+5. Something odd? **Settings > Launcher health > Check my launcher setup**, then **Copy details** to paste into a bug report.
+
+The rest of this page explains everything in more detail.
+
+
 A small app that looks after your Hearts of Iron IV mods: it keeps your Steam Workshop mods visible in the Paradox launcher, shows your own mods too, and warns about mods made for another game version, mods that may conflict, and (if you switch it on) Workshop updates. Everything it changes can be undone. (Formerly called HOI4 Workshop Checker.)
 
 At its core, it creates `ugc_<id>.mod` files for the Workshop mods you have downloaded, so the launcher picks them all up.
@@ -200,6 +211,10 @@ python -m unittest discover -s tests -v
 
 There is also an optional end-to-end test that drives the app window in a real browser. It needs Node.js and Playwright (`npm i playwright`): `node tests/ui_e2e.js`.
 
+## How the window's page is organised
+
+The page you see is kept in small files so each part is easy to find: `ui/index.html` is the page's structure, `ui/css/` has the styles (one file per area: tabs, mod list, switches, and so on) and `ui/js/` has the code (server calls, details, playsets, history, and so on, in the order they run). When the app starts serving the page, it joins them back into one page (`assemble_page` in `hoi4_ugc_app.pyw`) by replacing each `@include` line in `index.html` with that file. It has to be one page with one inline script because the app's security policy only allows the exact script it hashed. Adding a file means adding an `@include` line in `index.html`; a test checks that none is forgotten.
+
 ## Building the .exe
 
 GitHub Actions does this for every change (`.github/workflows/windows.yml`): it runs the tests on Windows, builds `HOI4ModManager.exe` with PyInstaller, tests the `.exe` (including a real Edge window), and, for tags like `v1.0.0`, publishes it as a Release. To build it yourself on Windows:
@@ -210,3 +225,7 @@ python packaging/build_exe.py
 ```
 
 The result is `dist\HOI4ModManager.exe`.
+
+## Licence
+
+MIT. See the [LICENSE](LICENSE) file. You may use, change and share this software as long as you keep the copyright notice.

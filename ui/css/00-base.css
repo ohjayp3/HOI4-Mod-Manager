@@ -1,0 +1,80 @@
+:root {
+  color-scheme: dark;
+  --bg: #070b18;
+  --blob-1: #1fb6a6;
+  --blob-2: #5b5bf0;
+  --blob-3: #e2884a;
+  --blob-4: #b04ad8;
+  --text: #f3f6ff;
+  --text-2: rgba(236, 241, 255, 0.82);
+  --text-3: rgba(236, 241, 255, 0.68);
+  --glass: rgba(24, 30, 54, 0.48);
+  --glass-strong: rgba(255, 255, 255, 0.12);
+  --glass-border: rgba(255, 255, 255, 0.18);
+  --glass-edge: rgba(255, 255, 255, 0.42);
+  --glass-shadow: 0 24px 60px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.25);
+  --sheen: linear-gradient(135deg, rgba(255,255,255,0.22) 0%, rgba(255,255,255,0.05) 32%, rgba(255,255,255,0) 55%);
+  --field: rgba(0, 0, 0, 0.28);
+  --field-border: rgba(255, 255, 255, 0.14);
+  --row-hover: rgba(255, 255, 255, 0.06);
+  --accent-a: #2dd4bf;
+  --accent-b: #6366f1;
+  --on-accent: #ffffff;
+  --ok: #86efac;
+  --fix: #fcd34d;
+  --orphan: #d8b4fe;
+  --other: #b6c2d4;
+  --error: #fca5a5;
+  --focus: #7dd3fc;
+  --scrim: rgba(3, 6, 16, 0.55);
+  --tip-bg: rgba(22, 28, 50, 0.97);
+  --mono: ui-monospace, "Cascadia Mono", "Cascadia Code", Consolas, "SF Mono", Menlo, monospace;
+  --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --display: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
+  --radius: 22px;
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --bg: #e9eefb;
+    --blob-1: #5eead4;
+    --blob-2: #a5b4fc;
+    --blob-3: #fdba74;
+    --blob-4: #f0abfc;
+    --text: #0d1426;
+    --text-2: rgba(13, 20, 38, 0.78);
+    --text-3: rgba(13, 20, 38, 0.66);
+    --glass: rgba(255, 255, 255, 0.42);
+    --glass-strong: rgba(255, 255, 255, 0.62);
+    --glass-border: rgba(255, 255, 255, 0.75);
+    --glass-edge: rgba(255, 255, 255, 0.95);
+    --glass-shadow: 0 24px 60px rgba(40, 55, 100, 0.18), 0 2px 8px rgba(40, 55, 100, 0.08);
+    --sheen: linear-gradient(135deg, rgba(255,255,255,0.65) 0%, rgba(255,255,255,0.15) 35%, rgba(255,255,255,0) 60%);
+    --field: rgba(255, 255, 255, 0.55);
+    --field-border: rgba(13, 20, 38, 0.12);
+    --row-hover: rgba(255, 255, 255, 0.45);
+    --accent-a: #0d9488;
+    --accent-b: #4f46e5;
+    --ok: #166534;
+    --fix: #92400e;
+    --orphan: #6b21a8;
+    --other: #475569;
+    --error: #991b1b;
+    --focus: #0369a1;
+    --scrim: rgba(30, 40, 70, 0.28);
+    --tip-bg: rgba(255, 255, 255, 0.97);
+  }
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 var(--sans);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+button, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+

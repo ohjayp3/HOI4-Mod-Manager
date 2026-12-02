@@ -10,7 +10,7 @@ The project's to-do list: what's done, what's next, and ideas for later. Nothing
    - Write down anything confusing ("I couldn't find X", "I didn't know what Y meant"). Those notes drive the redesign below.
    - If anything is wrong, copy the playset line from History → Activity log and report it.
 2. **Then, in this order:**
-   1. **A review and tidy-up with no new features.** Check that everything still works and is logical: confusing or half-finished parts, dead or repeated code, unclear names, and the safety rules around writing to the launcher's database. The main page (`ui/index.html`) and the core file (`hoi4_ugc.py`) are very large, so splitting them into smaller files belongs here. Do it as its own change, never mixed with features.
+   1. **A review and tidy-up with no new features.** Check that everything still works and is logical: confusing or half-finished parts, dead or repeated code, unclear names, and the safety rules around writing to the launcher's database. The main page was split into small css and js files (done: tidy-up round 2); the core file (`hoi4_ugc.py`) and the app file are still very large. Splitting the core is risky (the tests replace functions inside it, and `hoi4_ugc.py` is also the command-line entry point), so only do it if it is clearly worth the churn. Do it as its own change, never mixed with features.
    2. **The rest of the playset work**, so the screen's final shape is known: choosing which playset is active, then creating playsets, adding mods and load order (see "Next", item 6).
    3. **A redesign to make it easier to use and follow.** Sketch two or three layouts first (for example playsets in a side list, mods in the main area, details in a panel) and pick one from pictures before changing any code. Doing it after the playset work avoids designing twice.
 3. **Small, safe items from "Next" below** (diagnostics button, launcher setup check) can be done alongside whenever there's time. They make everything after them safer.
@@ -39,6 +39,23 @@ Biggest risks (not the screen):
 - **One tester**: ask friends to try it and report back, ideally with the playset line from History → Activity log.
 
 Playset creation and load order stay optional, and only after the redesign.
+
+## Redesign: decisions so far (chosen with the sketches, December 2026)
+
+Layout "B", refined in Apple's current design language (Liquid Glass), designed for a desktop window only (no phone layouts; a very narrow window just stacks and never scrolls sideways). Decided:
+
+- **Content first, glass on top.** The mod list is a calm, nearly solid surface; only the toolbar, chips and the update bar are glass.
+- **Top bar:** a segmented control (Mods, History, Settings), the launcher-update chip (tooltip explains it, click opens Settings > Launcher health) and a search field.
+- **A large title that is the playset picker** ("Germany" with a chevron, an Active tag, a subtitle with mod count, game version and how many mods are made for another game version). Filter and Sort buttons sit at the right of the title. Starts inside the active playset instead of "All mods".
+- **Grouped list, problems first:** "Needs attention" above "In this playset", each a rounded container with thin dividers. Rows show the load-order number, a quiet status word ("Launcher file behind") and small grey notes ("Made for 1.11") instead of warning triangles.
+- **Green switches** (Apple style), larger.
+- **Floating update bar at the bottom** ("1 launcher file to update", Later and Update buttons), only shown when there is something to do.
+- **Details panel:** clicking a row opens a panel on the right (switch, plain-English explanation with the Update button, a tidy facts list, Open on Steam Workshop, Show files). Esc or X closes it; arrow keys move through mods; in a half-screen window it floats over the list.
+- Plainer status words and calmer warnings (Conflicts and Other game version only when asked) as listed in the review notes above.
+
+Other ideas kept for later: a small "Why?" explanation on each note, drag to reorder load order, keyboard shortcuts (/ for search, arrows, Space to switch), reduce-transparency fallback, a first-run card, a "last checked" status line.
+
+Build in small steps, keeping the app working and tested at each one: (1) top bar, large title and grouped list; (2) green switches and row notes; (3) floating update bar; (4) details panel; (5) filters, sort, search polish, then keyboard.
 
 ## Next (in this order)
 

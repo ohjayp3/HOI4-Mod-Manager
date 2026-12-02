@@ -1,0 +1,16 @@
+/* modal */
+.scrim { position: fixed; inset: 0; z-index: 10; display: none; place-items: center; padding: 20px; background: var(--scrim); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+.scrim.show { display: grid; animation: fade .2s ease; }
+.sheet { width: min(540px, 100%); max-height: calc(100vh - 40px); overflow: auto; padding: 26px 26px 22px; border-radius: 26px; animation: pop .28s cubic-bezier(.2,.9,.25,1.2); background: var(--glass-strong); }
+@keyframes pop { from { transform: scale(.94); opacity: 0; } to { transform: none; opacity: 1; } }
+.sheet .icon { width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; margin-bottom: 12px; background: color-mix(in srgb, var(--c) 18%, transparent); border: 1px solid color-mix(in srgb, var(--c) 40%, transparent); color: var(--c); }
+.sheet .icon svg { width: 24px; height: 24px; }
+.sheet h3 { margin: 0 0 8px; font: 600 20px/1.25 var(--display); }
+.sheet .body { color: var(--text-2); font-size: 14.5px; }
+.sheet .body p { margin: 0 0 10px; }
+.sheet .body ul { margin: 0 0 12px; padding-left: 20px; max-height: 220px; overflow: auto; }
+.sheet .body code { font-family: var(--mono); font-size: 12.5px; word-break: break-all; color: var(--text); }
+.sheet .buttons { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
+.stats { display: flex; gap: 10px; flex-wrap: wrap; margin: 4px 0 12px; }
+.stats span { padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--c); background: var(--glass-strong); background: color-mix(in srgb, var(--c) 14%, transparent); }
+

@@ -1,0 +1,13 @@
+/* status colours */
+.dot { box-shadow: none; }
+.dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--c); box-shadow: 0 0 12px color-mix(in srgb, var(--c) 70%, transparent); }
+[data-s="ok"] { --c: var(--ok); }
+[data-s="fix"], [data-s="missing"], [data-s="outdated"] { --c: var(--fix); }
+[data-s="orphan"] { --c: var(--orphan); }
+[data-s="other"], [data-s="kept"], [data-s="broken"] { --c: var(--other); }
+[data-s="error"], [data-s="local-missing"], [data-s="local-error"] { --c: var(--error); }
+[data-s="local"] { --c: var(--accent-b); }
+[data-s="all"] { --c: var(--accent-a); }
+[data-s="conflict"] { --c: var(--orphan); }
+[data-s="update"] { --c: var(--accent-a); }
+

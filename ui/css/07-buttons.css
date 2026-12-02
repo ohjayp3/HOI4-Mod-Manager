@@ -1,0 +1,35 @@
+/* buttons */
+.btn {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 11px 20px; border-radius: 999px; cursor: pointer; white-space: nowrap;
+  background: var(--glass-strong); border: 1px solid var(--glass-border);
+  box-shadow: inset 0 1px 0 var(--glass-edge), 0 4px 14px rgba(0,0,0,0.15);
+  font-weight: 600; font-size: 14px; overflow: hidden;
+  transition: transform .15s ease, background .2s, box-shadow .2s, opacity .2s;
+}
+.btn:hover:not(:disabled) { transform: translateY(-1px); background: color-mix(in srgb, var(--glass-strong) 70%, white 30%); }
+@media (prefers-color-scheme: dark) { .btn:hover:not(:disabled) { background: rgba(255,255,255,0.18); } }
+.btn:active:not(:disabled) { transform: translateY(0) scale(0.98); }
+.btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.btn.primary {
+  background: linear-gradient(135deg, var(--accent-a), var(--accent-b));
+  color: var(--on-accent); border-color: rgba(255,255,255,0.35);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--accent-b) 45%, transparent), inset 0 1px 0 rgba(255,255,255,0.55);
+}
+.btn.primary:hover:not(:disabled) { background: linear-gradient(135deg, var(--accent-a), var(--accent-b)); filter: brightness(1.08); }
+.btn.primary::after {
+  content: ""; position: absolute; top: 0; bottom: 0; width: 40%; left: -60%;
+  background: linear-gradient(100deg, transparent, rgba(255,255,255,0.45), transparent);
+  transform: skewX(-18deg); transition: left .7s ease;
+}
+.btn.primary:hover:not(:disabled)::after { left: 120%; }
+.btn.danger { color: var(--orphan); }
+.btn.ghost { background: transparent; box-shadow: none; border-color: transparent; color: var(--text-2); }
+.btn.ghost:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
+.btn .spin {
+  width: 16px; height: 16px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent;
+  animation: spin .8s linear infinite; display: none;
+}
+.btn.loading .spin { display: inline-block; }
+@keyframes spin { to { transform: rotate(360deg); } }
+

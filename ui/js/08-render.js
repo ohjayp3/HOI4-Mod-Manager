@@ -1,0 +1,244 @@
+/* ---------- rendering: the playset box, the mod list and the summary ---------- */
+function renderPlaysetInfo() {
+  const chip = $("playset-chip"), note = $("playset-note"), viewNote = $("playset-view-note"), wrap = $("playset-wrap"), info = state.playsetInfo;
+  chip.hidden = !info || !info.found;
+  note.hidden = true; viewNote.hidden = true; wrap.hidden = true;
+  if (!info || !info.found) return;
+  if (info.error) {
+    chip.textContent = "Playset couldn't be read";
+    chip.title = `The launcher's playsets couldn't be read: ${info.error}. The Activity log in the History tab has the details.`;
+    return;
+  }
+  if (!info.playset) { chip.textContent = "No active playset"; chip.title = "The launcher has no active playset yet."; return; }
+  // The Playset box: every playset in the launcher, with the active one marked.
+  chip.hidden = true; wrap.hidden = false;
+  const listings = info.listings || [];
+  if (state.view !== "all" && !listings.some((l) => l.id === state.view)) state.view = "all";  // that playset is gone
+  const select = $("playset-select");
+  const signature = JSON.stringify(listings.map((l) => [l.id, l.name, l.active]));
+  if (select.dataset.signature !== signature) {  // only rebuilt when the playsets changed (keeps an open box open)
+    select.dataset.signature = signature;
+    select.replaceChildren(el("option", { value: "all", text: "All mods" }),
+      ...listings.map((l) => el("option", { value: l.id, text: l.name + (l.active ? " (active)" : "") })));
+  }
+  select.value = state.view;
+  select.title = info.database ? `Playsets are read from, and changed in, the launcher database ${info.database}` : "";
+  const v = currentView();
+  const missing = v.notListed;
+  if (missing.length) {
+    note.hidden = false;
+    note.textContent = `${v.active ? "Your playset" : `The playset "${v.name}"`} also has ${missing.length} mod${missing.length === 1 ? "" : "s"} that ${missing.length === 1 ? "isn't" : "aren't"} in this list (not downloaded, or ${missing.length === 1 ? "its" : "their"} .mod file is missing): ` +
+      missing.map((x) => x.name + (x.enabled ? "" : " (turned off)")).join(", ") + ".";
+  }
+  if (!v.active) {
+    viewNote.hidden = false;
+    viewNote.textContent = `You're looking at "${v.name}", which isn't your active playset in the launcher. You can switch its mods on and off here too; the game only uses them once you make this playset active in the launcher.`;
+  }
+}
+
+function sortMods(mods) {
+  const byStatus = (a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || a.name.localeCompare(b.name);
+  const num = (m, key) => { const d = detailsOf(m); return d && d[key] != null ? d[key] : null; };
+  const desc = (key) => (a, b) => {
+    const x = num(a, key), y = num(b, key);
+    if (x === y) return a.name.localeCompare(b.name);
+    if (x === null) return 1;
+    if (y === null) return -1;
+    return x < y ? 1 : -1;
+  };
+  const sorters = { status: byStatus, name: (a, b) => a.name.localeCompare(b.name), size: desc("size"), updated: desc("updated") };
+  return mods.sort(sorters[state.sort] || byStatus);
+}
+
+// The last few folders of a path, e.g. "…\steamapps\common\Hearts of Iron IV".
+function shortPath(p) {
+  const sep = p.includes("\\") ? "\\" : "/";
+  const parts = p.split(/[\\/]/).filter(Boolean);
+  return parts.length > 3 ? "…" + sep + parts.slice(-3).join(sep) : p;
+}
+
+function renderListHead() {
+  const check = state.check;
+  if (!check) return;
+  const chip = $("game-chip");
+  if (check.game) {
+    chip.replaceChildren("HOI4 ", el("b", { text: check.game.version }));
+    chip.title = `Your game version, read from ${check.game.folder}`;
+    $("gamedir").placeholder = `Found automatically: ${shortPath(check.game.folder)}`;
+  } else {
+    chip.replaceChildren("Game version not found");
+    chip.title = "Couldn't find your Hearts of Iron IV game folder, so mod versions can't be compared. Choose it in Settings.";
+    $("gamedir").placeholder = "Not found automatically. Choose your game folder to compare versions";
+  }
+  const note = $("details-note");
+  const skipped = state.details && state.details.conflictsSkipped;
+  note.hidden = !skipped;
+  note.textContent = skipped ? "Your mods have too many files to look for conflicts quickly, so conflicts aren't shown." : "";
+  renderPlaysetInfo();
+  renderFilters();
+}
+function renderFilters() {
+  const mods = viewMods();
+  const chips = [];
+  for (const f of FILTERS) {
+    const n = mods.filter(f.test).length;
+    const waiting = state.filter === f.key && f.loading && f.loading();
+    if (!f.always && !n && !waiting) {
+      if (state.filter === f.key) state.filter = "all";  // none left (or they couldn't be worked out)
+      continue;
+    }
+    chips.push(el("button", { class: "chip", type: "button", "data-s": f.s, "data-filter": f.key, "aria-pressed": String(state.filter === f.key),
+      onclick: () => { state.filter = state.filter === f.key && f.key !== "all" ? "all" : f.key; renderList(); } },
+      f.key === "all" ? null : el("span", { class: "dot" }), f.label, el("span", { class: "n", text: waiting ? "…" : String(n) })));
+  }
+  $("filters").replaceChildren(...chips);
+}
+
+/* Small icons on a row for things worth a look; the full story is in the details. */
+function flags(m) {
+  const out = [];
+  // Short label for screen readers (the full story is in the details); the longer text shows on hover.
+  const add = (kind, icon, label, text) => out.push(el("span", { class: "flag", "data-s": kind, "data-flag": kind, role: "img", title: text, "aria-label": label }, svg(icon)));
+  if (isVersionMismatch(m)) add("version", "warn", "Other game version", versionText(m));
+  if (hasConflict(m)) add("conflict", "conflict", "May conflict", "May conflict with other mods. Open for details.");
+  const u = updateOf(m);
+  if (u && u.state === "update") add("update", "download", "Update on Workshop", "A newer version is on the Steam Workshop. Open for details.");
+  if (u && u.state === "maybe") add("update", "download", "Maybe an update", "May have a newer version on the Steam Workshop (judged from file dates). Open for details.");
+  if (u && u.state === "gone") add("gone", "info", "Not on Workshop", "Not on the Steam Workshop any more (removed or made private).");
+  const b = baseOf(m);
+  if (b && b.newer) add("base", "download", "Base mod updated", `${b.name} was updated after you last changed this mod. Open for details.`);
+  if (m.problems.length) add("descriptor", "warn", "Descriptor problem", "This mod's descriptor.mod is malformed. Open for details.");
+  return out;
+}
+
+function renderList() {
+  const list = $("mods");
+  const empty = $("empty");
+  $("list-card").hidden = !state.check;
+  if (!state.check) { list.replaceChildren(); return; }
+  renderListHead();
+  const q = state.query.toLowerCase();
+  const filter = FILTERS.find((f) => f.key === state.filter) || FILTERS[0];
+  const inView = viewMods();
+  const mods = inView
+    .filter(filter.test)
+    .filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q));
+  sortMods(mods);
+  const total = inView.length;
+  $("count").textContent = mods.length === total ? `${total} mods` : `${mods.length} of ${total} mods`;
+  empty.hidden = mods.length > 0;
+  if (!mods.length) {
+    if (total && state.filter === "conflict" && state.detailsLoading) {
+      empty.replaceChildren(el("h3", { text: "Looking for conflicts…" }), el("p", { text: "This can take a moment with many mods." }));
+    } else if (total && state.filter === "update" && state.updatesLoading) {
+      empty.replaceChildren(el("h3", { text: "Asking the Steam Workshop…" }), el("p", { text: "This usually takes a few seconds." }));
+    } else if (total && state.filter === "attention" && !q) {
+      empty.replaceChildren(el("h3", { text: "Nothing needs attention" }), el("p", { text: "Every mod is fine. Pick All to see them." }));
+    } else if (!total && currentView() && currentView().only) {
+      empty.replaceChildren(el("h3", { text: "No mods here" }), el("p", { text: "None of this playset's mods are in your list." }));
+    } else empty.replaceChildren(el("h3", { text: total ? "No mods match" : "No mods found" }),
+      el("p", { text: total ? "Try another search or filter." : "Subscribe to mods on the Steam Workshop, let Steam download them, then check again." }));
+  }
+  list.replaceChildren(...mods.map((m, index) => {
+    const key = m.id + m.status;
+    const isOpen = state.open.has(key);
+    const moreId = `more-${index}`;
+    const more = el("div", { class: "more", id: moreId },
+      el("p", { text: m.details }),
+      el("p", { class: isVersionMismatch(m) ? "warn" : "", text: versionText(m) }),
+      m.oldLocation && m.status === "outdated" ? el("p", {}, "Currently points to ", el("code", { text: m.oldLocation })) : null,
+      m.problems.length ? el("p", { class: "warn", text: "Note: this mod's descriptor.mod is malformed. " + m.problems.join("; ") }) : null,
+      playsetLine(m),
+      baseLines(m),
+      conflictLines(m),
+      updateLines(m),
+      detailsOf(m) ? el("p", { text: `${fmtSize(detailsOf(m).size)} in ${detailsOf(m).files} file${detailsOf(m).files === 1 ? "" : "s"}` +
+        (detailsOf(m).updated ? (m.local ? `, last changed ${fmtDate(detailsOf(m).updated)}`
+          : `, last updated ${fmtDate(detailsOf(m).updated)}` + (detailsOf(m).updatedFrom === "steam" ? " (Steam's record)" : " (its newest file)")) : "") }) : null,
+      detailsOf(m) && detailsOf(m).error ? el("p", { class: "warn", text: `Some of this mod's files couldn't be read, so its size and conflicts may be incomplete: ${detailsOf(m).error}` }) : null,
+      el("p", {}, "File: ", el("code", { text: m.file })));
+    const d = detailsOf(m);
+    const item = el("li", { class: `mod${isOpen ? " open" : ""}`, "data-s": m.status },
+      el("button", { type: "button", "aria-expanded": String(isOpen), "aria-controls": moreId,
+        onclick: () => { state.open.has(key) ? state.open.delete(key) : state.open.add(key); renderList(); } },
+        thumbFor(m),
+        el("span", { class: "text" }, el("span", { class: "name", text: m.name }),
+          el("span", { class: "meta" }, el("code", { text: m.local ? m.file : m.id }),
+            d ? `  ·  ${fmtSize(d.size)}` : "",
+            d && d.updated ? `  ·  ${m.local ? "changed" : "updated"} ${fmtDate(d.updated)}` : "")),
+        el("span", { class: "badges" }, flags(m), el("span", { class: "pill", text: STATUS_TEXT[m.status] || m.status })),
+        svg("chev", "chev")),
+      state.playset ? switchCell(m) : null,
+      more);
+    return item;
+  }));
+  list.classList.toggle("with-switch", !!state.playset);
+  if (state.focusSwitch) {
+    // Only when the keyboard focus was lost with the old list; never pull it away from where the user went.
+    const lost = !document.activeElement || document.activeElement === document.body;
+    const again = [...list.querySelectorAll("[data-switch]")].find((b) => b.dataset.switch === state.focusSwitch);
+    if (again && lost) again.focus();
+    if (again || !lost) state.focusSwitch = null;
+  }
+}
+
+// The summary card: what needs doing, and the buttons to do it.
+function renderSummary() {
+  const c = state.check ? state.check.counts : {};
+  const fixN = (c.missing || 0) + (c.outdated || 0);
+  const orphanN = c.orphan || 0;
+  for (const b of document.querySelectorAll("#history-list .btn")) b.disabled = state.busy || state.closed || !state.historyFolder;
+  for (const b of document.querySelectorAll("[data-switch]")) {
+    if (state.busy || state.playsetLoading || state.closed) b.setAttribute("aria-disabled", "true"); else b.removeAttribute("aria-disabled");
+  }
+  // Folders can be changed while a check runs (its answer is then dropped), not during a fix or undo.
+  const locked = (state.busy && !state.checking) || state.browsing || state.closed;
+  for (const id of ["workshop", "moddir", "gamedir"]) $(id).readOnly = locked;
+  for (const b of document.querySelectorAll("[data-browse]")) b.disabled = locked;
+  $("fix").hidden = !fixN; $("prune").hidden = !orphanN; $("open").hidden = !state.check;
+  $("fix").disabled = state.busy || state.closed;
+  $("prune").disabled = state.busy || state.closed;
+  $("open").disabled = state.closed;
+  $("check").disabled = $("check-settings").disabled = state.busy || state.browsing || state.closed;
+  $("fix").querySelector(".label").textContent = `${c.outdated ? (c.missing ? "Create or update" : "Update") : "Create"} ${fixN} launcher file${fixN === 1 ? "" : "s"}`;
+  $("prune").textContent = `Remove ${orphanN} orphaned…`;
+  // The main button is the one you'd press next.
+  $("check").classList.toggle("primary", !fixN && !state.noWorkshop);
+  $("go-settings").hidden = !(state.noWorkshop && !state.check);
+  const title = $("summary-title"), sub = $("summary-sub"), box = $("summary");
+  const problems = state.check ? state.check.mods.filter((m) => ["error", "local-missing", "local-error"].includes(m.status)).length : 0;
+  if (state.busy && !state.check) {
+    box.dataset.s = "all"; title.textContent = "Checking your mods…"; sub.textContent = "Checking doesn't change your mods or playsets.";
+  } else if (!state.check) {
+    delete box.dataset.s;
+    if (state.noWorkshop) {
+      title.textContent = "Choose your workshop folder";
+      sub.textContent = "It couldn't be found automatically. Open Settings and use Browse to choose it.";
+    } else {
+      title.textContent = "Ready when you are";
+      sub.replaceChildren("Press ", el("b", { text: "Check mods" }), " to see the status of every mod. Nothing changes until you choose to update something.");
+      if (state.gen) sub.replaceChildren("Your folders changed. Press ", el("b", { text: "Check mods" }), " to look again.");
+    }
+  } else if (fixN || orphanN) {
+    box.dataset.s = "fix";
+    const parts = [];
+    if (fixN) {
+      const verb = c.outdated ? (c.missing ? "creating or updating" : "updating") : "creating";
+      parts.push(fixN === 1 ? `1 mod's launcher file needs ${verb}` : `${fixN} mods' launcher files need ${verb}`);
+    }
+    if (orphanN) parts.push(`${orphanN} orphaned file${orphanN === 1 ? "" : "s"}`);
+    title.textContent = parts.join(" · ");
+    const what = [];
+    if (c.missing) what.push(`${c.missing} to create`);
+    if (c.outdated) what.push(`${c.outdated} to update`);
+    sub.textContent = (what.length ? what.join(", ") + ". " : "") + (fixN ? "The mods are already downloaded; only the small file the launcher reads is missing or behind. " : "") +
+      "Everything is backed up first, so you can undo it in History.";
+  } else {
+    box.dataset.s = problems ? "error" : "ok";
+    title.textContent = problems ? `Nothing to update, but ${problems} mod${problems === 1 ? "" : "s"} need${problems === 1 ? "s" : ""} a look` : "All good";
+    sub.textContent = problems ? "Open Needs attention below to see why." : "Every downloaded mod has an up-to-date file for the launcher.";
+  }
+}
+
+function render() { renderList(); renderSummary(); }
+

@@ -1,0 +1,84 @@
+/* ---------- the launcher's playsets ---------- */
+// What the list shows of the launcher's playsets: "all" = every mod, with the active playset's switches;
+// or one playset (picked in the Playset box): only its mods, with that playset's state.
+function currentView() {
+  const ps = state.playset;
+  if (!ps) return null;
+  const picked = state.view !== "all" ? (ps.listings || []).find((l) => l.id === state.view) : null;
+  if (picked) return { id: picked.id, name: picked.name, active: picked.id === ps.playsetId, mods: picked.mods, notListed: picked.notListed, only: true };
+  return { id: ps.playsetId, name: ps.playset, active: true, mods: ps.mods, notListed: ps.notListed, only: false };
+}
+function viewMods() {
+  const all = state.check ? state.check.mods : [];
+  const v = currentView();
+  return v && v.only ? all.filter((m) => v.mods[m.id]) : all;
+}
+function playsetOf(m) { const v = currentView(); return v && v.mods[m.id] ? v.mods[m.id] : null; }
+function isOn(m) { const p = playsetOf(m); return !!(p && p.enabled); }
+function isOff(m) { const p = playsetOf(m); return !!(p && !p.enabled); }
+async function loadPlayset() {
+  if (!state.check) { state.focusSwitch = null; return; }
+  const id = state.check.checkId;
+  state.playset = null; state.playsetInfo = null; state.playsetLoading = true;
+  renderSummary();  // greys the switches that are still showing, until the new state is read
+  let res = null;
+  try { res = await api("/api/playset", { checkId: id }); }
+  catch (err) { /* the list works without it */ }
+  if (!state.check || state.check.checkId !== id) { state.focusSwitch = null; return; }
+  state.playset = res && res.found && !res.error && res.playset ? res : null;
+  state.playsetLoading = false;
+  if (res && res.error && !state.playsetErrorLogged) {  // once per window, not after every check
+    state.playsetErrorLogged = true;
+    log(`Couldn't read the launcher's playsets: ${res.error}.` + (res.detail ? ` What was found: ${res.detail}` : ""));
+  }
+  state.playsetInfo = res;
+  renderList();
+  renderSummary();  // the switches can be used again
+  state.focusSwitch = null;
+}
+function playsetLine(m) {
+  const v = currentView();
+  if (!v) return null;
+  const p = playsetOf(m);
+  const which = v.active ? `your playset "${v.name}"` : `the playset "${v.name}" (not your active one)`;
+  if (!p) return el("p", { text: `Not in ${which} in the launcher.` });
+  const hint = p.enabled ? " Use the switch on the right to turn it off." : " Use the switch on the right to turn it on.";
+  return el("p", { text: (p.enabled ? `Turned on in ${which}, number ${p.order} in the load order.` : `In ${which}, but turned off.`) + hint });
+}
+// The On/Off switch shown at the right of each row.
+function switchCell(m) {
+  const v = currentView(), p = playsetOf(m);
+  if (!p) return el("span", { class: "rowswitch-cell dim", role: "img", "aria-label": "Not in this playset", title: `Not in the playset "${v.name}"`, text: "–" });
+  return el("span", { class: "rowswitch-cell" },
+    el("button", { class: `rowswitch${p.enabled ? " on" : ""}`, type: "button", role: "switch", "aria-checked": String(p.enabled),
+      "aria-label": m.name, "data-switch": m.id, "aria-disabled": state.busy || state.playsetLoading || state.closed ? "true" : null,
+      title: p.enabled ? `Turned on in "${v.name}". Click to turn it off.` : `Turned off in "${v.name}". Click to turn it on.`,
+      onclick: () => togglePlayset(m, p) },
+      el("span", { class: "track", "aria-hidden": "true" }, el("span", { class: "knob" })),
+      el("span", { class: "label", text: p.enabled ? "On" : "Off" })));
+}
+async function togglePlayset(m, p) {
+  if (state.closed || !state.check) return;
+  // (also while the playset is being read again after a change: the switch still shows the old state then)
+  if (state.busy || state.playsetLoading) { toast("Please wait for the current check or change to finish.", "fix"); return; }
+  const view = currentView();
+  if (!view) return;
+  const ps = state.playset, on = !p.enabled;
+  state.focusSwitch = m.id;  // the list is redrawn once the new state is read; focus goes back to this switch then, if it was lost
+  state.busy = true; renderSummary();  // (also greys out the switches, without redrawing them)
+  try {
+    const res = await api("/api/playset/set", { checkId: state.check.checkId, id: m.id, enabled: on, expected: p.enabled,
+      playsetId: view.id, database: ps.database });
+    log(`Turned ${on ? "on" : "off"} ${m.name} in the playset "${view.name}".` + (res.warning ? ` ${res.warning}` : ""));
+    if (res.warning) await sheet({ title: "Changed, with a warning", icon: "warn", tone: "fix", body: el("p", { text: res.warning }),
+      buttons: [{ text: "OK", kind: "primary", value: true }] });
+    else toast(`Turned ${on ? "on" : "off"} "${m.name}" in "${view.name}". ` + (view.active ? "It applies the next time you start the game from the launcher." : "It applies once you make that playset active in the launcher.") + " You can undo it in History.", "ok");
+  } catch (err) {
+    await errorSheet(err);
+  } finally {
+    state.busy = false;
+    renderSummary();
+    loadPlayset();  // show the playset as it is now
+    loadHistory();
+  }
+}

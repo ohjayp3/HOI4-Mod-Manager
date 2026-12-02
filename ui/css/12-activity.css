@@ -1,0 +1,19 @@
+/* activity */
+.history-list { padding: 0; }
+.history-empty { margin: 0 0 6px; color: var(--text-2); font-size: 14px; }
+.run, .pset { padding: 12px 14px; border-radius: 16px; background: var(--row-hover); margin-bottom: 10px; }
+.pset .btn { padding: 7px 14px; font-size: 13px; }
+.run-head { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
+.run-head .when { font-weight: 600; }
+.run-head .what { color: var(--text-2); font-size: 13.5px; flex: 1; min-width: 180px; }
+.run-head .note { display: block; color: var(--text-3); font-size: 12.5px; }
+.run .btn { padding: 7px 14px; font-size: 13px; }
+.run ul { list-style: none; margin: 10px 0 0; padding: 0; }
+.run li { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--field-border); font-size: 13.5px; }
+.run li .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run li .a { color: var(--text-3); font-size: 12.5px; white-space: nowrap; }
+.run li .btn { padding: 4px 12px; font-size: 12.5px; }
+.history-head { margin: 14px 0 8px; font: 600 15px/1.3 var(--display); }
+.launcher-history { margin: 6px 0 0; padding-left: 18px; color: var(--text-2); font-size: 13px; }
+pre.log { margin: 0; max-height: 260px; overflow: auto; padding: 14px 16px; border-radius: 14px; background: var(--field); border: 1px solid var(--field-border); font: 12.5px/1.55 var(--mono); color: var(--text-2); white-space: pre-wrap; word-break: break-word; }
+

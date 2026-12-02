@@ -1,0 +1,11 @@
+/* tabs */
+.tabs { display: inline-flex; gap: 4px; padding: 5px; margin: 0 0 18px; border-radius: 999px; }
+.tab {
+  padding: 9px 22px; border-radius: 999px; border: 0; background: none; cursor: pointer;
+  font-weight: 600; font-size: 14.5px; color: var(--text-2); transition: background .2s, color .2s;
+}
+.tab:hover { color: var(--text); background: var(--row-hover); }
+.tab[aria-selected="true"] { color: var(--on-accent); background: linear-gradient(135deg, var(--accent-a), var(--accent-b));
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--accent-b) 35%, transparent), inset 0 1px 0 rgba(255,255,255,0.45); }
+.panel > * + * { margin-top: 16px; }
+
