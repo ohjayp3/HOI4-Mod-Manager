@@ -2170,6 +2170,7 @@ class PlaysetSwitchTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "asks Windows for its process list")
     def test_windows_process_list_without_tasklist(self):
+        self.quiet.stop()  # this one uses the real process list
         names = hoi4_ugc._windows_process_names()
         self.assertIsNotNone(names)
         self.assertTrue(any(n.lower().startswith("python") for n in names), names[:10])
