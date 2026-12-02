@@ -121,7 +121,9 @@ function startServer(ws, md, base, env = {}) {
     const fillFolder = async (id, value) => { await tab("settings"); await page.fill(id, value); };
     const checkMods = async () => { await tab("mods"); await page.click("#check"); };
     const chip = (key) => `.chip[data-filter="${key}"]`;
-    const chipCount = async (key) => (await page.locator(chip(key)).count()) ? Number(await page.innerText(`${chip(key)} .n`)) : 0;
+    const openMore = async () => { if (await page.locator("#more-filters[aria-expanded='false']").count()) await page.click("#more-filters"); };  // the rarer filters sit behind "More filters"
+    const clickChip = async (key) => { if (!(await page.isVisible(chip(key)))) await openMore(); await page.click(chip(key)); };
+    const chipCount = async (key) => { if (!(await page.locator(chip(key)).count())) return 0; if (!(await page.isVisible(chip(key)))) await openMore(); return Number(await page.innerText(`${chip(key)} .n`)); };
     const rowOf = (name) => `.mod:has(.name:text-is(${JSON.stringify(name)}))`;
     const flag = (name, kind) => kind === "version" ? `${rowOf(name)} .badges .note` : `${rowOf(name)} .flag[data-flag="${kind}"]`;  // (the other-version warning is a quiet note now)
 
@@ -384,6 +386,35 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok(await page.isHidden("#detail-panel"), "a mod that a search hides doesn't keep its panel open");
     await page.fill("#search", "");
     await page.waitForFunction((n) => document.querySelectorAll(".mod").length === n, shownBefore);
+    // Step 5: More filters, load-order sort, search box, keyboard.
+    const viewBefore = await page.inputValue("#playset-select");
+    await page.selectOption("#playset-select", { label: "My Playset" });
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
+    ok((await page.getAttribute("#search", "placeholder")) === "Search My Playset", "the search box names the playset it searches");
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await page.keyboard.press("/");
+    ok(await page.evaluate(() => document.activeElement && document.activeElement.id === "search"), "the / key jumps to the search box");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    ok(await page.locator("#more-filters").count() === 1, "the rarer filters sit behind a More filters button");
+    const expandedBefore = await page.getAttribute("#more-filters", "aria-expanded");
+    await page.click("#more-filters");
+    ok((await page.getAttribute("#more-filters", "aria-expanded")) !== expandedBefore, "More filters opens and closes");
+    await page.click("#more-filters");
+    await page.selectOption("#sort", "order");
+    ok((await page.locator(".mod .name").allInnerTexts()).join("|") === "Alpha Mod|Gamma Mod", "Sort by load order puts the turned-on mods first, in order");
+    await page.selectOption("#sort", "status");
+    await page.focus(`${rowOf("Alpha Mod")} > button`);
+    await page.keyboard.press("Enter");  // opens the panel (focus moves into it)
+    await page.focus(`${rowOf("Alpha Mod")} > button`);
+    await page.keyboard.press("ArrowDown");
+    ok((await page.innerText("#detail-panel h3")) === "Gamma Mod" && await page.evaluate(() => { const li = document.activeElement.closest("li.mod"); return !!li && li.dataset.key.startsWith("300"); }), "arrow keys move to the next mod and the open details follow");
+    await page.keyboard.press("ArrowUp");
+    ok((await page.innerText("#detail-panel h3")) === "Alpha Mod", "and back up again");
+    await page.keyboard.press("Escape");
+    ok(await page.isHidden("#detail-panel"), "Esc closes the panel");
+    await page.selectOption("#playset-select", viewBefore);
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length > 0);
     // Using a switch must not open the row, or pull the cursor away from where you went next.
     await tab("mods");
     const notBusy = () => page.waitForFunction(() => document.querySelector("[data-switch]") && !document.querySelector("[data-switch][aria-disabled]"));
@@ -426,15 +457,15 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.selectOption("#sort", "name");
     ok((await page.locator(".mod .name").first().innerText()) === "Alpha Mod", "sort by name");
     await page.selectOption("#sort", "status");
-    await page.waitForSelector(chip("conflict"));
+    await page.waitForSelector(chip("conflict"), { state: "attached" });
     ok(await chipCount("conflict") === 2, "conflicts counted");
-    await page.click(chip("conflict"));
+    await clickChip("conflict");
     ok(await page.locator(".mod").count() === 2, "conflict filter shows only those mods");
     ok(await page.locator(".flag[data-flag='conflict']").count() === 2, "conflicting mods carry a small conflict icon");
     await page.click(`${rowOf("Gamma Mod")} > button`);
     ok((await page.innerText("#detail-panel")).includes("common/ideas/shared.txt"), "conflict details name the shared file");
     await page.click(`${rowOf("Gamma Mod")} > button`);
-    await page.click(chip("conflict"));
+    await clickChip("conflict");
     ok((await page.getAttribute("#gamedir", "placeholder")).startsWith("Found automatically"), "game folder box says where the game was found");
     ok(await page.locator(flag("Alpha Mod", "version")).count() === 0, "a mod that matches the game version gets no version note");
     ok(await page.locator(flag("Beta <b>Mod</b>", "version")).count() === 1, "older mod gets a quiet version note (1.13.* on 1.14.8)");
@@ -443,9 +474,9 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok((await page.innerText("#detail-panel")).includes("matches your game"), "details say the version matches");
     await page.click(`${rowOf("Alpha Mod")} > button`);
     ok(await chipCount("version") === 1, "mismatch count shown");
-    await page.click(chip("version"));
+    await clickChip("version");
     ok(await page.locator(".mod").count() === 1, "version filter shows only mismatched mods");
-    await page.click(chip("version"));
+    await clickChip("version");
     ok(await page.locator(".mod").count() === 4, "clicking the filter again shows all mods");
     ok((await page.innerText("#fix")).includes("Create 2 launcher files"), "update button counts files");
 
@@ -552,8 +583,8 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     // Conflict filter across a new check: while details load it says so; once the only overlap
     // left is a patch with the mod it's made for, nothing needs a look and the full list is back.
     await checkMods();
-    await page.waitForSelector(chip("conflict"));
-    await page.click(chip("conflict"));
+    await page.waitForSelector(chip("conflict"), { state: "attached" });
+    await clickChip("conflict");
     fs.unlinkSync(path.join(ws, "100", "common", "ideas", "shared.txt"));
     fs.mkdirSync(path.join(ws, "400", "common", "ideas"), { recursive: true });
     fs.writeFileSync(path.join(ws, "400", "descriptor.mod"), 'name="Gamma Patch"\ndependencies={ "Gamma Mod" }\n');
@@ -612,7 +643,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok((await page.getAttribute(flag("Alpha Mod", "update"), "title")).startsWith("A newer version"), "Steam's record: a sure update");
     ok((await page.getAttribute(flag("Gamma Mod", "update"), "title")).startsWith("May have"), "file dates only: a possible update");
     ok(await chipCount("update") === 2, "updates counted");
-    await page.click(chip("update"));
+    await clickChip("update");
     ok(await page.locator(".mod").count() === 2, "update filter shows only those mods");
     await page.click(`${rowOf("Gamma Mod")} > button`);
     ok((await page.innerText("#detail-panel")).includes("judged from file dates"), "possible update explained");
@@ -656,9 +687,9 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok(more.includes("Based on Gamma Mod") && more.includes("after you last changed this mod"), "based-on and its update explained");
     ok(!more.includes("Open on Steam Workshop"), "no Workshop link for your own mod");
     await page.click(`${row} > button`);
-    await page.click(chip("local"));
+    await clickChip("local");
     ok(await page.locator(".mod").count() === 1, "Your mods filter shows only your own mods");
-    await page.click(chip("local"));
+    await clickChip("local");
     ok(fs.readFileSync(path.join(md, "my_edit.mod"), "utf8") === outer, "own mod's file untouched");
 
     await page.setViewportSize({ width: 390, height: 800 });

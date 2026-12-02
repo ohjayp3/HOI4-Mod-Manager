@@ -55,6 +55,8 @@ Layout "B", refined in Apple's current design language (Liquid Glass), designed 
 
 Other ideas kept for later: a small "Why?" explanation on each note, drag to reorder load order, keyboard shortcuts (/ for search, arrows, Space to switch), reduce-transparency fallback, a first-run card, a "last checked" status line.
 
+**Step 5 is built too** (the rarer filters sit behind 'More filters', Sort has 'Load order', the search box names the playset, '/' jumps to search, arrow keys/Home/End move through mods and the open details follow). The five redesign steps are done; what remains is real-use feedback.
+
 **Step 4 is built too** (clicking a mod opens a details panel on the right, with the playset switch, a boxed explanation for problems and the facts; Esc or X closes it; on a half-screen window it floats over the list; rows no longer expand inline). Still to do: filter/sort/search polish and keyboard (step 5).
 
 **Steps 2 and 3 are built too** (green switches with load-order numbers, quiet 'Made for 1.x' notes, no 'Up to date' pill on every row, and the summary card is now a floating bar at the bottom; 'Open mod folder' moved up beside Sort). Still to do: the details panel (step 4), then filter/sort/search polish and keyboard (step 5).

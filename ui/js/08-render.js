@@ -67,7 +67,9 @@ function sortMods(mods) {
     if (y === null) return -1;
     return x < y ? 1 : -1;
   };
-  const sorters = { status: byStatus, name: (a, b) => a.name.localeCompare(b.name), size: desc("size"), updated: desc("updated") };
+  const place = (m) => { const p = playsetOf(m); return p && p.enabled && p.order ? p.order : Infinity; };  // mods that are off or not in the playset go last
+  const byOrder = (a, b) => { const x = place(a), y = place(b); return x === y ? a.name.localeCompare(b.name) : x < y ? -1 : 1; };
+  const sorters = { status: byStatus, name: (a, b) => a.name.localeCompare(b.name), size: desc("size"), updated: desc("updated"), order: byOrder };
   return mods.sort(sorters[state.sort] || byStatus);
 }
 
@@ -100,7 +102,7 @@ function renderListHead() {
 }
 function renderFilters() {
   const mods = viewMods();
-  const chips = [];
+  const chips = [], moreChips = [];
   for (const f of FILTERS) {
     const n = mods.filter(f.test).length;
     const waiting = state.filter === f.key && f.loading && f.loading();
@@ -108,9 +110,17 @@ function renderFilters() {
       if (state.filter === f.key) state.filter = "all";  // none left (or they couldn't be worked out)
       continue;
     }
-    chips.push(el("button", { class: "chip", type: "button", "data-s": f.s, "data-filter": f.key, "aria-pressed": String(state.filter === f.key),
+    (f.more ? moreChips : chips).push(el("button", { class: "chip", type: "button", "data-s": f.s, "data-filter": f.key, "aria-pressed": String(state.filter === f.key),
       onclick: () => { state.filter = state.filter === f.key && f.key !== "all" ? "all" : f.key; renderList(); } },
       f.key === "all" ? null : el("span", { class: "dot" }), f.label, el("span", { class: "n", text: waiting ? "…" : String(n) })));
+  }
+  // "More filters" holds the rarer ones (shown when you open it, or while one of them is the active filter).
+  const activeMore = FILTERS.some((f) => f.more && f.key === state.filter);
+  const open = state.moreFilters || activeMore;
+  if (moreChips.length) {
+    chips.push(el("button", { class: "chip more-toggle", id: "more-filters", type: "button", "aria-expanded": String(open), "aria-controls": "more-chips",
+      onclick: () => { state.moreFilters = !open; renderFilters(); } }, open ? "Fewer filters" : "More filters", el("span", { "aria-hidden": "true", text: open ? " ▴" : " ▾" })));
+    chips.push(el("span", { class: "more-chips", id: "more-chips", hidden: open ? null : "" }, moreChips));
   }
   $("filters").replaceChildren(...chips);
 }
@@ -155,6 +165,7 @@ function renderList() {
   if (state.selected && !mods.some((m) => modKey(m) === state.selected)) state.selected = "";  // its row is gone (search, filter, playset): so is the panel
   const total = inView.length;
   const viewNow = currentView();
+  $("search").placeholder = viewNow && viewNow.only ? `Search ${viewNow.name}` : "Search mods";
   const outside = viewNow && viewNow.only ? state.check.mods.filter((m) => !viewNow.mods[m.id]) : [];
   const outsideAttention = outside.filter((m) => ATTENTION.includes(m.status)).length;
   const outsideNote = $("outside-note");

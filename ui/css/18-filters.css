@@ -1,0 +1,5 @@
+/* ---------- filters: the common ones, and "More filters" for the rest ---------- */
+.more-chips { display: contents; }
+.more-chips[hidden] { display: none; }
+.chip.more-toggle { background: none; border-style: dashed; color: var(--text-2); }
+#sort { cursor: pointer; }

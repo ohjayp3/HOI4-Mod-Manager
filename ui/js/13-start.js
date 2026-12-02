@@ -5,6 +5,27 @@ async function start() {
   $("check-settings").addEventListener("click", () => { showTab("mods"); check(); });
   $("launcher-notice").addEventListener("click", () => { showTab("settings"); $("health-check").scrollIntoView({ block: "center" }); $("health-check").focus(); });
   window.addEventListener("resize", () => fitTitleSelect($("playset-select")));
+  document.addEventListener("keydown", (e) => {  // "/" jumps to the search box (like many apps)
+    const typing = e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+    if (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && state.tab === "mods" && state.check && !$("scrim").classList.contains("show")) {
+      e.preventDefault(); $("search").focus();
+    }
+  });
+  $("mods").addEventListener("keydown", (e) => {  // arrow keys, Home and End move between the mods (and the open details follow)
+    const button = e.target.closest ? e.target.closest("li.mod > button") : null;
+    if (!button || !["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+    const rows = [...$("mods").querySelectorAll("li.mod > button")];
+    const at = rows.indexOf(button);
+    const to = Math.max(0, Math.min(rows.length - 1, e.key === "ArrowDown" ? at + 1 : e.key === "ArrowUp" ? at - 1 : e.key === "Home" ? 0 : rows.length - 1));
+    e.preventDefault();
+    if (to === at) return;
+    const key = rows[to].parentNode.dataset.key;
+    if (state.selected) {  // a panel is open: it shows the mod you move to
+      state.selected = key; renderList();
+      const row = [...document.querySelectorAll("li.mod")].find((li) => li.dataset.key === key);
+      if (row) row.querySelector(":scope > button").focus();
+    } else rows[to].focus();
+  });
   document.addEventListener("keydown", (e) => {  // Esc closes the details panel (but a dialog's own Esc comes first)
     const typing = e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
     if (e.key === "Escape" && state.tab === "mods" && state.selected && !typing && !$("scrim").classList.contains("show")) closePanel(true);

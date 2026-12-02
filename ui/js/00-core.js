@@ -11,10 +11,11 @@ const FILTERS = [
   { key: "attention", label: "Needs attention", s: "fix", always: true, test: (m) => ATTENTION.includes(m.status) },
   { key: "on", label: "Turned on", s: "ok", test: (m) => isOn(m), loading: () => state.playsetLoading },
   { key: "off", label: "Turned off", s: "other", test: (m) => isOff(m), loading: () => state.playsetLoading },
-  { key: "local", label: "Your mods", s: "local", test: (m) => !!m.local },
-  { key: "update", label: "Updates", s: "update", test: (m) => hasUpdate(m), loading: () => state.updatesLoading },
-  { key: "conflict", label: "Conflicts", s: "conflict", test: (m) => hasConflict(m), loading: () => state.detailsLoading },
-  { key: "version", label: "Other game version", s: "fix", test: (m) => isVersionMismatch(m) },
+  // The rest sit behind "More filters", so the top of the list stays calm.
+  { key: "local", label: "Your mods", s: "local", more: true, test: (m) => !!m.local },
+  { key: "update", label: "Updates", s: "update", more: true, test: (m) => hasUpdate(m), loading: () => state.updatesLoading },
+  { key: "conflict", label: "Conflicts", s: "conflict", more: true, test: (m) => hasConflict(m), loading: () => state.detailsLoading },
+  { key: "version", label: "Other game version", s: "fix", more: true, test: (m) => isVersionMismatch(m) },
 ];
 const ICONS = {
   check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
@@ -29,7 +30,7 @@ const ICONS = {
 
 // gen changes whenever the folders change, so late answers for old folders are ignored.
 const state = { check: null, details: null, detailsLoading: false, updates: null, updatesLoading: false, playset: null, view: "",
-  online: { modUpdates: false, appUpdates: false, version: "" }, tab: "mods", noWorkshop: false, checking: false, sort: "status", filter: "all", query: "", busy: false, browsing: false, gen: 0, selected: "", closed: false };
+  online: { modUpdates: false, appUpdates: false, version: "" }, tab: "mods", noWorkshop: false, checking: false, sort: "status", filter: "all", query: "", busy: false, browsing: false, gen: 0, selected: "", moreFilters: false, closed: false };
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
