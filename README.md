@@ -200,6 +200,10 @@ python -m unittest discover -s tests -v
 
 There is also an optional end-to-end test that drives the app window in a real browser. It needs Node.js and Playwright (`npm i playwright`): `node tests/ui_e2e.js`.
 
+## How the window's page is organised
+
+The page you see is kept in small files so each part is easy to find: `ui/index.html` is the page's structure, `ui/css/` has the styles (one file per area: tabs, mod list, switches, and so on) and `ui/js/` has the code (server calls, details, playsets, history, and so on, in the order they run). When the app starts serving the page, it joins them back into one page (`assemble_page` in `hoi4_ugc_app.pyw`) by replacing each `@include` line in `index.html` with that file. It has to be one page with one inline script because the app's security policy only allows the exact script it hashed. Adding a file means adding an `@include` line in `index.html`; a test checks that none is forgotten.
+
 ## Building the .exe
 
 GitHub Actions does this for every change (`.github/workflows/windows.yml`): it runs the tests on Windows, builds `HOI4ModManager.exe` with PyInstaller, tests the `.exe` (including a real Edge window), and, for tags like `v1.0.0`, publishes it as a Release. To build it yourself on Windows:

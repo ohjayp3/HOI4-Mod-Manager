@@ -1,0 +1,27 @@
+/* ---------- layout ---------- */
+.app { position: relative; z-index: 1; max-width: 1120px; margin: 0 auto; padding: 28px 24px 60px; }
+header.top { display: flex; align-items: center; gap: 16px; margin-bottom: 22px; }
+.logo {
+  width: 52px; height: 52px; border-radius: 16px; display: grid; place-items: center; flex: none;
+  background: linear-gradient(135deg, var(--accent-a), var(--accent-b));
+  box-shadow: 0 10px 30px rgba(45, 212, 191, 0.35), inset 0 1px 0 rgba(255,255,255,0.5);
+}
+.logo svg { width: 28px; height: 28px; }
+.titles h1 { margin: 0; font: 600 26px/1.15 var(--display); letter-spacing: -0.01em; }
+.titles p { margin: 2px 0 0; color: var(--text-2); font-size: 14px; }
+.local-chip {
+  margin-left: auto; display: inline-flex; align-items: center; gap: 8px;
+  padding: 8px 14px; border-radius: 999px; font-size: 13px; color: var(--text-2);
+}
+.local-chip { position: relative; z-index: 5; cursor: help; }
+.local-chip .tip {
+  position: absolute; right: 0; top: calc(100% + 10px); width: 300px; padding: 12px 14px;
+  border-radius: 16px; font-size: 13px; line-height: 1.45; color: var(--text); background: var(--tip-bg);
+  border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow);
+  opacity: 0; visibility: hidden; transform: translateY(-4px); transition: opacity .18s, transform .18s, visibility .18s;
+  pointer-events: none;
+}
+.local-chip:hover .tip, .local-chip:focus .tip { opacity: 1; visibility: visible; transform: none; }
+.local-chip .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 0 var(--ok); animation: pulse 2.4s infinite; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(74,222,128,0.6); } 70% { box-shadow: 0 0 0 9px rgba(74,222,128,0); } 100% { box-shadow: 0 0 0 0 rgba(74,222,128,0); } }
+

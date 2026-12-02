@@ -1,0 +1,18 @@
+/* ---------- moving colour behind the glass ---------- */
+.backdrop { position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none; }
+.blob {
+  position: absolute; width: 58vmax; height: 58vmax; border-radius: 50%;
+  filter: blur(70px); opacity: 0.55; mix-blend-mode: screen;
+  animation: drift 34s ease-in-out infinite alternate;
+}
+@media (prefers-color-scheme: light) { .blob { mix-blend-mode: multiply; opacity: 0.6; } }
+.blob.b1 { background: radial-gradient(circle at 30% 30%, var(--blob-1), transparent 62%); left: -18vmax; top: -22vmax; }
+.blob.b2 { background: radial-gradient(circle at 50% 50%, var(--blob-2), transparent 62%); right: -20vmax; top: -8vmax; animation-duration: 41s; animation-delay: -8s; }
+.blob.b3 { background: radial-gradient(circle at 50% 50%, var(--blob-3), transparent 60%); left: 8vmax; bottom: -30vmax; animation: none; opacity: 0.35; }
+.blob.b4 { background: radial-gradient(circle at 50% 50%, var(--blob-4), transparent 60%); right: -10vmax; bottom: -26vmax; animation: none; opacity: 0.4; }
+@keyframes drift {
+  0% { transform: translate3d(0, 0, 0) scale(1); }
+  50% { transform: translate3d(6vmax, 4vmax, 0) scale(1.08); }
+  100% { transform: translate3d(-4vmax, 7vmax, 0) scale(0.95); }
+}
+

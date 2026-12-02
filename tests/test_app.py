@@ -121,11 +121,36 @@ class SecurityTests(ServerTestCase):
         self.assertNotIn("unsafe-inline';", csp.split("script-src")[1].split(";")[0] + ";")
         self.assertEqual(res.getheader("Cache-Control"), "no-store")
 
+    def test_the_page_is_joined_from_its_files(self):
+        ui = Path(self.tmp.name) / "ui_join"
+        (ui / "js").mkdir(parents=True)
+        (ui / "js" / "a.js").write_text("const a = 1;\n", encoding="utf-8")
+        (ui / "js" / "b.js").write_text("const b = 2;", encoding="utf-8")  # no final newline: one is added
+        (ui / "index.html").write_text("<script>\n// @include js/a.js\n// @include js/b.js\n</script>\n", encoding="utf-8")
+        self.assertEqual(app.assemble_page(ui / "index.html"), b"<script>\nconst a = 1;\nconst b = 2;\n</script>\n")
+        for bad in ("js/missing.js", "../outside.js"):
+            (ui / "index.html").write_text(f"<script>\n// @include {bad}\n</script>\n", encoding="utf-8")
+            (Path(self.tmp.name) / "outside.js").write_text("evil();", encoding="utf-8")
+            with self.assertRaises(OSError):
+                app.assemble_page(ui / "index.html")
+
+    def test_every_real_include_exists_and_none_is_left_over(self):
+        page = app.assemble_page(app.UI_FILE)
+        self.assertNotIn(b"@include", page)
+        files = {p.relative_to(app.UI_FILE.parent).as_posix() for p in app.UI_FILE.parent.rglob("*") if p.is_file()}
+        included = set(re.findall(rb"@include ([\w./-]+?)(?: \*/)?\s*$", app.UI_FILE.read_bytes(), re.M))
+        self.assertEqual({i.decode() for i in included}, files - {"index.html"})  # no file is forgotten, none is missing
+
     def test_script_hash_matches_browser_for_windows_line_endings(self):
         # A Windows checkout may give ui/index.html CRLF line endings; browsers hash the
         # script after turning CRLF into LF, so the served page and hash must use LF too.
-        crlf = Path(self.tmp.name) / "index.html"
-        crlf.write_bytes(app.UI_FILE.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        copy = Path(self.tmp.name) / "ui_crlf"
+        for source in app.UI_FILE.parent.rglob("*"):
+            if source.is_file():
+                target = copy / source.relative_to(app.UI_FILE.parent)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(source.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        crlf = copy / "index.html"
         with mock.patch.object(app, "UI_FILE", crlf):
             status, page, res = self.request("GET", "/", custom=False)
         self.assertEqual(status, 200)
