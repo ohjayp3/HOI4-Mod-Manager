@@ -1,0 +1,54 @@
+/* ---------- top bar, large playset title, grouped list ---------- */
+:root { --switch-on: #30c35d; --switch-off: rgba(105, 105, 125, 0.5); }
+@media (prefers-color-scheme: dark) { :root { --switch-on: #3ad06a; --switch-off: rgba(150, 150, 170, 0.45); } }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.topbar { display: flex; align-items: center; gap: 12px; margin-bottom: 26px; flex-wrap: wrap; }
+.topbar .tabs { margin: 0; padding: 4px; }
+.topbar .tab { padding: 7px 18px; font-size: 14px; }
+.topbar .tab[aria-selected="true"] { color: var(--bg); background: var(--text); box-shadow: none; }
+.bar-space { flex: 1; }
+.topbar .local-chip { margin-left: 0; }
+.topbar .search { margin-left: 0; flex: 1 1 180px; min-width: 0; max-width: 300px; width: auto; }
+.topbar .search .input { min-width: 0; width: 100%; text-overflow: ellipsis; }
+.topbar .search .input { background: transparent; border: 0; box-shadow: none; }
+.launcher-chip {
+  display: inline-flex; align-items: center; gap: 8px; padding: 8px 15px; border-radius: 999px; cursor: pointer;
+  font: 600 13.5px var(--sans); color: var(--fix);
+}
+.launcher-chip[hidden] { display: none; }
+.launcher-chip svg { width: 16px; height: 16px; }
+.launcher-chip:hover { background: var(--row-hover); }
+
+.list-card { background: none; border: 0; box-shadow: none; padding: 0; }
+.titlebar { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.big-title { margin: 0; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font: 700 40px/1.1 var(--display); letter-spacing: -0.02em; }
+#playset-select {
+  font: inherit; letter-spacing: inherit; color: var(--text); cursor: pointer; max-width: 100%; text-overflow: ellipsis;
+  background-color: transparent; border: 0; padding: 0 30px 0 0; -webkit-appearance: none; appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7 10 5 5 5-5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 2px center; background-size: 22px;
+}
+#playset-select option, #playset-select optgroup { font: 600 15px var(--sans); color: var(--text); background: var(--bg); }
+#playset-wrap { display: block; min-width: 0; max-width: 100%; }
+#playset-wrap[hidden] { display: none; }
+.big-title, .titleblock { min-width: 0; max-width: 100%; }
+.link-btn { background: none; border: 0; padding: 0; cursor: pointer; font: 600 14px var(--sans); color: var(--fix); text-decoration: underline; text-underline-offset: 3px; }
+.link-btn[hidden] { display: none; }
+.title-probe { position: absolute; visibility: hidden; white-space: pre; font: inherit; letter-spacing: inherit; }
+.active-tag { font: 700 12.5px/1 var(--sans); letter-spacing: 0; color: var(--ok); padding: 5px 11px; border-radius: 999px;
+  background: color-mix(in srgb, var(--ok) 16%, transparent); }
+.subline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; color: var(--text-2); }
+.subline .count { margin: 0; color: var(--text-2); font-size: 14px; }
+.list-head { padding: 0 0 12px; }
+ul.mods { padding: 0; }
+li.group { list-style: none; margin: 0 0 24px; }
+.ghead { margin: 0 6px 8px; display: flex; gap: 8px; align-items: baseline; font: 650 12.5px/1 var(--sans);
+  text-transform: uppercase; letter-spacing: .05em; color: var(--text-2); }
+.ghead small { font-weight: 500; letter-spacing: 0; text-transform: none; color: var(--text-3); }
+ul.group-list {
+  list-style: none; margin: 0; padding: 4px; border-radius: 24px;
+  background: var(--glass); border: 1px solid var(--glass-border); box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: blur(20px) saturate(160%); backdrop-filter: blur(20px) saturate(160%);
+}
+@media (max-width: 560px) { ul.group-list { padding: 2px; border-radius: 20px; } .mod > button { padding: 10px 4px 10px 10px; } }
+@media (max-width: 760px) { .big-title { font-size: 30px; } .topbar .search { width: 100%; } }

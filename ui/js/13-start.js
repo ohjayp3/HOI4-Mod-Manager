@@ -3,11 +3,46 @@ async function start() {
   for (const b of document.querySelectorAll("[data-browse]")) b.addEventListener("click", () => browse(b.dataset.browse));
   $("check").addEventListener("click", check);
   $("check-settings").addEventListener("click", () => { showTab("mods"); check(); });
+  $("launcher-notice").addEventListener("click", () => { showTab("settings"); $("health-check").scrollIntoView({ block: "center" }); $("health-check").focus(); });
+  window.addEventListener("resize", () => fitTitleSelect($("playset-select")));
+  document.addEventListener("keydown", (e) => {  // "/" jumps to the search box (like many apps)
+    const typing = e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+    if (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && state.tab === "mods" && state.check && !$("scrim").classList.contains("show")) {
+      e.preventDefault(); $("search").focus();
+    }
+  });
+  $("mods").addEventListener("keydown", (e) => {  // arrow keys, Home and End move between the mods (and the open details follow)
+    const button = e.target.closest ? e.target.closest("li.mod > button") : null;
+    if (!button || !["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    const rows = [...$("mods").querySelectorAll("li.mod > button")];
+    const at = rows.indexOf(button);
+    const to = Math.max(0, Math.min(rows.length - 1, e.key === "ArrowDown" ? at + 1 : e.key === "ArrowUp" ? at - 1 : e.key === "Home" ? 0 : rows.length - 1));
+    e.preventDefault();
+    if (to === at) return;
+    const key = rows[to].parentNode.dataset.key;
+    if (state.selected) {  // a panel is open: it shows the mod you move to (only the marked row and the panel change: quick even for long lists)
+      state.selected = key;
+      for (const li of document.querySelectorAll("li.mod")) {
+        const on = li.dataset.key === key;
+        li.classList.toggle("sel", on);
+        li.querySelector(":scope > button").setAttribute("aria-expanded", String(on));
+      }
+      renderPanel();
+    }
+    rows[to].focus();
+  });
+  document.addEventListener("keydown", (e) => {  // Esc closes the details panel (but a dialog's own Esc comes first)
+    const typing = e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+    if (e.key === "Escape" && state.tab === "mods" && state.selected && !typing && !$("scrim").classList.contains("show")) closePanel(true);
+  });
+  document.body.dataset.tab = state.tab;
+  if (window.ResizeObserver) new ResizeObserver(() => document.documentElement.style.setProperty("--bar-h", $("summary").offsetHeight + "px")).observe($("summary"));
+  $("outside-note").addEventListener("click", () => { state.view = "all"; state.viewIsAuto = false; state.filter = "attention"; renderList(); });
   $("health-check").addEventListener("click", () => loadLauncherHealth(false));
   $("health-copy").addEventListener("click", copyHealth);
   $("go-settings").addEventListener("click", () => { showTab("settings"); $("workshop").focus(); });
   $("sort").addEventListener("change", (e) => { state.sort = e.target.value; renderList(); });
-  $("playset-select").addEventListener("change", (e) => { state.view = e.target.value; state.filter = "all"; renderList(); });
+  $("playset-select").addEventListener("change", (e) => { state.view = e.target.value; state.viewIsAuto = false; state.filter = "all"; renderList(); });
   const tabs = [...document.querySelectorAll(".tab")];
   for (const t of tabs) {
     t.addEventListener("click", () => showTab(t.dataset.tab));

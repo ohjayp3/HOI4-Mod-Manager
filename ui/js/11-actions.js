@@ -4,12 +4,13 @@ async function check() {
   const gen = state.gen;
   state.busy = true; state.checking = true; renderSummary();
   setLoading($("check"), true, "Checking…");
-  if (state.check) $("mods").replaceChildren(...Array.from({ length: 6 }, () => el("li", { class: "skeleton" })));
+  if (state.check) $("mods").replaceChildren(el("li", { class: "group" },
+    el("ul", { class: "group-list" }, Array.from({ length: 6 }, () => el("li", { class: "skeleton" })))));
   $("empty").hidden = true;
   try {
     const result = await api("/api/check", { workshopDirs: workshopDirs(), modDir: modDir(), gameDir: gameDir() });
     if (gen !== state.gen) return;  // folders changed while checking: this answer is out of date
-    state.check = result; state.open.clear(); state.details = null; loadDetails(); loadUpdates(); loadPlayset(); loadLauncherHealth(true);
+    state.check = result; state.selected = ""; state.details = null; loadDetails(); loadUpdates(); loadPlayset(); loadLauncherHealth(true);
     if (result.launcher !== undefined) showLauncher(result.launcher, true);
     const c = result.counts;
     log(`Checked ${result.mods.length} mods: ` + Object.keys(c).sort((a, b) => ORDER.indexOf(a) - ORDER.indexOf(b))
@@ -57,7 +58,7 @@ async function apply(prune) {
       if (!create) return;
       result = await api("/api/apply", { ...body, createModDir: true });
     }
-    state.check = result; state.open.clear(); state.details = null; loadDetails(); loadUpdates(); loadPlayset(); loadLauncherHealth(true);
+    state.check = result; state.selected = ""; state.details = null; loadDetails(); loadUpdates(); loadPlayset(); loadLauncherHealth(true);
     log(result.log);
     state.busy = false;
     setLoading($("fix"), false);

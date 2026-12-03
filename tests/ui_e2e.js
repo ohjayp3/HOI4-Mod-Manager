@@ -121,9 +121,11 @@ function startServer(ws, md, base, env = {}) {
     const fillFolder = async (id, value) => { await tab("settings"); await page.fill(id, value); };
     const checkMods = async () => { await tab("mods"); await page.click("#check"); };
     const chip = (key) => `.chip[data-filter="${key}"]`;
-    const chipCount = async (key) => (await page.locator(chip(key)).count()) ? Number(await page.innerText(`${chip(key)} .n`)) : 0;
+    const openMore = async () => { if (await page.locator("#more-filters[aria-expanded='false']").count()) await page.click("#more-filters"); };  // the rarer filters sit behind "More filters"
+    const clickChip = async (key) => { if (!(await page.isVisible(chip(key)))) await openMore(); await page.click(chip(key)); };
+    const chipCount = async (key) => { if (!(await page.locator(chip(key)).count())) return 0; if (!(await page.isVisible(chip(key)))) await openMore(); return Number(await page.innerText(`${chip(key)} .n`)); };
     const rowOf = (name) => `.mod:has(.name:text-is(${JSON.stringify(name)}))`;
-    const flag = (name, kind) => `${rowOf(name)} .flag[data-flag="${kind}"]`;
+    const flag = (name, kind) => kind === "version" ? `${rowOf(name)} .badges .note` : `${rowOf(name)} .flag[data-flag="${kind}"]`;  // (the other-version warning is a quiet note now)
 
     await page.goto(url);
     ok(new URL(page.url()).search === "", "one-time start-up code is removed from the address");
@@ -200,6 +202,33 @@ function startServer(ws, md, base, env = {}) {
     await page.keyboard.press("Enter");
     await page.waitForSelector(".mod");
     ok(await page.isVisible("#panel-mods"), "Enter in a folder box checks and shows the Mods tab");
+    await page.waitForSelector("#playset-wrap:not([hidden])");
+    // The window opens inside the active playset (its mods only); "All mods" is the other way to look.
+    ok((await page.locator("#playset-select option:checked").innerText()) === "My Playset" && await page.isVisible("#active-tag"), "it opens in the active playset, tagged Active");
+    ok(await page.locator(".mod").count() === 2, "the active playset shows only its own mods");
+    ok((await page.innerText("#count")).includes("2 mods"), "the line under the title counts them");
+    ok((await page.locator(".ghead").evaluateAll((els) => els.map((e) => e.firstChild.textContent))).join("|") === "Needs attention|In this playset", "problems are grouped first, under headings");
+    ok(await page.locator(".group-list").count() === 2 && await page.locator(".group-list .mod").count() === 2, "each group is its own rounded list");
+    ok((await page.innerText("#outside-note")).includes("2 more need attention outside this playset"), "mods needing attention outside the playset are pointed out");
+    await page.fill("#search", "beta");
+    await page.waitForSelector("#empty:not([hidden])");
+    ok((await page.innerText("#empty")).includes("1 downloaded mod outside this playset match"), "a search that only matches outside the playset says so");
+    await page.click("#empty .btn");
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 1);
+    ok((await page.locator("#playset-select option:checked").innerText()) === "All mods", "and offers to search all mods");
+    await page.fill("#search", "");
+    await page.selectOption("#playset-select", { label: "My Playset" });
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
+    // The big title never makes the page wider than the window, even for a very long name, and it keeps its width across tabs.
+    const wide = await page.evaluate(() => { const s = document.getElementById("playset-select"); s.options[s.selectedIndex].text = "A very long playset name ".repeat(5); fitTitleSelect(s); return document.documentElement.scrollWidth > innerWidth; });
+    ok(wide === false, "a very long playset name doesn't make the page scroll sideways");
+    await page.evaluate(() => { const s = document.getElementById("playset-select"); s.options[s.selectedIndex].text = "My Playset"; fitTitleSelect(s); });
+    const w1 = await page.evaluate(() => document.getElementById("playset-select").getBoundingClientRect().width);
+    await tab("settings"); await page.evaluate(() => renderList()); await tab("mods");
+    const w2 = await page.evaluate(() => document.getElementById("playset-select").getBoundingClientRect().width);
+    ok(w1 > 60 && Math.abs(w1 - w2) < 2, "the title keeps its width when the list is redrawn on another tab");
+    await page.selectOption("#playset-select", "all");
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 4);
     ok(await page.locator(".mod").count() === 4, "four rows after check");
     ok((await page.innerText("#summary-title")).includes("2 mods' launcher files need creating") && (await page.innerText("#summary-title")).includes("1 orphaned file"), "summary says what needs doing");
     ok(await page.locator(".mod .name", { hasText: "Beta <b>Mod</b>" }).count() === 1, "mod names are shown as text, not HTML");
@@ -208,10 +237,10 @@ function startServer(ws, md, base, env = {}) {
     // The launcher's active playset, read without changing anything.
     const launcherDb = path.join(path.dirname(md), "launcher-v2.sqlite");
     const dbBefore = fs.readFileSync(launcherDb);
-    await page.waitForSelector("#playset-wrap:not([hidden])");
     ok((await page.locator("#playset-select option:checked").innerText()) === "All mods"
-      && (await page.innerText("#playset-select")).includes("My Playset (active)") && (await page.innerText("#playset-select")).includes("Other"),
-      "the Playset box lists the playsets and marks the active one");
+      && (await page.locator("#playset-select optgroup[label='Active playset'] option").allInnerTexts()).join() === "My Playset"
+      && (await page.locator("#playset-select optgroup[label='Other playsets'] option").allInnerTexts()).join() === "Other",
+      "the Playset box lists the playsets, with the active one first");
     ok((await page.getAttribute("#playset-select", "title")).includes("launcher-v2.sqlite"), "the Playset box says which launcher database it uses");
     ok(await chipCount("on") === 1, "Turned on filter counts the mods switched on");
     // An On/Off switch on every row of a mod that's in the playset, readable without opening anything.
@@ -221,22 +250,36 @@ function startServer(ws, md, base, env = {}) {
     ok(await page.locator(`${rowOf("Beta <b>Mod</b>")} [data-switch]`).count() === 0 && (await page.innerText(`${rowOf("Beta <b>Mod</b>")} .rowswitch-cell`)) === "–", "a mod that isn't in the playset has no switch");
     ok(await chipCount("off") === 1, "Turned off filter counts the mods switched off");
     await page.click(`${rowOf("Gamma Mod")} > button`);
-    ok((await page.innerText(`${rowOf("Gamma Mod")} .more`)).includes('In your playset "My Playset", but turned off'), "a mod that's off says so");
+    ok((await page.innerText("#detail-panel")).includes('In your playset "My Playset", but turned off'), "a mod that's off says so");
     await page.click(`${rowOf("Gamma Mod")} > button`);
     await page.click(`${rowOf("Beta <b>Mod</b>")} > button`);
-    ok((await page.innerText(`${rowOf("Beta <b>Mod</b>")} .more`)).includes("Not in your playset"), "a mod not in the playset says so");
+    ok((await page.innerText("#detail-panel")).includes("Not in your playset"), "a mod not in the playset says so");
     await page.click(`${rowOf("Beta <b>Mod</b>")} > button`);
     ok((await page.innerText("#playset-note")).includes("Missing Mod"), "playset mods that aren't downloaded are listed");
     await page.click(chip("on"));
     ok(await page.locator(".mod").count() === 1, "Turned on filter shows only those mods");
     await page.click(chip("on"));
     // Launcher health (Settings): the check only reads and lists what it found.
+    ok(await page.isHidden("#launcher-notice"), "no launcher-update chip when nothing failed");
     await tab("settings");
+    ok(await page.isHidden("#bar-search"), "the search belongs to the Mods tab only");
     await page.click("#health-check");
     await page.waitForFunction(() => document.querySelectorAll("#health-list li").length >= 3);
     const healthText = await page.innerText("#health-list");
     ok(healthText.includes("Launcher database") && healthText.includes("launcher-v2.sqlite") && healthText.includes("Paradox launcher"), "the launcher health check lists what it found");
     ok(await page.isVisible("#health-copy"), "details can be copied");
+    // The chip that appears when the launcher's own update failed (the answer is faked here), and where it leads.
+    await page.route("**/api/launcher-health", async (route) => {
+      const real = await route.fetch(); const body = await real.json();
+      await route.fulfill({ response: real, json: { ...body, updateProblem: "The Paradox launcher couldn't update itself." } });
+    });
+    await page.click("#health-check");
+    await page.waitForSelector("#launcher-notice:not([hidden])");
+    await page.unroute("**/api/launcher-health");
+    await tab("mods");
+    ok((await page.innerText("#launcher-notice")).includes("Launcher update failed") && (await page.getAttribute("#launcher-notice", "title")).includes("steam_api64"), "a failed launcher update shows a chip with the explanation");
+    await page.click("#launcher-notice");
+    ok(await page.isVisible("#panel-settings") && await page.isVisible("#health-check"), "the chip leads to the launcher health card");
     await tab("mods");
     // The Playset box: look at another playset, then back.
     await page.selectOption("#playset-select", { label: "Other" });
@@ -247,7 +290,7 @@ function startServer(ws, md, base, env = {}) {
     ok((await page.innerText("#playset-view-note")).includes("isn't your active playset") && (await page.innerText("#playset-note")).includes("Other Missing Mod"), "it says it isn't the active one, and lists its mods that aren't downloaded");
     ok(await chipCount("all") === 2 && await chipCount("on") === 1 && await chipCount("off") === 1, "the filter counts are for that playset");
     await page.click(`${rowOf("Alpha Mod")} > button`);
-    ok((await page.innerText(`${rowOf("Alpha Mod")} .more`)).includes("not your active one"), "the details name the playset too");
+    ok((await page.innerText("#detail-panel")).includes("not your active one"), "the details name the playset too");
     await page.click(`${rowOf("Alpha Mod")} > button`);
     ok(Buffer.compare(dbBefore, fs.readFileSync(launcherDb)) === 0, "just looking at another playset leaves the launcher's database untouched");
     // Switch a mod in that other playset: only that playset changes.
@@ -262,7 +305,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click(sw("Alpha Mod"));  // and back
     await page.waitForFunction(() => document.querySelector('[data-switch="100"]').getAttribute("aria-checked") === "false" && !document.querySelector("[data-switch][aria-disabled]"));
     ok(stateOf("Other", "ugc_100.mod") === "[(0,)]", "and back again");
-    await page.selectOption("#playset-select", { label: "My Playset (active)" });
+    await page.selectOption("#playset-select", { label: "My Playset" });
     await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
     ok(await page.locator("[data-switch]").count() === 2 && await page.isHidden("#playset-view-note"), "the active playset: its mods, with working switches");
     await page.selectOption("#playset-select", "all");
@@ -288,6 +331,104 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click("#sheet-buttons .primary");
     await page.waitForFunction(() => document.getElementById("toasts").textContent.includes("put back"));
     ok(enabledIn("ugc_300.mod") === "[(0,)]", "undo turns it off again");
+    // The details panel: opens on a click, has the same switch, closes with Esc or its button.
+    await tab("mods");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    ok(await page.isVisible("#detail-panel") && await page.getAttribute(`${rowOf("Gamma Mod")} > button`, "aria-expanded") === "true", "clicking a mod opens the details panel");
+    ok((await page.innerText("#detail-panel h3")) === "Gamma Mod" && await page.locator(`${rowOf("Gamma Mod")}.sel`).count() === 1, "the panel names the mod and the row is marked");
+    await page.keyboard.press("Escape");
+    ok(await page.isHidden("#detail-panel") && await page.evaluate(() => { const li = document.activeElement.closest("li.mod"); return !!li && li.dataset.key.startsWith("300"); }), "Escape closes the panel and returns to the row");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    ok(await page.getAttribute("#detail-panel [data-panel-switch]", "aria-checked") === "false", "the panel has the same On/Off switch");
+    await page.waitForFunction(() => !document.querySelector("[data-switch][aria-disabled]"));
+    await page.focus("#detail-panel [data-panel-switch]");
+    await page.keyboard.press("Space");
+    await page.waitForFunction(() => document.querySelector("#detail-panel [data-panel-switch]") && document.querySelector("#detail-panel [data-panel-switch]").getAttribute("aria-checked") === "true" && !document.querySelector("[data-panel-switch][aria-disabled]"), null, { timeout: 15000 });
+    ok(enabledIn("ugc_300.mod") === "[(1,)]" && await page.getAttribute(sw("Gamma Mod"), "aria-checked") === "true", "the panel's switch changes the playset, and the list follows");
+    ok(await page.evaluate(() => document.activeElement && document.activeElement.hasAttribute("data-panel-switch")), "keyboard focus stays on the panel's switch");
+    await page.keyboard.press("Space");  // and back off
+    await page.waitForFunction(() => document.querySelector("#detail-panel [data-panel-switch]").getAttribute("aria-checked") === "false" && !document.querySelector("[data-panel-switch][aria-disabled]"), null, { timeout: 15000 });
+    ok(enabledIn("ugc_300.mod") === "[(0,)]", "and back again");
+    await page.click("#detail-close");
+    ok(await page.isHidden("#detail-panel"), "the close button closes it");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    await tab("history");
+    ok(await page.isHidden("#detail-panel"), "the panel belongs to the Mods tab");
+    await tab("mods");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    // Details panel: keyboard, other tabs, filters, redraws.
+    await tab("mods");
+    const appMargin = () => page.evaluate(() => getComputedStyle(document.querySelector(".app")).marginRight);
+    const marginClosed = await appMargin();
+    await page.focus(`${rowOf("Gamma Mod")} > button`);
+    await page.keyboard.press("Enter");
+    ok(await page.evaluate(() => document.activeElement && document.activeElement.id === "detail-title"), "opening a row with the keyboard moves focus into the panel");
+    await page.focus("#detail-close");
+    await page.evaluate(() => renderList());  // a redraw from a background answer
+    ok(await page.evaluate(() => document.activeElement && document.activeElement.id === "detail-close"), "a redraw doesn't drop keyboard focus inside the panel");
+    await tab("settings");
+    const marginOther = await appMargin();
+    await tab("mods");
+    await page.keyboard.press("Escape");
+    ok(await page.isHidden("#detail-panel"), "Esc closes the panel");
+    ok(marginOther === marginClosed, "an open panel doesn't shift the page on the other tabs");
+    await page.click(`${rowOf("Gamma Mod")} > button`);
+    await tab("settings");
+    await page.keyboard.press("Escape");
+    await tab("mods");
+    ok(await page.isVisible("#detail-panel"), "Esc on another tab doesn't close the panel");
+    await page.focus("#search");
+    await page.keyboard.press("Escape");
+    ok(await page.isVisible("#detail-panel"), "Esc in the search box doesn't close the panel");
+    const shownBefore = await page.locator(".mod").count();
+    await page.fill("#search", "alpha");
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 1);
+    ok(await page.isHidden("#detail-panel"), "a mod that a search hides doesn't keep its panel open");
+    await page.fill("#search", "");
+    await page.waitForFunction((n) => document.querySelectorAll(".mod").length === n, shownBefore);
+    // Step 5: More filters, load-order sort, search box, keyboard.
+    const viewBefore = await page.inputValue("#playset-select");
+    await page.selectOption("#playset-select", { label: "My Playset" });
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
+    ok((await page.getAttribute("#search", "placeholder")) === "Search in My Playset" && (await page.getAttribute("#search", "aria-label")) === "Search in My Playset", "the search box names the playset it searches, and is announced the same way");
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await page.keyboard.press("/");
+    ok(await page.evaluate(() => document.activeElement && document.activeElement.id === "search"), "the / key jumps to the search box");
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    ok(await page.locator("#more-filters").count() === 1, "the rarer filters sit behind a More filters button");
+    const expandedBefore = await page.getAttribute("#more-filters", "aria-expanded");
+    await page.click("#more-filters");
+    ok((await page.getAttribute("#more-filters", "aria-expanded")) !== expandedBefore, "More filters opens and closes");
+    await page.click("#more-filters");
+    // With a hidden filter active, the toggle switches it off instead of doing nothing.
+    await openMore();
+    if (await page.locator(chip("version")).count()) {
+      await page.click(chip("version"));
+      await page.click("#more-filters");
+      ok((await page.getAttribute(chip("all"), "aria-pressed")) === "true", "'Fewer filters' also switches off an active hidden filter");
+    }
+    await page.focus("#more-filters");
+    await page.keyboard.press("Enter");
+    ok(await page.evaluate(() => document.activeElement && document.activeElement.id === "more-filters"), "keyboard focus stays on the More filters button");
+    await page.keyboard.press("Enter");
+    await page.selectOption("#sort", "order");
+    ok((await page.locator(".mod .name").allInnerTexts()).join("|") === "Alpha Mod|Gamma Mod" && await page.locator(".ghead").count() === 0, "Sort by load order lists the mods in that order, without the problem group");
+    await page.selectOption("#sort", "status");
+    await page.focus(`${rowOf("Alpha Mod")} > button`);
+    await page.keyboard.press("Enter");  // opens the panel (focus moves into it)
+    await page.focus(`${rowOf("Alpha Mod")} > button`);
+    await page.keyboard.press("ArrowDown");
+    ok((await page.innerText("#detail-panel h3")) === "Gamma Mod" && await page.evaluate(() => { const li = document.activeElement.closest("li.mod"); return !!li && li.dataset.key.startsWith("300"); }), "arrow keys move to the next mod and the open details follow");
+    await page.keyboard.press("ArrowUp");
+    ok((await page.innerText("#detail-panel h3")) === "Alpha Mod", "and back up again");
+    await page.keyboard.press("Control+End");
+    ok(await page.evaluate(() => { const li = document.activeElement.closest("li.mod"); return !!li && li.dataset.key.startsWith("100"); }), "Ctrl+End on a row isn't taken over by the list");
+    await page.keyboard.press("Escape");
+    ok(await page.isHidden("#detail-panel"), "Esc closes the panel");
+    ok(await page.evaluate(() => { const o = document.querySelector('#sort option[value="order"]'); return !o.disabled && !o.hidden; }), "Load order can be chosen while a playset is shown");
+    await page.selectOption("#playset-select", viewBefore);
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length > 0);
     // Using a switch must not open the row, or pull the cursor away from where you went next.
     await tab("mods");
     const notBusy = () => page.waitForFunction(() => document.querySelector("[data-switch]") && !document.querySelector("[data-switch][aria-disabled]"));
@@ -297,7 +438,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click(`${rowOf("Gamma Mod")} > button`);  // open the row
     await page.click(sw("Gamma Mod"));  // turns Gamma on
     await gammaIs(true);
-    ok(await page.locator(`${rowOf("Gamma Mod")}.open`).count() === 1, "clicking a switch doesn't close the row");
+    ok(await page.locator(`${rowOf("Gamma Mod")}.sel`).count() === 1, "clicking a switch doesn't close the details");
     await page.click(`${rowOf("Gamma Mod")} > button`);  // close it again
     await notBusy();
     await page.route("**/api/playset/set", async (route) => { await new Promise((r) => setTimeout(r, 1500)); await route.continue(); });  // keeps the change busy for a while
@@ -330,26 +471,26 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.selectOption("#sort", "name");
     ok((await page.locator(".mod .name").first().innerText()) === "Alpha Mod", "sort by name");
     await page.selectOption("#sort", "status");
-    await page.waitForSelector(chip("conflict"));
+    await page.waitForSelector(chip("conflict"), { state: "attached" });
     ok(await chipCount("conflict") === 2, "conflicts counted");
-    await page.click(chip("conflict"));
+    await clickChip("conflict");
     ok(await page.locator(".mod").count() === 2, "conflict filter shows only those mods");
     ok(await page.locator(".flag[data-flag='conflict']").count() === 2, "conflicting mods carry a small conflict icon");
     await page.click(`${rowOf("Gamma Mod")} > button`);
-    ok((await page.innerText(`${rowOf("Gamma Mod")} .more`)).includes("common/ideas/shared.txt"), "conflict details name the shared file");
+    ok((await page.innerText("#detail-panel")).includes("common/ideas/shared.txt"), "conflict details name the shared file");
     await page.click(`${rowOf("Gamma Mod")} > button`);
-    await page.click(chip("conflict"));
+    await clickChip("conflict");
     ok((await page.getAttribute("#gamedir", "placeholder")).startsWith("Found automatically"), "game folder box says where the game was found");
-    ok(await page.locator(flag("Alpha Mod", "version")).count() === 0, "a mod that matches the game version gets no version icon");
-    ok(await page.locator(flag("Beta <b>Mod</b>", "version")).count() === 1, "older mod gets a version warning icon (1.13.* on 1.14.8)");
-    ok((await page.getAttribute(flag("Beta <b>Mod</b>", "version"), "title")).includes("older game version"), "the icon explains itself");
+    ok(await page.locator(flag("Alpha Mod", "version")).count() === 0, "a mod that matches the game version gets no version note");
+    ok(await page.locator(flag("Beta <b>Mod</b>", "version")).count() === 1, "older mod gets a quiet version note (1.13.* on 1.14.8)");
+    ok((await page.getAttribute(flag("Beta <b>Mod</b>", "version"), "title")).includes("older game version"), "the note explains itself");
     await page.click(`${rowOf("Alpha Mod")} > button`);
-    ok((await page.innerText(`${rowOf("Alpha Mod")} .more`)).includes("matches your game"), "details say the version matches");
+    ok((await page.innerText("#detail-panel")).includes("matches your game"), "details say the version matches");
     await page.click(`${rowOf("Alpha Mod")} > button`);
     ok(await chipCount("version") === 1, "mismatch count shown");
-    await page.click(chip("version"));
+    await clickChip("version");
     ok(await page.locator(".mod").count() === 1, "version filter shows only mismatched mods");
-    await page.click(chip("version"));
+    await clickChip("version");
     ok(await page.locator(".mod").count() === 4, "clicking the filter again shows all mods");
     ok((await page.innerText("#fix")).includes("Create 2 launcher files"), "update button counts files");
 
@@ -361,7 +502,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.fill("#search", "");
 
     await page.click('.mod[data-s="missing"] > button');
-    ok(await page.isVisible('.mod.open .more'), "row expands to show details");
+    ok(await page.isVisible("#detail-panel") && (await page.innerText("#detail-panel")).includes("File: ugc_"), "clicking a row opens the details panel");
 
     await page.click("#prune");
     await page.waitForSelector("#scrim.show");
@@ -456,8 +597,8 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     // Conflict filter across a new check: while details load it says so; once the only overlap
     // left is a patch with the mod it's made for, nothing needs a look and the full list is back.
     await checkMods();
-    await page.waitForSelector(chip("conflict"));
-    await page.click(chip("conflict"));
+    await page.waitForSelector(chip("conflict"), { state: "attached" });
+    await clickChip("conflict");
     fs.unlinkSync(path.join(ws, "100", "common", "ideas", "shared.txt"));
     fs.mkdirSync(path.join(ws, "400", "common", "ideas"), { recursive: true });
     fs.writeFileSync(path.join(ws, "400", "descriptor.mod"), 'name="Gamma Patch"\ndependencies={ "Gamma Mod" }\n');
@@ -475,7 +616,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok(await page.locator(chip("conflict")).count() === 0, "conflict filter goes away once nothing conflicts");
     ok(await page.locator(flag("Gamma Mod", "conflict")).count() === 0, "a patch and its mod aren't flagged");
     await page.click(`${rowOf("Gamma Mod")} > button`);
-    ok((await page.innerText(`${rowOf("Gamma Mod")} .more`)).includes("Goes with Gamma Patch"), "the patch is explained");
+    ok((await page.innerText("#detail-panel")).includes("Goes with Gamma Patch"), "the patch is explained");
     await page.click(`${rowOf("Gamma Mod")} > button`);
     await page.unroute("**/api/details");
     // Libraries too big to compare say so instead of silently showing no conflicts.
@@ -516,14 +657,14 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok((await page.getAttribute(flag("Alpha Mod", "update"), "title")).startsWith("A newer version"), "Steam's record: a sure update");
     ok((await page.getAttribute(flag("Gamma Mod", "update"), "title")).startsWith("May have"), "file dates only: a possible update");
     ok(await chipCount("update") === 2, "updates counted");
-    await page.click(chip("update"));
+    await clickChip("update");
     ok(await page.locator(".mod").count() === 2, "update filter shows only those mods");
     await page.click(`${rowOf("Gamma Mod")} > button`);
-    ok((await page.innerText(`${rowOf("Gamma Mod")} .more`)).includes("judged from file dates"), "possible update explained");
+    ok((await page.innerText("#detail-panel")).includes("judged from file dates"), "possible update explained");
     await page.click(`${rowOf("Gamma Mod")} > button`);
     await page.click(`${rowOf("Alpha Mod")} > button`);
-    ok((await page.innerText(`${rowOf("Alpha Mod")} .more`)).includes("newer version is on the Steam Workshop"), "update explained");
-    ok(await page.locator(`${rowOf("Alpha Mod")} .more button:text-is("Open on Steam Workshop")`).count() === 1, "link to the Workshop page");
+    ok((await page.innerText("#detail-panel")).includes("newer version is on the Steam Workshop"), "update explained");
+    ok(await page.locator(`#detail-panel button:text-is("Open on Steam Workshop")`).count() === 1, "link to the Workshop page");
     await page.click(`${rowOf("Alpha Mod")} > button`);
     await tab("settings");
     await page.click("label:has(#app-updates)");
@@ -556,13 +697,13 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     const badge = await page.waitForSelector(flag("My Gamma Edit", "base"), { timeout: 5000 }).then(() => true, () => false);
     ok(badge, "base updated icon shown");
     await page.click(`${row} > button`);
-    const more = await page.innerText(`${row} .more`);
+    const more = await page.innerText("#detail-panel");
     ok(more.includes("Based on Gamma Mod") && more.includes("after you last changed this mod"), "based-on and its update explained");
     ok(!more.includes("Open on Steam Workshop"), "no Workshop link for your own mod");
     await page.click(`${row} > button`);
-    await page.click(chip("local"));
+    await clickChip("local");
     ok(await page.locator(".mod").count() === 1, "Your mods filter shows only your own mods");
-    await page.click(chip("local"));
+    await clickChip("local");
     ok(fs.readFileSync(path.join(md, "my_edit.mod"), "utf8") === outer, "own mod's file untouched");
 
     await page.setViewportSize({ width: 390, height: 800 });
@@ -572,6 +713,16 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
       ok(!wide, `no sideways scrolling on a narrow window (${name} tab)`);
     }
     await tab("mods");
+    const bar = await page.evaluate(() => { const r = document.getElementById("summary").getBoundingClientRect(); return { left: r.left, right: r.right, bottom: r.bottom, width: innerWidth, height: innerHeight, pos: getComputedStyle(document.getElementById("summary")).position }; });
+    ok(bar.pos === "fixed" && bar.left >= 0 && bar.right <= bar.width + 0.5 && bar.bottom <= bar.height, `the floating bar stays inside a narrow window (${Math.round(bar.left)}..${Math.round(bar.right)} of ${bar.width})`);
+    const room = await page.waitForFunction(() => { const bh = document.getElementById("summary").offsetHeight; return bh > 0 && parseFloat(getComputedStyle(document.querySelector(".app")).paddingBottom) >= bh; }, null, { timeout: 5000 }).then(() => true, () => false);
+    ok(room, "there's room under the list for the bar, even in a narrow window");
+    await tab("history");
+    ok(await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".app")).paddingBottom) < 100), "no empty gap at the bottom of the other tabs");
+    await tab("mods");
+    await page.emulateMedia({ forcedColors: "active" });
+    ok(await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".rowswitch .track")).borderTopWidth) >= 2), "switches keep a visible outline in Windows High Contrast");
+    await page.emulateMedia({ forcedColors: "none" });
     await page.evaluate(() => { for (const n of document.querySelectorAll(".mod .name")) n.textContent += " with a long realistic name"; });
     const nameWidths = await page.$$eval(".mod .name", (els) => els.map((e) => e.getBoundingClientRect().width));
     ok(nameWidths.length > 0 && Math.min(...nameWidths) > 150, `mod names keep their width on a phone (${nameWidths.map(Math.round).join(", ")} px)`);

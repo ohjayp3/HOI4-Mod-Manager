@@ -19,7 +19,7 @@ function isOff(m) { const p = playsetOf(m); return !!(p && !p.enabled); }
 async function loadPlayset() {
   if (!state.check) { state.focusSwitch = null; return; }
   const id = state.check.checkId;
-  state.playset = null; state.playsetInfo = null; state.playsetLoading = true;
+  state.playsetLoading = true;  // (the previous playset stays on screen meanwhile, so the list doesn't jump)
   renderSummary();  // greys the switches that are still showing, until the new state is read
   let res = null;
   try { res = await api("/api/playset", { checkId: id }); }
@@ -36,35 +36,41 @@ async function loadPlayset() {
   renderSummary();  // the switches can be used again
   state.focusSwitch = null;
 }
-function playsetLine(m) {
+// One sentence about where a mod stands in the playset being shown (null without a playset).
+function playsetText(m) {
   const v = currentView();
   if (!v) return null;
   const p = playsetOf(m);
   const which = v.active ? `your playset "${v.name}"` : `the playset "${v.name}" (not your active one)`;
-  if (!p) return el("p", { text: `Not in ${which} in the launcher.` });
-  const hint = p.enabled ? " Use the switch on the right to turn it off." : " Use the switch on the right to turn it on.";
-  return el("p", { text: (p.enabled ? `Turned on in ${which}, number ${p.order} in the load order.` : `In ${which}, but turned off.`) + hint });
+  if (!p) return `Not in ${which} in the launcher.`;
+  return p.enabled ? `Turned on in ${which}, number ${p.order} in the load order.` : `In ${which}, but turned off.`;
 }
 // The On/Off switch shown at the right of each row.
 function switchCell(m) {
   const v = currentView(), p = playsetOf(m);
   if (!p) return el("span", { class: "rowswitch-cell dim", role: "img", "aria-label": "Not in this playset", title: `Not in the playset "${v.name}"`, text: "–" });
   return el("span", { class: "rowswitch-cell" },
-    el("button", { class: `rowswitch${p.enabled ? " on" : ""}`, type: "button", role: "switch", "aria-checked": String(p.enabled),
-      "aria-label": m.name, "data-switch": m.id, "aria-disabled": state.busy || state.playsetLoading || state.closed ? "true" : null,
-      title: p.enabled ? `Turned on in "${v.name}". Click to turn it off.` : `Turned off in "${v.name}". Click to turn it on.`,
-      onclick: () => togglePlayset(m, p) },
-      el("span", { class: "track", "aria-hidden": "true" }, el("span", { class: "knob" })),
-      el("span", { class: "label", text: p.enabled ? "On" : "Off" })));
+    el("span", { class: "order", "aria-hidden": "true", title: "Place in the load order", text: p.enabled && p.order ? String(p.order) : "" }),
+    switchButton(m, p, false));
 }
-async function togglePlayset(m, p) {
+// The On/Off switch itself; the same one is used in the list and in the details panel.
+function switchButton(m, p, inPanel) {
+  const v = currentView();
+  return el("button", { class: `rowswitch${p.enabled ? " on" : ""}`, type: "button", role: "switch", "aria-checked": String(p.enabled),
+    "aria-label": m.name, [inPanel ? "data-panel-switch" : "data-switch"]: m.id, "aria-disabled": state.busy || state.playsetLoading || state.closed ? "true" : null,
+    title: p.enabled ? `Turned on in "${v.name}". Click to turn it off.` : `Turned off in "${v.name}". Click to turn it on.`,
+    onclick: () => togglePlayset(m, p, inPanel) },
+    el("span", { class: "track", "aria-hidden": "true" }, el("span", { class: "knob" })),
+    el("span", { class: "label", text: p.enabled ? "On" : "Off" }));
+}
+async function togglePlayset(m, p, inPanel) {
   if (state.closed || !state.check) return;
   // (also while the playset is being read again after a change: the switch still shows the old state then)
   if (state.busy || state.playsetLoading) { toast("Please wait for the current check or change to finish.", "fix"); return; }
   const view = currentView();
   if (!view) return;
   const ps = state.playset, on = !p.enabled;
-  state.focusSwitch = m.id;  // the list is redrawn once the new state is read; focus goes back to this switch then, if it was lost
+  state.focusSwitch = (inPanel ? "panel:" : "") + m.id;  // the list is redrawn once the new state is read; focus goes back to this switch then, if it was lost
   state.busy = true; renderSummary();  // (also greys out the switches, without redrawing them)
   try {
     const res = await api("/api/playset/set", { checkId: state.check.checkId, id: m.id, enabled: on, expected: p.enabled,

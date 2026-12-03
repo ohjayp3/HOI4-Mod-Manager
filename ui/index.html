@@ -21,6 +21,10 @@
 /* @include css/12-activity.css */
 /* @include css/13-modal.css */
 /* @include css/14-toasts.css */
+/* @include css/15-top-bar-and-title.css */
+/* @include css/16-row-notes.css */
+/* @include css/17-details-panel.css */
+/* @include css/18-filters.css */
 </style>
 </head>
 <body>
@@ -29,26 +33,27 @@
 </div>
 
 <main class="app">
-  <header class="top">
-    <div class="logo" aria-hidden="true">
-      <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M12 3 4 6.5v5.2c0 4.6 3.3 8.3 8 9.3 4.7-1 8-4.7 8-9.3V6.5L12 3Z"/><path d="m8.6 12.2 2.4 2.4 4.6-4.8"/>
-      </svg>
-    </div>
-    <div class="titles">
-      <h1>HOI4 Mod Manager</h1>
-      <p>Keeps your Hearts of Iron IV mods visible in the launcher</p>
-    </div>
-    <div class="local-chip glass" tabindex="0" aria-describedby="local-tip">
-      <span class="pulse" aria-hidden="true"></span><span id="local-label">Offline · nothing leaves your PC</span>
-      <span class="tip" role="tooltip" id="local-tip">The app only reads and changes your mod files and the launcher's playsets on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.</span>
-    </div>
-  </header>
-
+  <h1 class="sr-only">HOI4 Mod Manager</h1>
+  <div class="topbar">
   <div class="tabs glass" role="tablist" aria-label="Sections">
     <button class="tab" role="tab" id="tab-mods" aria-controls="panel-mods" aria-selected="true" data-tab="mods" type="button">Mods</button>
     <button class="tab" role="tab" id="tab-history" aria-controls="panel-history" aria-selected="false" data-tab="history" type="button" tabindex="-1">History</button>
     <button class="tab" role="tab" id="tab-settings" aria-controls="panel-settings" aria-selected="false" data-tab="settings" type="button" tabindex="-1">Settings</button>
+  </div>
+  <span class="bar-space"></span>
+  <button class="launcher-chip glass" id="launcher-notice" type="button" hidden>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4 3 19h18L12 4Z"/><path d="M12 10v4.5M12 17.2v.1"/></svg>
+    <span>Launcher update failed</span>
+  </button>
+  <span class="sr-only" role="status" id="launcher-notice-live"></span>
+  <div class="search glass" id="bar-search" role="search">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="search" class="input" type="search" placeholder="Search mods" aria-label="Search mods">
+  </div>
+  <div class="local-chip glass" tabindex="0" aria-describedby="local-tip">
+      <span class="pulse" aria-hidden="true"></span><span id="local-label">Offline · nothing leaves your PC</span>
+      <span class="tip" role="tooltip" id="local-tip">The app only reads and changes your mod files and the launcher's playsets on this computer. It doesn't use the internet, nothing is uploaded, and no website or other computer can control it. The green dot means it's running.</span>
+    </div>
   </div>
 
   <div class="notice app-update" id="app-update" role="status" hidden></div>
@@ -62,7 +67,6 @@
         <p id="summary-sub">Press <b>Check mods</b> to see the status of every downloaded mod. Nothing changes until you choose to update something.</p>
       </div>
       <div class="summary-actions">
-        <button class="btn ghost" id="open" type="button" hidden>Open mod folder</button>
         <button class="btn danger" id="prune" type="button" hidden>Remove orphaned</button>
         <button class="btn" id="go-settings" type="button" hidden>Open Settings</button>
         <button class="btn" id="check" type="button"><span class="spin"></span><span class="label">Check mods</span></button>
@@ -70,37 +74,46 @@
       </div>
     </div>
 
-    <section class="list-card glass" id="list-card" aria-label="Mods" hidden>
-      <div class="list-head">
-        <div class="filters" id="filters" role="group" aria-label="Show"></div>
-        <div class="list-tools">
-          <span class="game-chip" id="game-chip"></span>
-          <span class="game-chip" id="playset-chip" hidden></span>
-          <p class="launcher-notice" id="launcher-notice" role="status" hidden></p>
-          <label class="sort-wrap" id="playset-wrap" hidden><span>Playset</span>
-            <select id="playset-select" class="input sort" aria-label="Playset to show"></select>
-          </label>
+    <section class="list-card" id="list-card" aria-label="Mods" hidden>
+      <div class="titlebar">
+        <div class="titleblock">
+          <h2 class="big-title">
+            <span id="title-static">Your mods</span>
+            <span id="playset-wrap" hidden><select id="playset-select" aria-label="Playset to show"></select></span>
+            <span class="active-tag" id="active-tag" hidden>Active</span>
+          </h2>
+          <div class="subline">
+            <span class="game-chip" id="game-chip"></span>
+            <span class="game-chip" id="playset-chip" hidden></span>
+            <span class="count" id="count" aria-live="polite"></span>
+            <button type="button" class="link-btn" id="outside-note" hidden></button>
+          </div>
+        </div>
+        <div class="title-tools">
+          <button class="btn ghost" id="open" type="button" hidden>Open mod folder</button>
           <label class="sort-wrap"><span>Sort</span>
             <select id="sort" class="input sort">
               <option value="status">Status</option>
+              <option value="order">Load order</option>
               <option value="name">Name</option>
               <option value="size">Size</option>
               <option value="updated">Recently updated</option>
             </select>
           </label>
-          <div class="search">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-            <input id="search" class="input" type="search" placeholder="Search mods" aria-label="Search mods">
-          </div>
         </div>
+      </div>
+      <div class="list-head">
+        <div class="filters" id="filters" role="group" aria-label="Show"></div>
       </div>
       <p class="details-note" id="details-note" hidden></p>
       <p class="details-note" id="playset-note" hidden></p>
       <p class="details-note" id="playset-view-note" hidden></p>
-      <p class="count" id="count" aria-live="polite"></p>
       <ul class="mods" id="mods"></ul>
       <div class="empty" id="empty" hidden></div>
     </section>
+
+    <!-- The details of the mod you clicked -->
+    <aside class="detail-panel glass" id="detail-panel" aria-label="Mod details" hidden></aside>
   </section>
 
   <!-- History: undo past changes, and the activity log -->
@@ -216,10 +229,11 @@
 // @include js/06-playsets.js
 // @include js/07-health.js
 // @include js/08-render.js
-// @include js/09-tabs.js
-// @include js/10-actions.js
-// @include js/11-history.js
-// @include js/12-start.js
+// @include js/09-details-panel.js
+// @include js/10-tabs.js
+// @include js/11-actions.js
+// @include js/12-history.js
+// @include js/13-start.js
 </script>
 </body>
 </html>
