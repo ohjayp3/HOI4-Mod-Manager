@@ -2,6 +2,7 @@
 async function check() {
   if (state.busy || state.browsing || state.closed) return;
   const gen = state.gen;
+  state.barLater = false;  // a new check brings the bar back
   state.busy = true; state.checking = true; renderSummary();
   setLoading($("check"), true, "Checking…");
   if (state.check) $("mods").replaceChildren(el("li", { class: "group" },

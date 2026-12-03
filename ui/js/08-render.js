@@ -264,7 +264,7 @@ function renderSummary() {
   $("prune").disabled = state.busy || state.closed;
   $("open").disabled = state.closed;
   $("check").disabled = $("check-settings").disabled = state.busy || state.browsing || state.closed;
-  $("fix").querySelector(".label").textContent = `${c.outdated ? (c.missing ? "Create or update" : "Update") : "Create"} ${fixN} launcher file${fixN === 1 ? "" : "s"}`;
+  $("fix").querySelector(".label").textContent = `${c.outdated ? "Update" : "Create"} ${fixN} launcher file${fixN === 1 ? "" : "s"}`;
   $("prune").textContent = `Remove ${orphanN} orphaned…`;
   // The main button is the one you'd press next.
   $("check").classList.toggle("primary", !fixN && !state.noWorkshop);
@@ -272,6 +272,14 @@ function renderSummary() {
   const title = $("summary-title"), sub = $("summary-sub"), box = $("summary");
   sub.title = "";
   const problems = state.check ? state.check.mods.filter((m) => ["error", "local-missing", "local-error"].includes(m.status)).length : 0;
+  // The bar only shows when there is something to say or do: not when all is well, and not after "Later" (until the next check).
+  const needsDoing = !!state.check && (fixN > 0 || orphanN > 0);
+  box.hidden = (!!state.check && !needsDoing && !problems) || (needsDoing && state.barLater);
+  $("later").hidden = !needsDoing;
+  $("bar-restore").hidden = !(needsDoing && state.barLater);
+  // "Check again" lives with the list once there is one; before that it is part of the bar.
+  const checkHost = state.check ? $("title-tools") : $("summary").querySelector(".summary-actions");
+  if ($("check").parentNode !== checkHost) checkHost.prepend($("check"));
   if (state.busy && !state.check) {
     box.dataset.s = "all"; title.textContent = "Checking your mods…"; sub.textContent = "Checking doesn't change your mods or playsets.";
   } else if (!state.check) {
@@ -287,11 +295,8 @@ function renderSummary() {
   } else if (fixN || orphanN) {
     box.dataset.s = "fix";
     const parts = [];
-    if (fixN) {
-      const verb = c.outdated ? (c.missing ? "creating or updating" : "updating") : "creating";
-      parts.push(fixN === 1 ? `1 mod's launcher file needs ${verb}` : `${fixN} mods' launcher files need ${verb}`);
-    }
-    if (orphanN) parts.push(`${orphanN} orphaned file${orphanN === 1 ? "" : "s"}`);
+    if (fixN) parts.push(`${fixN} launcher file${fixN === 1 ? "" : "s"} to ${c.outdated ? "update" : "create"}`);
+    if (orphanN) parts.push(`${orphanN} orphaned`);
     title.textContent = parts.join(" · ");
     const what = [];
     if (c.missing) what.push(`${c.missing} to create`);

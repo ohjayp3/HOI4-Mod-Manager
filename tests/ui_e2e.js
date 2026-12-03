@@ -230,7 +230,7 @@ function startServer(ws, md, base, env = {}) {
     await page.selectOption("#playset-select", "all");
     await page.waitForFunction(() => document.querySelectorAll(".mod").length === 4);
     ok(await page.locator(".mod").count() === 4, "four rows after check");
-    ok((await page.innerText("#summary-title")).includes("2 mods' launcher files need creating") && (await page.innerText("#summary-title")).includes("1 orphaned file"), "summary says what needs doing");
+    ok((await page.innerText("#summary-title")).includes("2 launcher files to create") && (await page.innerText("#summary-title")).includes("1 orphaned"), "summary says what needs doing");
     ok(await page.locator(".mod .name", { hasText: "Beta <b>Mod</b>" }).count() === 1, "mod names are shown as text, not HTML");
     ok(await page.isVisible("#fix") && await page.isVisible("#prune"), "fix and remove buttons shown");
     ok((await page.innerText("#game-chip")).includes("1.14.8"), "game version is shown");
@@ -493,6 +493,15 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await clickChip("version");
     ok(await page.locator(".mod").count() === 4, "clicking the filter again shows all mods");
     ok((await page.innerText("#fix")).includes("Create 2 launcher files"), "update button counts files");
+    // "Later" puts the bar away until the next check, with a way back.
+    await page.click("#later");
+    ok(await page.isHidden("#summary") && await page.isVisible("#bar-restore"), "Later hides the bar and leaves a link to bring it back");
+    await page.click("#bar-restore");
+    ok(await page.isVisible("#summary") && await page.isHidden("#bar-restore"), "the link brings the bar back");
+    await page.click("#later");
+    await page.click("#check");
+    await page.waitForFunction(() => document.getElementById("check").textContent.includes("Check again") && !document.getElementById("check").disabled);
+    ok(await page.isVisible("#summary"), "a new check brings the bar back");
 
     await page.click(chip("attention"));
     ok(await page.locator(".mod").count() === 3, "Needs attention shows the missing and orphaned mods");
@@ -556,6 +565,8 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok(fs.readdirSync(path.join(md, "ugc_backups")).length >= 1, "backup folder created");
     await page.click("#sheet-buttons .primary");
     ok((await page.innerText("#summary-title")) === "All good", "summary says all good when nothing needs doing");
+    ok(await page.isHidden("#summary") && await page.isVisible("#check"), "when all is well the bar is gone and Check again stays with the list");
+    ok(await page.evaluate(() => document.getElementById("check").parentNode.id === "title-tools"), "Check again sits beside Sort once there is a list");
     await page.click(chip("attention"));
     ok((await page.innerText("#empty")).includes("Nothing needs attention"), "Needs attention says so when it's empty");
     await page.click(chip("all"));
