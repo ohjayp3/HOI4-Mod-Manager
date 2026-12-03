@@ -247,6 +247,12 @@ function renderList() {
 }
 
 // The summary card: what needs doing, and the buttons to do it.
+// Nothing to create, update or remove, and no mod with a problem.
+function allWell() {
+  if (!state.check) return false;
+  const c = state.check.counts;
+  return !(c.missing || c.outdated || c.orphan) && !state.check.mods.some((m) => ["error", "local-missing", "local-error"].includes(m.status));
+}
 function renderSummary() {
   const c = state.check ? state.check.counts : {};
   const fixN = (c.missing || 0) + (c.outdated || 0);
@@ -264,22 +270,27 @@ function renderSummary() {
   $("prune").disabled = state.busy || state.closed;
   $("open").disabled = state.closed;
   $("check").disabled = $("check-settings").disabled = state.busy || state.browsing || state.closed;
-  $("fix").querySelector(".label").textContent = `${c.outdated ? "Update" : "Create"} ${fixN} launcher file${fixN === 1 ? "" : "s"}`;
+  $("fix").querySelector(".label").textContent = `${c.outdated ? (c.missing ? "Create or update" : "Update") : "Create"} ${fixN} launcher file${fixN === 1 ? "" : "s"}`;
   $("prune").textContent = `Remove ${orphanN} orphaned…`;
   // The main button is the one you'd press next.
-  $("check").classList.toggle("primary", !fixN && !state.noWorkshop);
+  $("check").classList.toggle("primary", !state.check && !fixN && !state.noWorkshop);  // (filled only while it is the bar's main button)
   $("go-settings").hidden = !(state.noWorkshop && !state.check);
   const title = $("summary-title"), sub = $("summary-sub"), box = $("summary");
   sub.title = "";
   const problems = state.check ? state.check.mods.filter((m) => ["error", "local-missing", "local-error"].includes(m.status)).length : 0;
   // The bar only shows when there is something to say or do: not when all is well, and not after "Later" (until the next check).
   const needsDoing = !!state.check && (fixN > 0 || orphanN > 0);
-  box.hidden = (!!state.check && !needsDoing && !problems) || (needsDoing && state.barLater);
-  $("later").hidden = !needsDoing;
-  $("bar-restore").hidden = !(needsDoing && state.barLater);
+  const hasBar = needsDoing || (!!state.check && problems > 0);  // something to do, or some mods to look at
+  box.hidden = (!!state.check && !hasBar) || (hasBar && state.barLater);
+  $("later").hidden = !hasBar;
+  $("show-problems").hidden = !(!needsDoing && !!state.check && problems > 0);
+  const restore = $("bar-restore"), things = fixN + orphanN + (needsDoing ? 0 : problems);
+  restore.hidden = !(hasBar && state.barLater);
+  restore.textContent = `Show what needs doing (${things})`;
+  $("all-good-live").textContent = allWell() ? "All good. Every downloaded mod has an up-to-date launcher file." : "";
   // "Check again" lives with the list once there is one; before that it is part of the bar.
   const checkHost = state.check ? $("title-tools") : $("summary").querySelector(".summary-actions");
-  if ($("check").parentNode !== checkHost) checkHost.prepend($("check"));
+  if ($("check").parentNode !== checkHost) { const had = document.activeElement === $("check"); checkHost.prepend($("check")); if (had) $("check").focus(); }
   if (state.busy && !state.check) {
     box.dataset.s = "all"; title.textContent = "Checking your mods…"; sub.textContent = "Checking doesn't change your mods or playsets.";
   } else if (!state.check) {
@@ -295,8 +306,8 @@ function renderSummary() {
   } else if (fixN || orphanN) {
     box.dataset.s = "fix";
     const parts = [];
-    if (fixN) parts.push(`${fixN} launcher file${fixN === 1 ? "" : "s"} to ${c.outdated ? "update" : "create"}`);
-    if (orphanN) parts.push(`${orphanN} orphaned`);
+    if (fixN) parts.push(`${fixN} launcher file${fixN === 1 ? "" : "s"} to ${c.outdated ? (c.missing ? "create or update" : "update") : "create"}`);
+    if (orphanN) parts.push(`${orphanN} orphaned file${orphanN === 1 ? "" : "s"}`);
     title.textContent = parts.join(" · ");
     const what = [];
     if (c.missing) what.push(`${c.missing} to create`);
@@ -306,7 +317,7 @@ function renderSummary() {
   } else {
     box.dataset.s = problems ? "error" : "ok";
     title.textContent = problems ? `Nothing to update, but ${problems} mod${problems === 1 ? "" : "s"} need${problems === 1 ? "s" : ""} a look` : "All good";
-    sub.textContent = problems ? "Open Needs attention below to see why." : "Every downloaded mod has an up-to-date file for the launcher.";
+    sub.textContent = problems ? "\"Show them\" lists the mods that need a look." : "Every downloaded mod has an up-to-date file for the launcher.";
   }
 }
 

@@ -502,6 +502,25 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click("#check");
     await page.waitForFunction(() => document.getElementById("check").textContent.includes("Check again") && !document.getElementById("check").disabled);
     ok(await page.isVisible("#summary"), "a new check brings the bar back");
+    // Problems only (nothing to create, update or remove): the bar offers "Show them" and can be put away too.
+    await page.route("**/api/check", async (route) => {
+      const real = await route.fetch(); const body = await real.json();
+      body.counts = { error: 1, ok: body.mods.length - 1 };
+      body.mods = body.mods.map((m, i) => (i === 0 ? { ...m, status: "error", details: "Something couldn't be read." } : { ...m, status: "ok" }));
+      await route.fulfill({ response: real, json: body });
+    });
+    await page.click("#check");
+    await page.waitForFunction(() => document.getElementById("summary-title").textContent.includes("needs a look") || document.getElementById("summary-title").textContent.includes("need a look"));
+    ok(await page.isVisible("#show-problems") && await page.isHidden("#fix") && await page.isVisible("#later"), "a bar with only problems has Show them and Later");
+    await page.click("#show-problems");
+    ok((await page.getAttribute(chip("attention"), "aria-pressed")) === "true", "Show them filters to the mods that need a look");
+    await page.click("#later");
+    ok(await page.isHidden("#summary") && (await page.innerText("#bar-restore")).includes("(1)"), "that bar can be put away, and says how much is waiting");
+    await page.unroute("**/api/check");
+    await page.click("#check");
+    await page.waitForFunction(() => document.getElementById("check").textContent.includes("Check again") && !document.getElementById("check").disabled);
+    await page.waitForSelector("#fix:not([hidden])");
+    await page.click(chip("all"));
 
     await page.click(chip("attention"));
     ok(await page.locator(".mod").count() === 3, "Needs attention shows the missing and orphaned mods");
@@ -566,6 +585,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click("#sheet-buttons .primary");
     ok((await page.innerText("#summary-title")) === "All good", "summary says all good when nothing needs doing");
     ok(await page.isHidden("#summary") && await page.isVisible("#check"), "when all is well the bar is gone and Check again stays with the list");
+    ok((await page.innerText("#all-good-live")).startsWith("All good"), "and the good news is still announced to screen readers");
     ok(await page.evaluate(() => document.getElementById("check").parentNode.id === "title-tools"), "Check again sits beside Sort once there is a list");
     await page.click(chip("attention"));
     ok((await page.innerText("#empty")).includes("Nothing needs attention"), "Needs attention says so when it's empty");

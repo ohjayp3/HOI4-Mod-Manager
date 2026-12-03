@@ -26,6 +26,8 @@ async function check() {
       state.busy = false; state.checking = false;
       setLoading($("check"), false, state.check ? "Check again" : "Check mods");
       render();
+      if (allWell() && state.hasChecked) toast("All good: every downloaded mod has an up-to-date launcher file.", "ok");  // (not on the first check after opening)
+      if (state.check) state.hasChecked = true;
     }
   }
 }

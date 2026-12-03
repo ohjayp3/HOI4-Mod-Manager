@@ -37,8 +37,9 @@ async function start() {
   });
   document.body.dataset.tab = state.tab;
   if (window.ResizeObserver) new ResizeObserver(() => document.documentElement.style.setProperty("--bar-h", $("summary").offsetHeight + "px")).observe($("summary"));
-  $("later").addEventListener("click", () => { state.barLater = true; renderSummary(); });
-  $("bar-restore").addEventListener("click", () => { state.barLater = false; renderSummary(); });
+  $("later").addEventListener("click", () => { state.barLater = true; renderSummary(); $("bar-restore").focus(); });
+  $("bar-restore").addEventListener("click", () => { state.barLater = false; renderSummary(); $("later").focus(); });
+  $("show-problems").addEventListener("click", () => { state.filter = "attention"; renderList(); });
   $("outside-note").addEventListener("click", () => { state.view = "all"; state.viewIsAuto = false; state.filter = "attention"; renderList(); });
   $("health-check").addEventListener("click", () => loadLauncherHealth(false));
   $("health-copy").addEventListener("click", copyHealth);
