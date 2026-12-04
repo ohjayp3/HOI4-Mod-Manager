@@ -208,7 +208,7 @@ function startServer(ws, md, base, env = {}) {
     ok((await page.innerText(".big-title")).includes("All mods") && await page.isHidden("#playset-wrap"), "the Mods tab is titled All mods");
     ok(await page.locator(".mod").count() === 4, "four rows after check");
     ok(await page.locator("[data-switch]").count() === 0 && await page.locator(".rowswitch-cell").count() === 0, "no on/off switches in the all-mods list");
-    ok((await page.locator(".mod .name").allInnerTexts()).join("|") === "Alpha Mod|Beta <b>Mod</b>|Gone Mod|Gamma Mod", "all mods are sorted A to Z (problems first)");
+    ok((await page.locator(".mod .name").allInnerTexts()).join("|") === "Alpha Mod|Beta <b>Mod</b>|Gamma Mod|Gone Mod" && await page.locator(".ghead").count() === 0, "all mods are a plain A to Z list");
     ok(await page.locator(chip("on")).count() === 0, "no Turned on filter on the Mods tab");
     ok((await page.innerText("#summary-title")).includes("2 launcher files to create") && (await page.innerText("#summary-title")).includes("1 orphaned"), "summary says what needs doing");
     ok(await page.locator(".mod .name", { hasText: "Beta <b>Mod</b>" }).count() === 1, "mod names are shown as text, not HTML");
@@ -238,7 +238,7 @@ function startServer(ws, md, base, env = {}) {
     ok((await page.innerText("#empty")).includes("1 downloaded mod outside this playset match"), "a search that only matches outside the playset says so");
     await page.click("#empty .btn");
     await page.waitForFunction(() => document.querySelectorAll(".mod").length === 1);
-    ok(await page.getAttribute("#tab-mods", "aria-selected") === "true", "and offers to search all mods (on the Mods tab)");
+    ok(await page.getAttribute("#tab-mods", "aria-selected") === "true" && (await page.inputValue("#search")) === "beta" && await page.evaluate(() => document.activeElement.id === "tab-mods"), "and offers to search all mods (on the Mods tab, keeping the search and the keyboard place)");
     await page.fill("#search", "");
     await tab("playsets");
     await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
@@ -448,6 +448,16 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await tab("playsets");
     await page.evaluate(() => { state.playset = null; state.playsetInfo = { found: false }; renderList(); });
     ok((await page.innerText("#empty")).includes("No playsets to show") && await page.locator(".mod").count() === 0, "without readable playsets, the Playsets tab explains why it is empty");
+    ok(await chipCount("all") === 0 && await chipCount("attention") === 0, "and the filters don't count mods that aren't shown");
+    // Playsets exist but none is marked active: the first one is shown.
+    await page.route("**/api/playset", async (route) => {
+      const real = await route.fetch(); const body = await real.json();
+      await route.fulfill({ response: real, json: { ...body, playset: null, playsetId: null, listings: body.listings.map((l) => ({ ...l, active: false })) } });
+    });
+    await page.evaluate(() => loadPlayset());
+    await page.waitForFunction(() => document.querySelectorAll("#playset-select option").length === 2 && document.querySelectorAll(".mod").length > 0);
+    ok(await page.isVisible("#playset-wrap") && await page.isHidden("#active-tag"), "with no active playset the picker still works (nothing is tagged Active)");
+    await page.unroute("**/api/playset");
     await page.evaluate(() => loadPlayset());
     await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
     // Using a switch must not open the row, or pull the cursor away from where you went next.

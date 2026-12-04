@@ -25,11 +25,12 @@ function renderPlaysetInfo() {
     chip.title = `The launcher's playsets couldn't be read: ${info.error}. The Activity log in the History tab has the details.`;
     return;
   }
-  if (!info.playset) { chip.textContent = "No active playset"; chip.title = "The launcher has no active playset yet."; return; }
+  if (!(info.listings || []).length) { chip.textContent = "No playsets"; chip.title = "The launcher has no playsets yet."; return; }
   // The Playset box: every playset in the launcher, with the active one marked.
   chip.hidden = true; wrap.hidden = false; $("title-static").hidden = true;
   const listings = info.listings || [];
-  const activeId = (listings.find((l) => l.id === info.playsetId) || listings.find((l) => l.active) || {}).id || "";
+  // (the active one; if the launcher has none marked active, the first)
+  const activeId = (listings.find((l) => l.id === info.playsetId) || listings.find((l) => l.active) || listings[0] || {}).id || "";
   // The Playsets tab opens on your active playset.
   if (!state.view || state.viewIsAuto || !listings.some((l) => l.id === state.view)) {
     state.view = activeId; state.viewIsAuto = true;  // (until you pick one yourself)
@@ -39,7 +40,8 @@ function renderPlaysetInfo() {
   if (select.dataset.signature !== signature) {  // only rebuilt when the playsets changed (keeps an open box open)
     select.dataset.signature = signature;
     const option = (l) => el("option", { value: l.id, text: l.name });
-    const active = listings.filter((l) => l.id === activeId), others = listings.filter((l) => l.id !== activeId);
+    const hasActive = listings.some((l) => l.active);
+    const active = hasActive ? listings.filter((l) => l.id === activeId) : [], others = listings.filter((l) => !active.includes(l));
     select.replaceChildren(
       ...(active.length ? [el("optgroup", { label: "Active playset" }, active.map(option))] : []),
       ...(others.length ? [el("optgroup", { label: "Other playsets" }, others.map(option))] : []));
@@ -105,7 +107,7 @@ function renderListHead() {
   renderFilters();
 }
 function renderFilters() {
-  const mods = viewMods();
+  const mods = state.tab === "playsets" && !currentView() ? [] : viewMods();  // (the same rule as the list itself)
   const chips = [], moreChips = [];
   for (const f of FILTERS) {
     const n = mods.filter(f.test).length;
@@ -214,7 +216,7 @@ function renderList() {
         el("p", { text: total ? "Try another search or filter." : "Subscribe to mods on the Steam Workshop, let Steam download them, then check again." }),
         matchesOutside ? el("p", {}, `${matchesOutside} downloaded mod${matchesOutside === 1 ? "" : "s"} outside this playset match. `,
           el("button", { class: "btn", type: "button", text: "Search all mods",
-            onclick: () => { showTab("mods"); renderList(); } })) : null);
+            onclick: () => { const q = state.query; showTab("mods"); state.query = q; $("search").value = q; renderList(); $("tab-mods").focus(); } })) : null);  // (the search comes along)
     }
   }
   let index = 0;
@@ -238,7 +240,7 @@ function renderList() {
   // Problems first, then the rest. The headings only appear when there is something to separate.
   const attention = mods.filter((m) => ATTENTION.includes(m.status)), rest = mods.filter((m) => !ATTENTION.includes(m.status));
   const view = currentView();
-  const groups = attention.length && rest.length && sortKey !== "order"
+  const groups = attention.length && rest.length && sortKey === "status"
     ? [["Needs attention", attention], [view && view.only ? "In this playset" : "Everything else", rest]]
     : [[null, mods]];
   let groupNo = 0;

@@ -2,7 +2,7 @@
 // Mods and Playsets are two views of the same list; History and Settings have their own panels.
 const LIST_TABS = ["mods", "playsets"];
 function onListTab() { return LIST_TABS.includes(state.tab); }
-function showTab(name) {
+function showTab(name, filter) {
   state.tab = name;
   document.body.dataset.tab = name;
   document.body.dataset.list = LIST_TABS.includes(name) ? "1" : "";
@@ -16,7 +16,8 @@ function showTab(name) {
   $("bar-search").hidden = !LIST_TABS.includes(name);  // the search belongs to the mod list
   if (LIST_TABS.includes(name)) {
     shown.setAttribute("aria-labelledby", "tab-" + name);
-    if (state.lastList !== name) { state.selected = ""; state.filter = "all"; }  // another view of the list: start clean
+    if (state.lastList !== name) { state.selected = ""; state.filter = filter || "all"; state.query = ""; $("search").value = ""; }  // another view of the list: start clean
+    else if (filter) state.filter = filter;
     state.lastList = name;
     state.sort = state.sorts[name];  // each view remembers its own order (A to Z for all mods, load order for a playset)
     $("sort").value = state.sort;

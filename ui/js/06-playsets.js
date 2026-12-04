@@ -30,7 +30,7 @@ async function loadPlayset() {
   try { res = await api("/api/playset", { checkId: id }); }
   catch (err) { /* the list works without it */ }
   if (!state.check || state.check.checkId !== id) { state.focusSwitch = null; return; }
-  state.playset = res && res.found && !res.error && res.playset ? res : null;
+  state.playset = res && res.found && !res.error && (res.playset || (res.listings || []).length) ? res : null;
   state.playsetLoading = false;
   if (res && res.error && !state.playsetErrorLogged) {  // once per window, not after every check
     state.playsetErrorLogged = true;

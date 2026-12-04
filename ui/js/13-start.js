@@ -40,7 +40,7 @@ async function start() {
   $("later").addEventListener("click", () => { state.barLater = true; renderSummary(); $("bar-restore").focus(); });
   $("bar-restore").addEventListener("click", () => { state.barLater = false; renderSummary(); $("later").focus(); });
   $("show-problems").addEventListener("click", () => { state.filter = "attention"; renderList(); });
-  $("outside-note").addEventListener("click", () => { showTab("mods"); state.filter = "attention"; renderList(); });
+  $("outside-note").addEventListener("click", () => { showTab("mods", "attention"); $("tab-mods").focus(); });
   $("health-check").addEventListener("click", () => loadLauncherHealth(false));
   $("health-copy").addEventListener("click", copyHealth);
   $("go-settings").addEventListener("click", () => { showTab("settings"); $("workshop").focus(); });
