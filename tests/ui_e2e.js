@@ -408,6 +408,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok(await page.evaluate(() => document.activeElement && document.activeElement.id === "search"), "the / key jumps to the search box");
     await page.keyboard.press("Escape");
     await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await tab("mods");  // (the rarer filters are mostly there: a playset only counts conflicts between its own turned-on mods)
     ok(await page.locator("#more-filters").count() === 1, "the rarer filters sit behind a More filters button");
     const expandedBefore = await page.getAttribute("#more-filters", "aria-expanded");
     await page.click("#more-filters");
@@ -424,6 +425,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.keyboard.press("Enter");
     ok(await page.evaluate(() => document.activeElement && document.activeElement.id === "more-filters"), "keyboard focus stays on the More filters button");
     await page.keyboard.press("Enter");
+    await tab("playsets");
     await page.selectOption("#sort", "order");
     ok((await page.locator(".mod .name").allInnerTexts()).join("|") === "Alpha Mod|Gamma Mod" && await page.locator(".ghead").count() === 0, "Sort by load order lists the mods in that order, without the problem group");
     await page.selectOption("#sort", "status");
@@ -440,6 +442,24 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok(await page.isHidden("#detail-panel"), "Esc closes the panel");
     ok(await page.evaluate(() => { const o = document.querySelector('#sort option[value="order"]'); return !o.disabled && !o.hidden; }), "Load order can be chosen while a playset is shown");
     await page.selectOption("#playset-select", viewBefore);
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length > 0);
+    // Conflicts follow the playset: a mod that isn't loaded there can't conflict with it.
+    await page.waitForFunction(() => state.details && state.details.mods["100"]);
+    await page.evaluate(() => { state.details.mods["100"].conflicts.push({ id: "200", name: "Beta Elsewhere", files: 1, examples: ["common/x/y.txt"], replaced: [], replacing: [], intended: false }); renderList(); });
+    await page.click(`${rowOf("Alpha Mod")} > button`);
+    ok(!(await page.innerText("#detail-panel")).includes("Beta Elsewhere") && !(await page.innerText("#detail-panel")).includes("null"), "in a playset, a conflict with a mod that isn't in it is not shown (and the panel has no stray text)");
+    await page.click(`${rowOf("Alpha Mod")} > button`);
+    await tab("mods");
+    await page.click(`${rowOf("Alpha Mod")} > button`);
+    ok((await page.innerText("#detail-panel")).includes("Beta Elsewhere"), "while the Mods tab compares all downloaded mods");
+    await page.click(`${rowOf("Alpha Mod")} > button`);
+    await page.evaluate(() => { state.details.mods["100"].conflicts.pop(); });
+    await tab("playsets");
+    // No stray "null" text in the empty list message or in dialogs.
+    await page.fill("#search", "zzz-no-match");
+    await page.waitForSelector("#empty:not([hidden])");
+    ok(!(await page.innerText("#empty")).includes("null"), "the empty-search message has no stray text");
+    await page.fill("#search", "");
     await page.waitForFunction(() => document.querySelectorAll(".mod").length > 0);
     // Each tab has its own default order, and the Playsets tab says so when there is nothing to show.
     ok((await page.inputValue("#sort")) === "status", "the Playsets tab remembers the order picked there (it opened in load order)");
@@ -567,6 +587,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click("#prune");
     await page.waitForSelector("#scrim.show");
     ok((await page.innerText("#sheet-body")).includes("Gone Mod"), "prune sheet lists the orphaned mod");
+    ok(!(await page.innerText("#sheet-body")).includes("null"), "and the dialog has no stray text");
     ok(await page.evaluate(() => document.querySelector("main").inert), "page behind the sheet is inert");
     await page.keyboard.press("Escape");
     ok(!(await page.isVisible("#scrim.show")), "Escape closes the sheet");

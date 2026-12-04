@@ -26,7 +26,7 @@ function sheet({ title, body, icon = "info", tone = "all", buttons }) {
     lastFocus = document.activeElement;
     $("sheet-title").textContent = title;
     const iconBox = $("sheet-icon"); iconBox.replaceChildren(svg(icon)); iconBox.dataset.s = tone;
-    $("sheet-body").replaceChildren(...[].concat(body));
+    $("sheet-body").replaceChildren(...[].concat(body).filter(Boolean));  // (an empty entry would otherwise be written as the text "null")
     const close = (value) => {
       $("scrim").classList.remove("show");
       document.removeEventListener("keydown", onKey);

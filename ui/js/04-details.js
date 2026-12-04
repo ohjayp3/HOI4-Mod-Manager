@@ -1,7 +1,18 @@
 /* ---------- mod details: size, date, picture, conflicts ---------- */
 function detailsOf(m) { return state.details && state.details.mods[m.id] ? state.details.mods[m.id] : null; }
+// The conflicts that count right now. On the Mods tab that is every mod against every other downloaded mod. In a playset,
+// only mods that are turned on there are loaded by the game, so only those can conflict with each other.
+function conflictsOf(m) {
+  const d = detailsOf(m);
+  if (!d) return [];
+  const v = currentView();
+  if (!v) return d.conflicts;
+  const me = v.mods[m.id];
+  if (!me || !me.enabled) return [];  // not loaded in this playset
+  return d.conflicts.filter((c) => v.mods[c.id] && v.mods[c.id].enabled);
+}
 // Conflicts that need a look: not the ones between a submod or patch and the mod it's made for.
-function realConflicts(m) { const d = detailsOf(m); return d ? d.conflicts.filter((c) => !c.intended) : []; }
+function realConflicts(m) { return conflictsOf(m).filter((c) => !c.intended); }
 function hasConflict(m) { return realConflicts(m).length > 0; }
 function fmtSize(bytes) {
   if (bytes == null) return "";
@@ -36,10 +47,10 @@ function thumbFor(m) {
   return img;
 }
 function conflictLines(m) {
-  const d = detailsOf(m);
-  if (!d || !d.conflicts.length) return null;
+  const all = conflictsOf(m);
+  if (!all.length) return null;
   const out = [];
-  const real = d.conflicts.filter((c) => !c.intended), made = d.conflicts.filter((c) => c.intended);
+  const real = all.filter((c) => !c.intended), made = all.filter((c) => c.intended);
   if (real.length) {
     const items = [];
     for (const c of real) {
@@ -48,7 +59,8 @@ function conflictLines(m) {
       for (const f of c.replaced) items.push(el("li", { text: `${c.name} replaces the whole ${f} folder, so this mod's files there may be ignored` }));
     }
     out.push(el("p", { class: "conflict-head", text: "May conflict with other mods:" }), el("ul", { class: "conflicts" }, items),
-      el("p", { class: "hint-inline", text: "This only matters if you use both in the same playset. Where two mods change the same file, the one loaded last in the launcher wins." }));
+      el("p", { class: "hint-inline", text: currentView() ? "Both are turned on in this playset. Where two mods change the same file, the one loaded last wins."
+        : "This only matters if you use both in the same playset. Where two mods change the same file, the one loaded last in the launcher wins." }));
   }
   if (made.length) {
     out.push(el("p", { class: "hint-inline", text: `Goes with ${made.map((c) => c.name).join(", ")} (one lists the other as required), so changing the same files is expected.` }));

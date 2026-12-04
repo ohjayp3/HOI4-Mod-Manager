@@ -212,11 +212,11 @@ function renderList() {
       empty.replaceChildren(el("h3", { text: "No mods here" }), el("p", { text: "None of this playset's mods are in your list." }));
     } else {
       const matchesOutside = q ? outside.filter((m) => m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q)).length : 0;
-      empty.replaceChildren(el("h3", { text: total ? "No mods match" : "No mods found" }),
+      empty.replaceChildren(...[el("h3", { text: total ? "No mods match" : "No mods found" }),
         el("p", { text: total ? "Try another search or filter." : "Subscribe to mods on the Steam Workshop, let Steam download them, then check again." }),
         matchesOutside ? el("p", {}, `${matchesOutside} downloaded mod${matchesOutside === 1 ? "" : "s"} outside this playset match. `,
           el("button", { class: "btn", type: "button", text: "Search all mods",
-            onclick: () => { const q = state.query; showTab("mods"); state.query = q; $("search").value = q; renderList(); $("tab-mods").focus(); } })) : null);  // (the search comes along)
+            onclick: () => { const q = state.query; showTab("mods"); state.query = q; $("search").value = q; renderList(); $("tab-mods").focus(); } })) : null].filter(Boolean));  // (the search comes along)
     }
   }
   let index = 0;

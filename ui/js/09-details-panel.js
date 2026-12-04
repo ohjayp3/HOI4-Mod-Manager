@@ -57,7 +57,7 @@ function renderPanel() {
   const f = document.activeElement;
   const focusAgain = panel.contains(f) ? (f.id ? `#${f.id}` : f.hasAttribute("data-panel-switch") ? "[data-panel-switch]" : null) : null;
   const p = playsetOf(m), sentence = playsetText(m), problem = ATTENTION.includes(m.status);
-  panel.replaceChildren(
+  panel.replaceChildren(...[
     el("div", { class: "phead" }, panelThumb(m),
       el("div", { class: "ptitle" }, el("h3", { id: "detail-title", tabindex: "-1", text: m.name }), el("code", { text: m.local ? m.file : m.id })),
       el("button", { class: "pclose", id: "detail-close", type: "button", "aria-label": "Close details", title: "Close (Esc)", onclick: () => closePanel(true) },
@@ -66,6 +66,7 @@ function renderPanel() {
     !sentence && state.playsetInfo && state.playsetInfo.listings && state.playsetInfo.listings.length
       ? el("div", { class: "prow" }, el("span", { text: playsetsLine(m) })) : null,
     problem ? el("div", { class: "callout" }, el("b", { text: STATUS_TEXT[m.status] || m.status }), el("p", { text: m.details })) : null,
-    el("div", { class: "pbody" }, detailParagraphs(m, problem)));
+    el("div", { class: "pbody" }, detailParagraphs(m, problem)),
+  ].filter(Boolean));  // (replaceChildren would write "null" for the empty ones)
   if (focusAgain) { const again = panel.querySelector(focusAgain); if (again) again.focus(); }
 }
