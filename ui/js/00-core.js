@@ -30,7 +30,7 @@ const ICONS = {
 
 // gen changes whenever the folders change, so late answers for old folders are ignored.
 const state = { check: null, details: null, detailsLoading: false, updates: null, updatesLoading: false, playset: null, view: "",
-  online: { modUpdates: false, appUpdates: false, version: "" }, tab: "mods", noWorkshop: false, checking: false, sort: "status", filter: "all", query: "", busy: false, browsing: false, gen: 0, selected: "", moreFilters: false, closed: false };
+  online: { modUpdates: false, appUpdates: false, version: "" }, tab: "mods", noWorkshop: false, checking: false, sort: "name", sorts: { mods: "name", playsets: "order" }, lastList: "mods", filter: "all", query: "", busy: false, browsing: false, gen: 0, selected: "", moreFilters: false, closed: false };
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);

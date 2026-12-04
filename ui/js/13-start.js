@@ -2,12 +2,12 @@
 async function start() {
   for (const b of document.querySelectorAll("[data-browse]")) b.addEventListener("click", () => browse(b.dataset.browse));
   $("check").addEventListener("click", check);
-  $("check-settings").addEventListener("click", () => { showTab("mods"); check(); });
+  $("check-settings").addEventListener("click", () => { showTab(state.lastList); check(); });
   $("launcher-notice").addEventListener("click", () => { showTab("settings"); $("health-check").scrollIntoView({ block: "center" }); $("health-check").focus(); });
   window.addEventListener("resize", () => fitTitleSelect($("playset-select")));
   document.addEventListener("keydown", (e) => {  // "/" jumps to the search box (like many apps)
     const typing = e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
-    if (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && state.tab === "mods" && state.check && !$("scrim").classList.contains("show")) {
+    if (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey && !e.altKey && onListTab() && state.check && !$("scrim").classList.contains("show")) {
       e.preventDefault(); $("search").focus();
     }
   });
@@ -33,18 +33,19 @@ async function start() {
   });
   document.addEventListener("keydown", (e) => {  // Esc closes the details panel (but a dialog's own Esc comes first)
     const typing = e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
-    if (e.key === "Escape" && state.tab === "mods" && state.selected && !typing && !$("scrim").classList.contains("show")) closePanel(true);
+    if (e.key === "Escape" && onListTab() && state.selected && !typing && !$("scrim").classList.contains("show")) closePanel(true);
   });
-  document.body.dataset.tab = state.tab;
+  document.body.dataset.tab = state.tab; document.body.dataset.list = "1";
   if (window.ResizeObserver) new ResizeObserver(() => document.documentElement.style.setProperty("--bar-h", $("summary").offsetHeight + "px")).observe($("summary"));
   $("later").addEventListener("click", () => { state.barLater = true; renderSummary(); $("bar-restore").focus(); });
   $("bar-restore").addEventListener("click", () => { state.barLater = false; renderSummary(); $("later").focus(); });
   $("show-problems").addEventListener("click", () => { state.filter = "attention"; renderList(); });
-  $("outside-note").addEventListener("click", () => { state.view = "all"; state.viewIsAuto = false; state.filter = "attention"; renderList(); });
+  $("outside-note").addEventListener("click", () => { showTab("mods"); state.filter = "attention"; renderList(); });
   $("health-check").addEventListener("click", () => loadLauncherHealth(false));
   $("health-copy").addEventListener("click", copyHealth);
   $("go-settings").addEventListener("click", () => { showTab("settings"); $("workshop").focus(); });
-  $("sort").addEventListener("change", (e) => { state.sort = e.target.value; renderList(); });
+  $("sort").addEventListener("change", (e) => { state.sort = e.target.value; state.sorts[state.tab] = state.sort; renderList(); });
+  $("sort").value = state.sort;
   $("playset-select").addEventListener("change", (e) => { state.view = e.target.value; state.viewIsAuto = false; state.filter = "all"; renderList(); });
   const tabs = [...document.querySelectorAll(".tab")];
   for (const t of tabs) {
@@ -62,7 +63,7 @@ async function start() {
   $("open").addEventListener("click", openFolder);
   for (const id of ["workshop", "moddir", "gamedir"]) {
     $(id).addEventListener("input", invalidate);
-    $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") { showTab("mods"); check(); } });
+    $(id).addEventListener("keydown", (e) => { if (e.key === "Enter") { showTab(state.lastList); check(); } });
     $(id).addEventListener("blur", showPathEnds);
   }
   $("keepgog").addEventListener("change", (e) => setKeepGog(e.target.checked));

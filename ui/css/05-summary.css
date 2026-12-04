@@ -10,7 +10,7 @@
 .summary[data-s] h2 { color: var(--text); }
 .summary-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; }
 /* room under the list for the bar (its real height is measured by the page); none on the other tabs */
-body[data-tab="mods"] .app { padding-bottom: calc(var(--bar-h, 90px) + 56px); }
+body[data-list="1"] .app { padding-bottom: calc(var(--bar-h, 90px) + 56px); }
 html { scroll-padding-bottom: calc(var(--bar-h, 90px) + 40px); }
 .title-tools { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 @media (max-width: 760px) { .summary { border-radius: 24px; padding: 14px 16px; } }

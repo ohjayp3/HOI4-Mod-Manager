@@ -1,12 +1,17 @@
 /* ---------- the launcher's playsets ---------- */
-// What the list shows of the launcher's playsets: "all" = every mod, with the active playset's switches;
-// or one playset (picked in the Playset box): only its mods, with that playset's state.
+// The Mods tab shows every downloaded mod (no switches). The Playsets tab shows one playset (picked in the
+// title; your active one to start with): only its mods, in load order, with that playset's switches.
 function currentView() {
   const ps = state.playset;
-  if (!ps) return null;
-  const picked = state.view !== "all" ? (ps.listings || []).find((l) => l.id === state.view) : null;
+  if (!ps || state.tab !== "playsets") return null;
+  const picked = (ps.listings || []).find((l) => l.id === state.view);
   if (picked) return { id: picked.id, name: picked.name, active: picked.id === ps.playsetId, mods: picked.mods, notListed: picked.notListed, only: true };
   return { id: ps.playsetId, name: ps.playset, active: true, mods: ps.mods, notListed: ps.notListed, only: false };
+}
+// Which playsets a mod is in, for the Mods tab: [{ name, on }].
+function playsetsOf(m) {
+  const info = state.playsetInfo;
+  return info && info.listings ? info.listings.filter((l) => l.mods[m.id]).map((l) => ({ name: l.name, on: l.mods[m.id].enabled })) : [];
 }
 function viewMods() {
   const all = state.check ? state.check.mods : [];

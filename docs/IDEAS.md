@@ -55,6 +55,8 @@ Layout "B", refined in Apple's current design language (Liquid Glass), designed 
 
 Other ideas kept for later: a small "Why?" explanation on each note, drag to reorder load order, keyboard shortcuts (/ for search, arrows, Space to switch), reduce-transparency fallback, a first-run card, a "last checked" status line.
 
+**Change after real use (December 2026): the window now has a Mods tab and a Playsets tab.** Mods opens first: every downloaded mod, A to Z (problems first), with no On / Off switches or load-order numbers. Playsets is the old playset view: opens on the active playset, load order by default, with the switches and the Turned on / Turned off filters. Each tab remembers its own sort. The "All mods" entry left the playset picker, and mods that need attention outside the shown playset point to the Mods tab.
+
 **Bar follow-ups are built** (shorter headline '4 launcher files to update · 2 orphaned', a Later button with a 'Show what needs doing' link, and the bar is hidden when all is well; Check again moves beside Sort once there is a list).
 
 **Step 5 is built too** (the rarer filters sit behind 'More filters', Sort has 'Load order', the search box names the playset, '/' jumps to search, arrow keys/Home/End move through mods and the open details follow). The five redesign steps are done; what remains is real-use feedback.

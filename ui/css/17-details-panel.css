@@ -26,7 +26,7 @@
 .mod.sel .chev { transform: rotate(90deg); }
 /* wide windows: the list makes room for the panel; narrower ones: the panel floats over it */
 @media (min-width: 1100px) {
-  body[data-tab="mods"].panel-open .app { max-width: 1120px; margin-left: max(24px, calc((100vw - 1120px - 408px) / 2)); margin-right: 408px; }
+  body[data-list="1"].panel-open .app { max-width: 1120px; margin-left: max(24px, calc((100vw - 1120px - 408px) / 2)); margin-right: 408px; }
 }
 @media (forced-colors: active) {  /* Windows High Contrast */
   .mod.sel { outline: 2px solid Highlight; }
