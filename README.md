@@ -96,7 +96,7 @@ What the app doesn't do, or does only roughly, so it's no surprise:
 - It can't yet create playsets, add or remove mods in them, or change load order.
 
 **How reliable the warnings are**
-- **Conflict hints** are based on file names and `replace_path`. They don't understand what's inside the files, so they can show a conflict that doesn't matter, or miss one. They also don't yet take into account which mods are turned on.
+- **Conflict hints** are based on file names and `replace_path`. They don't understand what's inside the files, so they can show a conflict that doesn't matter, or miss one. On the Mods tab they compare every downloaded mod with every other; on the Playsets tab only mods that are turned on in the playset you're looking at count, since the others aren't loaded by the game.
 - **Game version warnings** only work for mods that say which version they're made for.
 - **Update checks** (opt-in) rely on Steam's records. Where Steam has none, the app only guesses from file dates and shows "update?".
 - **"Based on" for your own mods** is a guess from the mod's `dependencies` and the files it shares.
