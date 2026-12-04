@@ -455,6 +455,12 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click(`${rowOf("Alpha Mod")} > button`);
     await page.evaluate(() => { state.details.mods["100"].conflicts.pop(); });
     await tab("playsets");
+    // No stray "null" text in the empty list message or in dialogs.
+    await page.fill("#search", "zzz-no-match");
+    await page.waitForSelector("#empty:not([hidden])");
+    ok(!(await page.innerText("#empty")).includes("null"), "the empty-search message has no stray text");
+    await page.fill("#search", "");
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length > 0);
     // Each tab has its own default order, and the Playsets tab says so when there is nothing to show.
     ok((await page.inputValue("#sort")) === "status", "the Playsets tab remembers the order picked there (it opened in load order)");
     await tab("mods");
@@ -581,6 +587,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click("#prune");
     await page.waitForSelector("#scrim.show");
     ok((await page.innerText("#sheet-body")).includes("Gone Mod"), "prune sheet lists the orphaned mod");
+    ok(!(await page.innerText("#sheet-body")).includes("null"), "and the dialog has no stray text");
     ok(await page.evaluate(() => document.querySelector("main").inert), "page behind the sheet is inert");
     await page.keyboard.press("Escape");
     ok(!(await page.isVisible("#scrim.show")), "Escape closes the sheet");
