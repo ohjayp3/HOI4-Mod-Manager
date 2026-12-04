@@ -145,7 +145,9 @@ function startServer(ws, md, base, env = {}) {
     // Tabs work with the keyboard too.
     await page.focus("#tab-mods");
     await page.keyboard.press("ArrowRight");
-    ok(await page.isVisible("#panel-history") && await page.evaluate(() => document.activeElement.id) === "tab-history", "arrow keys move between tabs");
+    ok(await page.isVisible("#panel-mods") && await page.evaluate(() => document.activeElement.id) === "tab-playsets", "arrow keys move between tabs (Mods, Playsets, History, Settings)");
+    await page.keyboard.press("ArrowRight");
+    ok(await page.isVisible("#panel-history") && await page.evaluate(() => document.activeElement.id) === "tab-history", "...on to History");
     await page.keyboard.press("ArrowRight");
     ok(await page.isVisible("#panel-settings"), "Settings tab shows the settings");
 
@@ -202,42 +204,56 @@ function startServer(ws, md, base, env = {}) {
     await page.keyboard.press("Enter");
     await page.waitForSelector(".mod");
     ok(await page.isVisible("#panel-mods"), "Enter in a folder box checks and shows the Mods tab");
+    // The Mods tab: every downloaded mod, A to Z, with no switches.
+    ok((await page.innerText(".big-title")).includes("All mods") && await page.isHidden("#playset-wrap"), "the Mods tab is titled All mods");
+    ok(await page.locator(".mod").count() === 4, "four rows after check");
+    ok(await page.locator("[data-switch]").count() === 0 && await page.locator(".rowswitch-cell").count() === 0, "no on/off switches in the all-mods list");
+    ok((await page.locator(".mod .name").allInnerTexts()).join("|") === "Alpha Mod|Beta <b>Mod</b>|Gamma Mod|Gone Mod" && await page.locator(".ghead").count() === 0, "all mods are a plain A to Z list");
+    ok(await page.locator(chip("on")).count() === 0, "no Turned on filter on the Mods tab");
+    ok((await page.innerText("#summary-title")).includes("2 launcher files to create") && (await page.innerText("#summary-title")).includes("1 orphaned"), "summary says what needs doing");
+    ok(await page.locator(".mod .name", { hasText: "Beta <b>Mod</b>" }).count() === 1, "mod names are shown as text, not HTML");
+    ok(await page.isVisible("#fix") && await page.isVisible("#prune"), "fix and remove buttons shown");
+    ok((await page.innerText("#game-chip")).includes("1.14.8"), "game version is shown");
+    await page.waitForFunction(() => state.playsetInfo && state.playsetInfo.listings);
+    await page.click(`${rowOf("Alpha Mod")} > button`);
+    ok((await page.innerText("#detail-panel")).includes("In playsets: Other (off), My Playset (on)"), "the details say which playsets a mod is in");
+    await page.click(`${rowOf("Alpha Mod")} > button`);
+    await page.click(`${rowOf("Beta <b>Mod</b>")} > button`);
+    ok((await page.innerText("#detail-panel")).includes("In playsets: Other (on)"), "...and its state in each");
+    await page.click(`${rowOf("Beta <b>Mod</b>")} > button`);
+    // The Playsets tab: the launcher's playsets, opening on the active one, in load order, with switches.
+    await tab("playsets");
     await page.waitForSelector("#playset-wrap:not([hidden])");
-    // The window opens inside the active playset (its mods only); "All mods" is the other way to look.
-    ok((await page.locator("#playset-select option:checked").innerText()) === "My Playset" && await page.isVisible("#active-tag"), "it opens in the active playset, tagged Active");
+    ok((await page.locator("#playset-select option:checked").innerText()) === "My Playset" && await page.isVisible("#active-tag"), "the Playsets tab opens on the active playset, tagged Active");
     ok(await page.locator(".mod").count() === 2, "the active playset shows only its own mods");
     ok((await page.innerText("#count")).includes("2 mods"), "the line under the title counts them");
-    ok((await page.locator(".ghead").evaluateAll((els) => els.map((e) => e.firstChild.textContent))).join("|") === "Needs attention|In this playset", "problems are grouped first, under headings");
+    ok(await page.locator(".ghead").count() === 0 && (await page.locator(".mod .name").allInnerTexts()).join("|") === "Alpha Mod|Gamma Mod", "a playset opens in load order, without groups");
+    await page.selectOption("#sort", "status");
+    ok((await page.locator(".ghead").evaluateAll((els) => els.map((e) => e.firstChild.textContent))).join("|") === "Needs attention|In this playset", "sorted by status, problems are grouped first, under headings");
     ok(await page.locator(".group-list").count() === 2 && await page.locator(".group-list .mod").count() === 2, "each group is its own rounded list");
+    await page.selectOption("#sort", "order");
     ok((await page.innerText("#outside-note")).includes("2 more need attention outside this playset"), "mods needing attention outside the playset are pointed out");
     await page.fill("#search", "beta");
     await page.waitForSelector("#empty:not([hidden])");
     ok((await page.innerText("#empty")).includes("1 downloaded mod outside this playset match"), "a search that only matches outside the playset says so");
     await page.click("#empty .btn");
     await page.waitForFunction(() => document.querySelectorAll(".mod").length === 1);
-    ok((await page.locator("#playset-select option:checked").innerText()) === "All mods", "and offers to search all mods");
+    ok(await page.getAttribute("#tab-mods", "aria-selected") === "true" && (await page.inputValue("#search")) === "beta" && await page.evaluate(() => document.activeElement.id === "tab-mods"), "and offers to search all mods (on the Mods tab, keeping the search and the keyboard place)");
     await page.fill("#search", "");
-    await page.selectOption("#playset-select", { label: "My Playset" });
+    await tab("playsets");
     await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
     // The big title never makes the page wider than the window, even for a very long name, and it keeps its width across tabs.
     const wide = await page.evaluate(() => { const s = document.getElementById("playset-select"); s.options[s.selectedIndex].text = "A very long playset name ".repeat(5); fitTitleSelect(s); return document.documentElement.scrollWidth > innerWidth; });
     ok(wide === false, "a very long playset name doesn't make the page scroll sideways");
     await page.evaluate(() => { const s = document.getElementById("playset-select"); s.options[s.selectedIndex].text = "My Playset"; fitTitleSelect(s); });
     const w1 = await page.evaluate(() => document.getElementById("playset-select").getBoundingClientRect().width);
-    await tab("settings"); await page.evaluate(() => renderList()); await tab("mods");
+    await tab("settings"); await page.evaluate(() => renderList()); await tab("playsets");
     const w2 = await page.evaluate(() => document.getElementById("playset-select").getBoundingClientRect().width);
     ok(w1 > 60 && Math.abs(w1 - w2) < 2, "the title keeps its width when the list is redrawn on another tab");
-    await page.selectOption("#playset-select", "all");
-    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 4);
-    ok(await page.locator(".mod").count() === 4, "four rows after check");
-    ok((await page.innerText("#summary-title")).includes("2 mods' launcher files need creating") && (await page.innerText("#summary-title")).includes("1 orphaned file"), "summary says what needs doing");
-    ok(await page.locator(".mod .name", { hasText: "Beta <b>Mod</b>" }).count() === 1, "mod names are shown as text, not HTML");
-    ok(await page.isVisible("#fix") && await page.isVisible("#prune"), "fix and remove buttons shown");
-    ok((await page.innerText("#game-chip")).includes("1.14.8"), "game version is shown");
     // The launcher's active playset, read without changing anything.
     const launcherDb = path.join(path.dirname(md), "launcher-v2.sqlite");
     const dbBefore = fs.readFileSync(launcherDb);
-    ok((await page.locator("#playset-select option:checked").innerText()) === "All mods"
+    ok((await page.locator("#playset-select option:checked").innerText()) === "My Playset"
       && (await page.locator("#playset-select optgroup[label='Active playset'] option").allInnerTexts()).join() === "My Playset"
       && (await page.locator("#playset-select optgroup[label='Other playsets'] option").allInnerTexts()).join() === "Other",
       "the Playset box lists the playsets, with the active one first");
@@ -247,14 +263,10 @@ function startServer(ws, md, base, env = {}) {
     const sw = (name) => `${rowOf(name)} [data-switch]`;
     ok(await page.getAttribute(sw("Alpha Mod"), "aria-checked") === "true" && (await page.innerText(sw("Alpha Mod"))) === "On", "a mod that's on shows an On switch in the list");
     ok(await page.getAttribute(sw("Gamma Mod"), "aria-checked") === "false" && (await page.innerText(sw("Gamma Mod"))) === "Off", "a mod that's off shows an Off switch");
-    ok(await page.locator(`${rowOf("Beta <b>Mod</b>")} [data-switch]`).count() === 0 && (await page.innerText(`${rowOf("Beta <b>Mod</b>")} .rowswitch-cell`)) === "–", "a mod that isn't in the playset has no switch");
     ok(await chipCount("off") === 1, "Turned off filter counts the mods switched off");
     await page.click(`${rowOf("Gamma Mod")} > button`);
     ok((await page.innerText("#detail-panel")).includes('In your playset "My Playset", but turned off'), "a mod that's off says so");
     await page.click(`${rowOf("Gamma Mod")} > button`);
-    await page.click(`${rowOf("Beta <b>Mod</b>")} > button`);
-    ok((await page.innerText("#detail-panel")).includes("Not in your playset"), "a mod not in the playset says so");
-    await page.click(`${rowOf("Beta <b>Mod</b>")} > button`);
     ok((await page.innerText("#playset-note")).includes("Missing Mod"), "playset mods that aren't downloaded are listed");
     await page.click(chip("on"));
     ok(await page.locator(".mod").count() === 1, "Turned on filter shows only those mods");
@@ -276,11 +288,11 @@ function startServer(ws, md, base, env = {}) {
     await page.click("#health-check");
     await page.waitForSelector("#launcher-notice:not([hidden])");
     await page.unroute("**/api/launcher-health");
-    await tab("mods");
+    await tab("playsets");
     ok((await page.innerText("#launcher-notice")).includes("Launcher update failed") && (await page.getAttribute("#launcher-notice", "title")).includes("steam_api64"), "a failed launcher update shows a chip with the explanation");
     await page.click("#launcher-notice");
     ok(await page.isVisible("#panel-settings") && await page.isVisible("#health-check"), "the chip leads to the launcher health card");
-    await tab("mods");
+    await tab("playsets");
     // The Playset box: look at another playset, then back.
     await page.selectOption("#playset-select", { label: "Other" });
     await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
@@ -308,8 +320,8 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.selectOption("#playset-select", { label: "My Playset" });
     await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
     ok(await page.locator("[data-switch]").count() === 2 && await page.isHidden("#playset-view-note"), "the active playset: its mods, with working switches");
-    await page.selectOption("#playset-select", "all");
-    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 4);
+    // (the Mods tab shows every mod; the Playsets tab stays on the active playset)
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
     // Turning a mod on in the playset (the launcher isn't running here), then undoing it from History.
     const enabledIn = (file) => execFileSync(PYTHON, ["-c", `import sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
@@ -332,7 +344,7 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.waitForFunction(() => document.getElementById("toasts").textContent.includes("put back"));
     ok(enabledIn("ugc_300.mod") === "[(0,)]", "undo turns it off again");
     // The details panel: opens on a click, has the same switch, closes with Esc or its button.
-    await tab("mods");
+    await tab("playsets");
     await page.click(`${rowOf("Gamma Mod")} > button`);
     ok(await page.isVisible("#detail-panel") && await page.getAttribute(`${rowOf("Gamma Mod")} > button`, "aria-expanded") === "true", "clicking a mod opens the details panel");
     ok((await page.innerText("#detail-panel h3")) === "Gamma Mod" && await page.locator(`${rowOf("Gamma Mod")}.sel`).count() === 1, "the panel names the mod and the row is marked");
@@ -354,10 +366,10 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.click(`${rowOf("Gamma Mod")} > button`);
     await tab("history");
     ok(await page.isHidden("#detail-panel"), "the panel belongs to the Mods tab");
-    await tab("mods");
+    await tab("playsets");
     await page.click(`${rowOf("Gamma Mod")} > button`);
     // Details panel: keyboard, other tabs, filters, redraws.
-    await tab("mods");
+    await tab("playsets");
     const appMargin = () => page.evaluate(() => getComputedStyle(document.querySelector(".app")).marginRight);
     const marginClosed = await appMargin();
     await page.focus(`${rowOf("Gamma Mod")} > button`);
@@ -368,14 +380,14 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok(await page.evaluate(() => document.activeElement && document.activeElement.id === "detail-close"), "a redraw doesn't drop keyboard focus inside the panel");
     await tab("settings");
     const marginOther = await appMargin();
-    await tab("mods");
+    await tab("playsets");
     await page.keyboard.press("Escape");
     ok(await page.isHidden("#detail-panel"), "Esc closes the panel");
     ok(marginOther === marginClosed, "an open panel doesn't shift the page on the other tabs");
     await page.click(`${rowOf("Gamma Mod")} > button`);
     await tab("settings");
     await page.keyboard.press("Escape");
-    await tab("mods");
+    await tab("playsets");
     ok(await page.isVisible("#detail-panel"), "Esc on another tab doesn't close the panel");
     await page.focus("#search");
     await page.keyboard.press("Escape");
@@ -429,8 +441,27 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok(await page.evaluate(() => { const o = document.querySelector('#sort option[value="order"]'); return !o.disabled && !o.hidden; }), "Load order can be chosen while a playset is shown");
     await page.selectOption("#playset-select", viewBefore);
     await page.waitForFunction(() => document.querySelectorAll(".mod").length > 0);
-    // Using a switch must not open the row, or pull the cursor away from where you went next.
+    // Each tab has its own default order, and the Playsets tab says so when there is nothing to show.
+    ok((await page.inputValue("#sort")) === "status", "the Playsets tab remembers the order picked there (it opened in load order)");
     await tab("mods");
+    ok((await page.inputValue("#sort")) === "name", "the Mods tab keeps its own order, A to Z");
+    await tab("playsets");
+    await page.evaluate(() => { state.playset = null; state.playsetInfo = { found: false }; renderList(); });
+    ok((await page.innerText("#empty")).includes("No playsets to show") && await page.locator(".mod").count() === 0, "without readable playsets, the Playsets tab explains why it is empty");
+    ok(await chipCount("all") === 0 && await chipCount("attention") === 0, "and the filters don't count mods that aren't shown");
+    // Playsets exist but none is marked active: the first one is shown.
+    await page.route("**/api/playset", async (route) => {
+      const real = await route.fetch(); const body = await real.json();
+      await route.fulfill({ response: real, json: { ...body, playset: null, playsetId: null, listings: body.listings.map((l) => ({ ...l, active: false })) } });
+    });
+    await page.evaluate(() => loadPlayset());
+    await page.waitForFunction(() => document.querySelectorAll("#playset-select option").length === 2 && document.querySelectorAll(".mod").length > 0);
+    ok(await page.isVisible("#playset-wrap") && await page.isHidden("#active-tag"), "with no active playset the picker still works (nothing is tagged Active)");
+    await page.unroute("**/api/playset");
+    await page.evaluate(() => loadPlayset());
+    await page.waitForFunction(() => document.querySelectorAll(".mod").length === 2);
+    // Using a switch must not open the row, or pull the cursor away from where you went next.
+    await tab("playsets");
     const notBusy = () => page.waitForFunction(() => document.querySelector("[data-switch]") && !document.querySelector("[data-switch][aria-disabled]"));
     const gammaIs = (on) => page.waitForFunction((v) => document.querySelector('[data-switch="300"]').getAttribute("aria-checked") === v, String(on), { timeout: 10000 });
     await notBusy();
@@ -455,8 +486,9 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await page.unroute("**/api/playset/set");
     await page.fill("#search", "");
     ok(enabledIn("ugc_300.mod") === "[(0,)]" && enabledIn("ugc_100.mod") === "[(1,)]", "only Gamma changed: it's off again and Alpha is still on");
-    await tab("mods");
+    await tab("playsets");
     await page.waitForFunction(() => document.querySelector('.chip[data-filter="on"] .n') && document.querySelector('.chip[data-filter="on"] .n').textContent === "1");
+    await tab("mods");
     await page.waitForSelector(`${rowOf("Alpha Mod")} img.thumb`);
     const pictureLoaded = await page.waitForFunction(() => {
       const row = [...document.querySelectorAll(".mod")].find((r) => r.querySelector(".name").textContent === "Alpha Mod");
@@ -493,6 +525,34 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     await clickChip("version");
     ok(await page.locator(".mod").count() === 4, "clicking the filter again shows all mods");
     ok((await page.innerText("#fix")).includes("Create 2 launcher files"), "update button counts files");
+    // "Later" puts the bar away until the next check, with a way back.
+    await page.click("#later");
+    ok(await page.isHidden("#summary") && await page.isVisible("#bar-restore"), "Later hides the bar and leaves a link to bring it back");
+    await page.click("#bar-restore");
+    ok(await page.isVisible("#summary") && await page.isHidden("#bar-restore"), "the link brings the bar back");
+    await page.click("#later");
+    await page.click("#check");
+    await page.waitForFunction(() => document.getElementById("check").textContent.includes("Check again") && !document.getElementById("check").disabled);
+    ok(await page.isVisible("#summary"), "a new check brings the bar back");
+    // Problems only (nothing to create, update or remove): the bar offers "Show them" and can be put away too.
+    await page.route("**/api/check", async (route) => {
+      const real = await route.fetch(); const body = await real.json();
+      body.counts = { error: 1, ok: body.mods.length - 1 };
+      body.mods = body.mods.map((m, i) => (i === 0 ? { ...m, status: "error", details: "Something couldn't be read." } : { ...m, status: "ok" }));
+      await route.fulfill({ response: real, json: body });
+    });
+    await page.click("#check");
+    await page.waitForFunction(() => document.getElementById("summary-title").textContent.includes("needs a look") || document.getElementById("summary-title").textContent.includes("need a look"));
+    ok(await page.isVisible("#show-problems") && await page.isHidden("#fix") && await page.isVisible("#later"), "a bar with only problems has Show them and Later");
+    await page.click("#show-problems");
+    ok((await page.getAttribute(chip("attention"), "aria-pressed")) === "true", "Show them filters to the mods that need a look");
+    await page.click("#later");
+    ok(await page.isHidden("#summary") && (await page.innerText("#bar-restore")).includes("(1)"), "that bar can be put away, and says how much is waiting");
+    await page.unroute("**/api/check");
+    await page.click("#check");
+    await page.waitForFunction(() => document.getElementById("check").textContent.includes("Check again") && !document.getElementById("check").disabled);
+    await page.waitForSelector("#fix:not([hidden])");
+    await page.click(chip("all"));
 
     await page.click(chip("attention"));
     ok(await page.locator(".mod").count() === 3, "Needs attention shows the missing and orphaned mods");
@@ -556,6 +616,9 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok(fs.readdirSync(path.join(md, "ugc_backups")).length >= 1, "backup folder created");
     await page.click("#sheet-buttons .primary");
     ok((await page.innerText("#summary-title")) === "All good", "summary says all good when nothing needs doing");
+    ok(await page.isHidden("#summary") && await page.isVisible("#check"), "when all is well the bar is gone and Check again stays with the list");
+    ok((await page.innerText("#all-good-live")).startsWith("All good"), "and the good news is still announced to screen readers");
+    ok(await page.evaluate(() => document.getElementById("check").parentNode.id === "title-tools"), "Check again sits beside Sort once there is a list");
     await page.click(chip("attention"));
     ok((await page.innerText("#empty")).includes("Nothing needs attention"), "Needs attention says so when it's empty");
     await page.click(chip("all"));
@@ -719,10 +782,11 @@ print(c.execute("SELECT pm.enabled FROM playsets_mods pm JOIN mods m ON m.id = p
     ok(room, "there's room under the list for the bar, even in a narrow window");
     await tab("history");
     ok(await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".app")).paddingBottom) < 100), "no empty gap at the bottom of the other tabs");
-    await tab("mods");
+    await tab("playsets");
     await page.emulateMedia({ forcedColors: "active" });
     ok(await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector(".rowswitch .track")).borderTopWidth) >= 2), "switches keep a visible outline in Windows High Contrast");
     await page.emulateMedia({ forcedColors: "none" });
+    await tab("mods");
     await page.evaluate(() => { for (const n of document.querySelectorAll(".mod .name")) n.textContent += " with a long realistic name"; });
     const nameWidths = await page.$$eval(".mod .name", (els) => els.map((e) => e.getBoundingClientRect().width));
     ok(nameWidths.length > 0 && Math.min(...nameWidths) > 150, `mod names keep their width on a phone (${nameWidths.map(Math.round).join(", ")} px)`);

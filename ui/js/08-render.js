@@ -13,20 +13,26 @@ function renderPlaysetInfo() {
   const chip = $("playset-chip"), note = $("playset-note"), viewNote = $("playset-view-note"), wrap = $("playset-wrap"), info = state.playsetInfo;
   chip.hidden = !info || !info.found;
   note.hidden = true; viewNote.hidden = true; wrap.hidden = true;
-  $("title-static").hidden = false; $("active-tag").hidden = true;  // "Your mods", until there are playsets to pick from
+  $("title-static").hidden = false; $("active-tag").hidden = true;
+  if (state.tab !== "playsets") {  // the Mods tab: every downloaded mod, nothing about playsets in the title
+    $("title-static").textContent = "All mods"; chip.hidden = true;
+    return;
+  }
+  $("title-static").textContent = "Playsets";  // (until there are playsets to pick from)
   if (!info || !info.found) return;
   if (info.error) {
     chip.textContent = "Playset couldn't be read";
     chip.title = `The launcher's playsets couldn't be read: ${info.error}. The Activity log in the History tab has the details.`;
     return;
   }
-  if (!info.playset) { chip.textContent = "No active playset"; chip.title = "The launcher has no active playset yet."; return; }
+  if (!(info.listings || []).length) { chip.textContent = "No playsets"; chip.title = "The launcher has no playsets yet."; return; }
   // The Playset box: every playset in the launcher, with the active one marked.
   chip.hidden = true; wrap.hidden = false; $("title-static").hidden = true;
   const listings = info.listings || [];
-  const activeId = (listings.find((l) => l.id === info.playsetId) || listings.find((l) => l.active) || {}).id || "all";
-  // The window opens inside your active playset; "All mods" is the other way to look.
-  if (!state.view || state.viewIsAuto || (state.view !== "all" && !listings.some((l) => l.id === state.view))) {
+  // (the active one; if the launcher has none marked active, the first)
+  const activeId = (listings.find((l) => l.id === info.playsetId) || listings.find((l) => l.active) || listings[0] || {}).id || "";
+  // The Playsets tab opens on your active playset.
+  if (!state.view || state.viewIsAuto || !listings.some((l) => l.id === state.view)) {
     state.view = activeId; state.viewIsAuto = true;  // (until you pick one yourself)
   }
   const select = $("playset-select");
@@ -34,11 +40,11 @@ function renderPlaysetInfo() {
   if (select.dataset.signature !== signature) {  // only rebuilt when the playsets changed (keeps an open box open)
     select.dataset.signature = signature;
     const option = (l) => el("option", { value: l.id, text: l.name });
-    const active = listings.filter((l) => l.id === activeId), others = listings.filter((l) => l.id !== activeId);
+    const hasActive = listings.some((l) => l.active);
+    const active = hasActive ? listings.filter((l) => l.id === activeId) : [], others = listings.filter((l) => !active.includes(l));
     select.replaceChildren(
       ...(active.length ? [el("optgroup", { label: "Active playset" }, active.map(option))] : []),
-      ...(others.length ? [el("optgroup", { label: "Other playsets" }, others.map(option))] : []),
-      el("optgroup", { label: "Library" }, [el("option", { value: "all", text: "All mods" })]));
+      ...(others.length ? [el("optgroup", { label: "Other playsets" }, others.map(option))] : []));
   }
   select.value = state.view;
   fitTitleSelect(select);
@@ -57,7 +63,7 @@ function renderPlaysetInfo() {
   }
 }
 
-function sortMods(mods) {
+function sortMods(mods, key) {
   const byStatus = (a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status) || a.name.localeCompare(b.name);
   const num = (m, key) => { const d = detailsOf(m); return d && d[key] != null ? d[key] : null; };
   const desc = (key) => (a, b) => {
@@ -70,7 +76,7 @@ function sortMods(mods) {
   const place = (m) => { const p = playsetOf(m); return p && p.enabled && p.order ? p.order : Infinity; };  // mods that are off or not in the playset go last
   const byOrder = (a, b) => { const x = place(a), y = place(b); return x === y ? a.name.localeCompare(b.name) : x < y ? -1 : 1; };
   const sorters = { status: byStatus, name: (a, b) => a.name.localeCompare(b.name), size: desc("size"), updated: desc("updated"), order: byOrder };
-  return mods.sort(sorters[state.sort] || byStatus);
+  return mods.sort(sorters[key] || byStatus);
 }
 
 // The last few folders of a path, e.g. "…\steamapps\common\Hearts of Iron IV".
@@ -101,7 +107,7 @@ function renderListHead() {
   renderFilters();
 }
 function renderFilters() {
-  const mods = viewMods();
+  const mods = state.tab === "playsets" && !currentView() ? [] : viewMods();  // (the same rule as the list itself)
   const chips = [], moreChips = [];
   for (const f of FILTERS) {
     const n = mods.filter(f.test).length;
@@ -165,14 +171,16 @@ function renderList() {
   const hasOrder = !!currentView();  // load order only means something with a playset
   const orderOption = $("sort").querySelector('option[value="order"]');
   orderOption.hidden = orderOption.disabled = !hasOrder;
-  if (!hasOrder && state.sort === "order") { state.sort = "status"; $("sort").value = "status"; }
+  const sortKey = !hasOrder && state.sort === "order" ? "name" : state.sort;  // (what is used right now; the choice itself is kept)
+  $("sort").value = sortKey;
+  const noPlaysets = state.tab === "playsets" && !currentView();  // the Playsets tab with nothing to show
   const q = state.query.toLowerCase();
   const filter = FILTERS.find((f) => f.key === state.filter) || FILTERS[0];
-  const inView = viewMods();
+  const inView = noPlaysets ? [] : viewMods();
   const mods = inView
     .filter(filter.test)
     .filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q));
-  sortMods(mods);
+  sortMods(mods, sortKey);
   if (state.selected && !mods.some((m) => modKey(m) === state.selected)) state.selected = "";  // its row is gone (search, filter, playset): so is the panel
   const total = inView.length;
   const viewNow = currentView();
@@ -188,7 +196,13 @@ function renderList() {
     (otherVersion ? ` · ${otherVersion} made for another game version` : "");
   empty.hidden = mods.length > 0;
   if (!mods.length) {
-    if (total && state.filter === "conflict" && state.detailsLoading) {
+    if (noPlaysets) {
+      const info = state.playsetInfo;
+      empty.replaceChildren(el("h3", { text: "No playsets to show" }),
+        el("p", { text: state.playsetLoading ? "Reading your playsets from the Paradox launcher…"
+          : info && info.error ? `The launcher's playsets couldn't be read: ${info.error}. The Activity log in the History tab has the details.`
+          : "Playsets come from the Paradox launcher. Start it once, then press Check again." }));
+    } else if (total && state.filter === "conflict" && state.detailsLoading) {
       empty.replaceChildren(el("h3", { text: "Looking for conflicts…" }), el("p", { text: "This can take a moment with many mods." }));
     } else if (total && state.filter === "update" && state.updatesLoading) {
       empty.replaceChildren(el("h3", { text: "Asking the Steam Workshop…" }), el("p", { text: "This usually takes a few seconds." }));
@@ -202,7 +216,7 @@ function renderList() {
         el("p", { text: total ? "Try another search or filter." : "Subscribe to mods on the Steam Workshop, let Steam download them, then check again." }),
         matchesOutside ? el("p", {}, `${matchesOutside} downloaded mod${matchesOutside === 1 ? "" : "s"} outside this playset match. `,
           el("button", { class: "btn", type: "button", text: "Search all mods",
-            onclick: () => { state.view = "all"; state.viewIsAuto = false; state.filter = "all"; renderList(); } })) : null);
+            onclick: () => { const q = state.query; showTab("mods"); state.query = q; $("search").value = q; renderList(); $("tab-mods").focus(); } })) : null);  // (the search comes along)
     }
   }
   let index = 0;
@@ -220,20 +234,20 @@ function renderList() {
         el("span", { class: "badges" }, versionNote(m), flags(m),
           m.status === "ok" ? null : el("span", { class: "pill", text: STATUS_TEXT[m.status] || m.status })),
         svg("chev", "chev")),
-      state.playset ? switchCell(m) : null);
+      currentView() ? switchCell(m) : null);
     return item;
   };
   // Problems first, then the rest. The headings only appear when there is something to separate.
   const attention = mods.filter((m) => ATTENTION.includes(m.status)), rest = mods.filter((m) => !ATTENTION.includes(m.status));
   const view = currentView();
-  const groups = attention.length && rest.length && state.sort !== "order"
+  const groups = attention.length && rest.length && sortKey === "status"
     ? [["Needs attention", attention], [view && view.only ? "In this playset" : "Everything else", rest]]
     : [[null, mods]];
   let groupNo = 0;
   list.replaceChildren(...groups.filter(([, items]) => items.length).map(([title, items]) => el("li", { class: "group" },
     title ? el("h3", { class: "ghead", id: `ghead-${groupNo}` }, title, " ", el("small", { text: String(items.length) })) : null,
     el("ul", { class: "group-list", "aria-labelledby": title ? `ghead-${groupNo++}` : null }, items.map(modItem)))));
-  list.classList.toggle("with-switch", !!state.playset);
+  list.classList.toggle("with-switch", !!currentView());
   renderPanel();
   if (state.focusSwitch) {
     // Only when the keyboard focus was lost with the old list; never pull it away from where the user went.
@@ -247,6 +261,12 @@ function renderList() {
 }
 
 // The summary card: what needs doing, and the buttons to do it.
+// Nothing to create, update or remove, and no mod with a problem.
+function allWell() {
+  if (!state.check) return false;
+  const c = state.check.counts;
+  return !(c.missing || c.outdated || c.orphan) && !state.check.mods.some((m) => ["error", "local-missing", "local-error"].includes(m.status));
+}
 function renderSummary() {
   const c = state.check ? state.check.counts : {};
   const fixN = (c.missing || 0) + (c.outdated || 0);
@@ -267,11 +287,24 @@ function renderSummary() {
   $("fix").querySelector(".label").textContent = `${c.outdated ? (c.missing ? "Create or update" : "Update") : "Create"} ${fixN} launcher file${fixN === 1 ? "" : "s"}`;
   $("prune").textContent = `Remove ${orphanN} orphaned…`;
   // The main button is the one you'd press next.
-  $("check").classList.toggle("primary", !fixN && !state.noWorkshop);
+  $("check").classList.toggle("primary", !state.check && !fixN && !state.noWorkshop);  // (filled only while it is the bar's main button)
   $("go-settings").hidden = !(state.noWorkshop && !state.check);
   const title = $("summary-title"), sub = $("summary-sub"), box = $("summary");
   sub.title = "";
   const problems = state.check ? state.check.mods.filter((m) => ["error", "local-missing", "local-error"].includes(m.status)).length : 0;
+  // The bar only shows when there is something to say or do: not when all is well, and not after "Later" (until the next check).
+  const needsDoing = !!state.check && (fixN > 0 || orphanN > 0);
+  const hasBar = needsDoing || (!!state.check && problems > 0);  // something to do, or some mods to look at
+  box.hidden = (!!state.check && !hasBar) || (hasBar && state.barLater);
+  $("later").hidden = !hasBar;
+  $("show-problems").hidden = !(!needsDoing && !!state.check && problems > 0);
+  const restore = $("bar-restore"), things = fixN + orphanN + (needsDoing ? 0 : problems);
+  restore.hidden = !(hasBar && state.barLater);
+  restore.textContent = `Show what needs doing (${things})`;
+  $("all-good-live").textContent = allWell() ? "All good. Every downloaded mod has an up-to-date launcher file." : "";
+  // "Check again" lives with the list once there is one; before that it is part of the bar.
+  const checkHost = state.check ? $("title-tools") : $("summary").querySelector(".summary-actions");
+  if ($("check").parentNode !== checkHost) { const had = document.activeElement === $("check"); checkHost.prepend($("check")); if (had) $("check").focus(); }
   if (state.busy && !state.check) {
     box.dataset.s = "all"; title.textContent = "Checking your mods…"; sub.textContent = "Checking doesn't change your mods or playsets.";
   } else if (!state.check) {
@@ -287,10 +320,7 @@ function renderSummary() {
   } else if (fixN || orphanN) {
     box.dataset.s = "fix";
     const parts = [];
-    if (fixN) {
-      const verb = c.outdated ? (c.missing ? "creating or updating" : "updating") : "creating";
-      parts.push(fixN === 1 ? `1 mod's launcher file needs ${verb}` : `${fixN} mods' launcher files need ${verb}`);
-    }
+    if (fixN) parts.push(`${fixN} launcher file${fixN === 1 ? "" : "s"} to ${c.outdated ? (c.missing ? "create or update" : "update") : "create"}`);
     if (orphanN) parts.push(`${orphanN} orphaned file${orphanN === 1 ? "" : "s"}`);
     title.textContent = parts.join(" · ");
     const what = [];
@@ -301,7 +331,7 @@ function renderSummary() {
   } else {
     box.dataset.s = problems ? "error" : "ok";
     title.textContent = problems ? `Nothing to update, but ${problems} mod${problems === 1 ? "" : "s"} need${problems === 1 ? "s" : ""} a look` : "All good";
-    sub.textContent = problems ? "Open Needs attention below to see why." : "Every downloaded mod has an up-to-date file for the launcher.";
+    sub.textContent = problems ? "\"Show them\" lists the mods that need a look." : "Every downloaded mod has an up-to-date file for the launcher.";
   }
 }
 

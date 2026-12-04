@@ -2,6 +2,7 @@
 async function check() {
   if (state.busy || state.browsing || state.closed) return;
   const gen = state.gen;
+  state.barLater = false;  // a new check brings the bar back
   state.busy = true; state.checking = true; renderSummary();
   setLoading($("check"), true, "Checking…");
   if (state.check) $("mods").replaceChildren(el("li", { class: "group" },
@@ -25,6 +26,8 @@ async function check() {
       state.busy = false; state.checking = false;
       setLoading($("check"), false, state.check ? "Check again" : "Check mods");
       render();
+      if (allWell() && state.hasChecked) toast("All good: every downloaded mod has an up-to-date launcher file.", "ok");  // (not on the first check after opening)
+      if (state.check) state.hasChecked = true;
     }
   }
 }

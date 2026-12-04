@@ -43,6 +43,11 @@ function panelThumb(m) {
   img.addEventListener("error", () => img.replaceWith(el("span", { class: "thumb ph", "aria-hidden": "true", text: initial(m.name) })));
   return img;
 }
+// Mods tab: which of your playsets a mod is in (and whether it's on there).
+function playsetsLine(m) {
+  const in_ = playsetsOf(m);
+  return in_.length ? "In playsets: " + in_.map((p) => `${p.name} (${p.on ? "on" : "off"})`).join(", ") : "Not in any playset.";
+}
 function renderPanel() {
   const panel = $("detail-panel"), m = selectedMod();
   panel.hidden = !m;
@@ -58,6 +63,8 @@ function renderPanel() {
       el("button", { class: "pclose", id: "detail-close", type: "button", "aria-label": "Close details", title: "Close (Esc)", onclick: () => closePanel(true) },
         el("span", { "aria-hidden": "true", text: "✕" }))),
     sentence ? el("div", { class: "prow" }, el("span", { text: sentence }), p ? switchButton(m, p, true) : null) : null,
+    !sentence && state.playsetInfo && state.playsetInfo.listings && state.playsetInfo.listings.length
+      ? el("div", { class: "prow" }, el("span", { text: playsetsLine(m) })) : null,
     problem ? el("div", { class: "callout" }, el("b", { text: STATUS_TEXT[m.status] || m.status }), el("p", { text: m.details })) : null,
     el("div", { class: "pbody" }, detailParagraphs(m, problem)));
   if (focusAgain) { const again = panel.querySelector(focusAgain); if (again) again.focus(); }
