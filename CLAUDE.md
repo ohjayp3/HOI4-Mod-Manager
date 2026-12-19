@@ -29,6 +29,13 @@ python tests/smoke_app.py python hoi4_ugc_app.pyw  # start the app headless and 
 node tests/ui_e2e.js                               # optional; needs `npm i playwright`
 ```
 
+## Automations (`.claude/`, `.mcp.json`)
+
+- A PreToolUse hook (`protect_launcher_db.py`) blocks edits to any `launcher-v2*.sqlite` and shell commands that name a path to the real one; files in `tests/` are allowed.
+- Editing `hoi4_ugc.py` runs the core tests automatically (~4 s); a failure is reported back to Claude.
+- `.mcp.json` adds the Playwright MCP server (Edge) for looking at the UI.
+- Skills: `/release` and `launcher-db-safety`. Agents: `code-reviewer`, `ui-reviewer`.
+
 ## How changes are made
 
 1. A branch per change. Tidy-ups and refactors are their own change, never mixed with features.
