@@ -7,7 +7,7 @@ A Windows app that keeps Hearts of Iron IV Steam Workshop mods visible in the Pa
 - `hoi4_ugc.py`: the core and the command-line version. All file and database work happens here.
 - `hoi4_ugc_app.pyw`: the app window's local server (Edge in app mode). It calls the core; it doesn't duplicate its logic.
 - `ui/index.html` plus `ui/css/*.css` and `ui/js/*.js`: the page. `assemble_page` in the app joins them into one page by replacing each `@include` line, because the security policy only allows the one script it hashed. A new css or js file needs its own `@include` line in `index.html` (a test checks this).
-- `tests/`: `test_hoi4_ugc.py` (core, ~4 s), `test_app.py` (app server, ~50 s), `launcher_db.py` (a fake launcher database), `ui_e2e.js` (Playwright, optional), smoke tests used by CI.
+- `tests/`: `test_hoi4_ugc.py` (core, ~4 s), `test_app.py` (app server, ~50 s), `launcher_db.py` (a fake launcher database), `test_hooks.py` (the `.claude` safety hook), `ui_e2e.js` (Playwright, optional), smoke tests used by CI.
 - `packaging/build_exe.py`: PyInstaller build. `.github/workflows/windows.yml`: tests, build, .exe tests and releases.
 
 ## Hard rules
@@ -31,7 +31,7 @@ node tests/ui_e2e.js                               # optional; needs `npm i play
 
 ## Automations (`.claude/`, `.mcp.json`)
 
-- A PreToolUse hook (`protect_launcher_db.py`) blocks edits to any `launcher-v2*.sqlite` and shell commands that name a path to the real one; files in `tests/` are allowed.
+- A PreToolUse hook (`protect_launcher_db.py`) blocks edits to any `launcher-v2*.sqlite` and shell commands that name a path to the real one; only a database file that is itself inside a `tests` folder is allowed (`tests/test_hooks.py` checks this).
 - Editing `hoi4_ugc.py` runs the core tests automatically (~4 s); a failure is reported back to Claude.
 - `.mcp.json` adds the Playwright MCP server (Edge) for looking at the UI.
 - Skills: `/release` and `launcher-db-safety`. Agents: `code-reviewer`, `ui-reviewer`.
